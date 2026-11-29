@@ -22,6 +22,7 @@ namespace
 {
 constexpr std::int64_t kPumpIntervalSeconds = 60;
 constexpr std::size_t kScanLimit = 60; // 一次最多扫多少条决策找经历（游标之后）
+constexpr std::size_t kExpiredCountLimit = 1000; // 数作废的经历时最多数这么多（日志写“至少”）
 
 std::string metaKey(std::uint64_t groupId)
 {
@@ -114,7 +115,7 @@ ReflectionService::QueueState ReflectionService::enqueue(std::uint64_t groupId, 
             return QueueState::Stopped;
         if (queued.count(groupId) != 0)
         {
-            // 已排队：手动触发只把那一次升级成手动（不受当日帽限制）。queued 里有、队列里没有 =
+            // 已排队：手动触发只把那一次升级成手动（不受间隔、批量与退避限制）。queued 里有、队列里没有 =
             // 工作线程已取走、正在回想（回想完才从 queued 里删）
             bool waiting = false;
             for (Job &job : queue)
@@ -171,7 +172,7 @@ ReflectionRequest ReflectionService::requestNow(std::uint64_t groupId)
         if (!isQueued(candidate))
         {
             ReflectionProgress progress = loadProgress(candidate);
-            floorCursor(progress, now);
+            floorCursor(candidate, progress, now);
             ReflectionProgress scanned;
             if (pendingExperiences(candidate, progress, now, 1, scanned).empty())
                 continue;
@@ -216,8 +217,7 @@ ReflectionProgress ReflectionService::loadProgress(std::uint64_t groupId) const
             // 旧进度没有这个字段：空 = cursor 那一秒的都看过了（与加字段之前的 created_at > cursor 一致）
             progress.cursorDecision = value.value("cursor_decision", std::string());
             progress.lastRun = value.value("last_run", std::int64_t{0});
-            progress.day = value.value("day", std::int64_t{0});
-            progress.runsToday = value.value("runs_today", 0);
+            // 旧进度里的 day / runs_today（当日次数，2026-11-29 起不用）忽略
             progress.retryAfter = value.value("retry_after", std::int64_t{0});
         }
     }
@@ -233,8 +233,6 @@ bool ReflectionService::saveProgress(std::uint64_t groupId, const ReflectionProg
     const nlohmann::json value = {{"cursor", progress.cursor},
                                   {"cursor_decision", progress.cursorDecision},
                                   {"last_run", progress.lastRun},
-                                  {"day", progress.day},
-                                  {"runs_today", progress.runsToday},
                                   {"retry_after", progress.retryAfter}};
     return ledger.writeMeta(metaKey(groupId), value.dump());
 }
@@ -245,15 +243,23 @@ ReflectionProgress ReflectionService::progressOf(std::uint64_t groupId) const
 }
 
 // 游标地板：不早于 24 小时前（群缓冲的保留期）。更早的决策没有现场可看，也不该让第一次回想从头翻旧账。
-// 地板高于游标时，游标那一秒的决策号随之作废（地板那一秒按“都看过了”算）
-void ReflectionService::floorCursor(ReflectionProgress &progress, std::int64_t now)
+// 地板高于游标时，游标那一秒的决策号随之作废（地板那一秒按“都看过了”算）。地板推过的决策就是没来得及
+// 回想的经历：记一条 WARNING 并存下推进后的进度，下次地板再前移时它们已在游标之前，不会重复记
+void ReflectionService::floorCursor(std::uint64_t groupId, ReflectionProgress &progress, std::int64_t now)
 {
     const std::int64_t floor = now - ReflectionRules::kLookbackSeconds;
-    if (progress.cursor < floor)
-    {
-        progress.cursor = floor;
-        progress.cursorDecision.clear();
-    }
+    if (progress.cursor >= floor)
+        return;
+    const std::size_t expired =
+        store.decisionsForGroup(groupId, progress.cursor, floor, kExpiredCountLimit, progress.cursorDecision).size();
+    progress.cursor = floor;
+    progress.cursorDecision.clear();
+    if (expired == 0)
+        return;
+    LOG_WARNING("回想：群 " + std::to_string(groupId) + " 有 " +
+                (expired >= kExpiredCountLimit ? "至少 " : std::string()) + std::to_string(expired) +
+                " 次经历超过 24 小时没回想，作废");
+    saveProgress(groupId, progress);
 }
 
 std::vector<ReflectionExperience> ReflectionService::pendingExperiences(
@@ -316,32 +322,23 @@ std::vector<std::uint64_t> ReflectionService::dueGroups(std::int64_t now)
     std::vector<std::uint64_t> due;
     if (!enabled() || !ledger.open())
         return due;
-    const std::int64_t today = static_cast<std::int64_t>(localDayStart(static_cast<std::time_t>(now)));
     for (const std::uint64_t groupId : store.decisionGroups())
     {
         ReflectionProgress progress = loadProgress(groupId);
-        const int runsToday = progress.day == today ? progress.runsToday : 0;
-        if (runsToday >= ReflectionRules::kDailyCap)
-            continue;
+        // 地板先推：过期的经历即使在退避中也要如实作废、记下
+        floorCursor(groupId, progress, now);
         if (now < progress.retryAfter)
             continue; // 上次模型没返回：退避中
-        floorCursor(progress, now);
+        if (now - progress.lastRun < ReflectionRules::kMinGapSeconds)
+            continue;
         ReflectionProgress scanned;
         const std::vector<ReflectionExperience> pending =
-            pendingExperiences(groupId, progress, now, 1, scanned);
+            pendingExperiences(groupId, progress, now, ReflectionRules::kExperiencesPerRun, scanned);
         if (pending.empty())
-            continue; // 每个决策都是经历：没有经历 = 游标之后没有后续窗口已关闭的决策，游标不用动
-
-        bool early = false;
-        if (groups != nullptr)
-        {
-            std::size_t after = 0;
-            for (const GroupMessageRecord &record : groups->snapshot(groupId))
-                if (record.timestamp > pending.front().at)
-                    ++after;
-            early = after >= ReflectionRules::kEarlyTriggerMessages;
-        }
-        if (early || now - progress.lastRun >= ReflectionRules::kIntervalSeconds)
+            continue; // 每个决策都是经历：没有经历 = 游标之后没有后续窗口已关闭的决策
+        // 按积压：攒够一批，或最早一次已等满
+        if (pending.size() >= ReflectionRules::kExperiencesPerRun ||
+            now - pending.front().at >= ReflectionRules::kMaxWaitSeconds)
             due.push_back(groupId);
     }
     return due;
@@ -362,7 +359,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     }
     const std::int64_t now = clock();
     ReflectionProgress progress = loadProgress(groupId);
-    floorCursor(progress, now);
+    floorCursor(groupId, progress, now);
     ReflectionProgress scanned;
     std::vector<ReflectionExperience> experiences =
         pendingExperiences(groupId, progress, now, ReflectionRules::kExperiencesPerRun, scanned);
@@ -546,14 +543,6 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     }
 
     // ---- 进度 ----
-    const std::int64_t today = static_cast<std::int64_t>(localDayStart(static_cast<std::time_t>(now)));
-    if (progress.day != today)
-    {
-        progress.day = today;
-        progress.runsToday = 0;
-    }
-    if (!manual)
-        ++progress.runsToday;
     progress.lastRun = now;
     progress.retryAfter = 0;
     // 游标推到这次看过的最后一条决策：同一秒里号更大的决策留给下一次

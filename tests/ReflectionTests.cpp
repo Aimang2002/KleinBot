@@ -296,7 +296,6 @@ TEST(ReflectionTest, WritesReadingsAsFeedbackAndChangesIntoLedgerThenAdvancesCur
     const affect::ReflectionProgress progress = harness.service.progressOf(kGroup);
     EXPECT_EQ(progress.cursor, harness.now - kHour + kMinute);
     EXPECT_EQ(progress.lastRun, harness.now);
-    EXPECT_EQ(progress.runsToday, 0); // 手动不计入当日帽
     const affect::ReflectionReport again = harness.service.runNow(kGroup, true);
     EXPECT_FALSE(again.ran);
     EXPECT_EQ(again.skipped, "没有待回想的经历");
@@ -374,8 +373,12 @@ TEST(ReflectionTest, ModelSilenceLeavesCursorAloneAndGarbageAdvancesIt)
     EXPECT_EQ(harness.service.progressOf(kGroup).retryAfter,
               harness.now + affect::ReflectionRules::kRetrySeconds);
     EXPECT_TRUE(harness.service.dueGroups(harness.now).empty()) << "退避中不自动试";
-    EXPECT_TRUE(harness.service.dueGroups(harness.now + affect::ReflectionRules::kRetrySeconds - 1).empty());
-    EXPECT_EQ(harness.service.dueGroups(harness.now + affect::ReflectionRules::kRetrySeconds),
+    // 退避过了，但只有一次经历、才等了一个多小时：按积压调度，还不到期；等满 6 小时到期
+    EXPECT_TRUE(harness.service.dueGroups(harness.now + affect::ReflectionRules::kRetrySeconds).empty());
+    EXPECT_TRUE(
+        harness.service.dueGroups(harness.now - kHour + kMinute + affect::ReflectionRules::kMaxWaitSeconds - 1)
+            .empty());
+    EXPECT_EQ(harness.service.dueGroups(harness.now - kHour + kMinute + affect::ReflectionRules::kMaxWaitSeconds),
               std::vector<std::uint64_t>{kGroup});
     EXPECT_EQ(harness.service.requestNow(kGroup).scheduled, 1u) << "手动不受退避限制";
 
@@ -425,59 +428,81 @@ TEST(ReflectionTest, SilenceAndLeavingAreExperiencesToo)
     EXPECT_NE(harness.users.back().find("她说的：基线说的"), std::string::npos);
 }
 
-TEST(ReflectionTest, AutomaticScheduleHonoursAftermathWindowIntervalAndDailyCap)
+// 按积压调度（2026-11-29，ADR-033）：攒够一批经历，或最早一次待回想的经历已等满 6 小时，才到期
+TEST(ReflectionTest, AutomaticScheduleWaitsForABatchOrSixHours)
 {
     Harness harness;
     // 说完才 10 分钟：后续窗口没关，不到期
     const std::string fresh = harness.speak("刚说的", harness.now - 10 * kMinute);
     EXPECT_TRUE(harness.service.dueGroups(harness.now).empty());
-    // 过了 20 分钟：到期（从没回想过，间隔算满足）
-    harness.now += 15 * kMinute;
+    // 窗口关了，但只有一次、才等了半小时：不到期
+    harness.now += 20 * kMinute;
+    EXPECT_TRUE(harness.service.dueGroups(harness.now).empty());
+    // 这次经历等满 6 小时：到期
+    harness.now = harness.now - 30 * kMinute + affect::ReflectionRules::kMaxWaitSeconds;
     EXPECT_EQ(harness.service.dueGroups(harness.now), std::vector<std::uint64_t>{kGroup});
-
     harness.reply = okOutput(fresh);
     EXPECT_TRUE(harness.service.runNow(kGroup, false).ran);
-    EXPECT_EQ(harness.service.progressOf(kGroup).runsToday, 1);
-
-    // 新的经历，但距上次不到 6 小时：不到期
-    harness.now += kHour;
-    harness.speak("又说了一句", harness.now - 30 * kMinute);
-    EXPECT_TRUE(harness.service.dueGroups(harness.now).empty());
-    harness.now += 5 * kHour;
-    EXPECT_EQ(harness.service.dueGroups(harness.now), std::vector<std::uint64_t>{kGroup});
-
-    // 当日帽：今天已自动回想 4 次就不再到期（手动不受限）
-    affect::ReflectionProgress progress = harness.service.progressOf(kGroup);
-    progress.runsToday = affect::ReflectionRules::kDailyCap;
-    progress.day = static_cast<std::int64_t>(localDayStart(static_cast<std::time_t>(harness.now)));
-    harness.ledger.writeMeta("affect.reflection." + std::to_string(kGroup),
-                             nlohmann::json{{"cursor", progress.cursor},
-                                            {"last_run", progress.lastRun},
-                                            {"day", progress.day},
-                                            {"runs_today", progress.runsToday}}
-                                 .dump());
-    EXPECT_TRUE(harness.service.dueGroups(harness.now).empty());
-    EXPECT_EQ(harness.service.requestNow(kGroup).scheduled, 1u);
-    // 第二天零点过后帽子清零
-    harness.now = static_cast<std::int64_t>(localDayStart(static_cast<std::time_t>(harness.now))) + 24 * kHour +
-                  kMinute;
-    EXPECT_EQ(harness.service.dueGroups(harness.now), std::vector<std::uint64_t>{kGroup});
+    EXPECT_TRUE(harness.service.dueGroups(harness.now + kHour).empty()) << "刚回想过，没有新经历";
 }
 
-TEST(ReflectionTest, EarlyTriggerWhenBufferPilesUpAfterTheExperience)
+// 攒够一批就跑，不等 6 小时；两次之间至少隔 30 分钟
+TEST(ReflectionTest, AFullBatchTriggersEarlyButNotTooOften)
 {
     Harness harness;
-    const std::string first = harness.speak("第一句", harness.now - 2 * kHour);
-    harness.reply = okOutput(first);
-    EXPECT_TRUE(harness.service.runNow(kGroup, false).ran);
-    // 刚回想过；新的经历之后群里涌进 200 条：原文快过期了，提前到期
-    const std::int64_t spokenAt = harness.now - kHour;
-    harness.speak("第二句", spokenAt);
-    for (std::size_t index = 0; index < affect::ReflectionRules::kEarlyTriggerMessages - 1; ++index)
-        harness.say(kAqing, "阿青", "刷屏 " + std::to_string(index), spokenAt + 1 + static_cast<std::int64_t>(index));
-    EXPECT_TRUE(harness.service.dueGroups(harness.now).empty());
-    harness.say(kAqing, "阿青", "再来一条", spokenAt + 300);
+    const std::size_t batch = affect::ReflectionRules::kExperiencesPerRun;
+    for (std::size_t index = 0; index + 1 < batch; ++index)
+        harness.speak("第 " + std::to_string(index) + " 句", harness.now - kHour + static_cast<std::int64_t>(index));
+    EXPECT_TRUE(harness.service.dueGroups(harness.now).empty()) << "差一次才够一批";
+    harness.speak("凑满一批", harness.now - kHour + kMinute);
     EXPECT_EQ(harness.service.dueGroups(harness.now), std::vector<std::uint64_t>{kGroup});
+    harness.reply = nlohmann::json{{"readings", nlohmann::json::array()}, {"changes", nlohmann::json::array()}}.dump();
+    EXPECT_TRUE(harness.service.runNow(kGroup, false).ran);
+
+    // 紧接着又攒满一批：离上次不到 30 分钟，不到期；满 30 分钟到期
+    for (std::size_t index = 0; index < batch; ++index)
+        harness.speak("又一句 " + std::to_string(index), harness.now - 25 * kMinute);
+    EXPECT_TRUE(harness.service.dueGroups(harness.now).empty());
+    EXPECT_TRUE(harness.service.dueGroups(harness.now + affect::ReflectionRules::kMinGapSeconds - 1).empty());
+    EXPECT_EQ(harness.service.dueGroups(harness.now + affect::ReflectionRules::kMinGapSeconds),
+              std::vector<std::uint64_t>{kGroup});
+}
+
+// 没有当日次数上限：一天里经历多就多跑（2026-11-29 前每天至多 4 次，零点计数清零后积压的群连跑）
+TEST(ReflectionTest, NoDailyCapOnAutomaticRuns)
+{
+    Harness harness;
+    harness.reply = nlohmann::json{{"readings", nlohmann::json::array()}, {"changes", nlohmann::json::array()}}.dump();
+    for (int run = 0; run < 6; ++run)
+    {
+        harness.now += affect::ReflectionRules::kMinGapSeconds;
+        for (std::size_t index = 0; index < affect::ReflectionRules::kExperiencesPerRun; ++index)
+            harness.speak("第 " + std::to_string(run) + " 批", harness.now - 21 * kMinute);
+        ASSERT_EQ(harness.service.dueGroups(harness.now), std::vector<std::uint64_t>{kGroup}) << "第 " << run << " 次";
+        EXPECT_TRUE(harness.service.runNow(kGroup, false).ran);
+    }
+    const nlohmann::json raw =
+        nlohmann::json::parse(harness.ledger.readMeta("affect.reflection." + std::to_string(kGroup)));
+    EXPECT_FALSE(raw.contains("runs_today")) << "当日计数不再写";
+    EXPECT_FALSE(raw.contains("day"));
+}
+
+// 超过 24 小时还没回想的经历作废（原料只留 24 小时）：游标推过它们并存下来，只记一次
+TEST(ReflectionTest, ExperiencesPastTheFloorExpireOnceAndThePushIsSaved)
+{
+    Harness harness;
+    harness.speak("快过期的", harness.now - 23 * kHour);
+    EXPECT_EQ(harness.service.dueGroups(harness.now), std::vector<std::uint64_t>{kGroup}) << "等满 6 小时了";
+    EXPECT_EQ(harness.service.progressOf(kGroup).cursor, 0) << "还没过期，不动游标";
+
+    // 两小时后它过了 24 小时：作废，游标存到地板；没有别的经历，不到期
+    harness.now += 2 * kHour;
+    EXPECT_TRUE(harness.service.dueGroups(harness.now).empty());
+    const std::int64_t floor = harness.now - affect::ReflectionRules::kLookbackSeconds;
+    EXPECT_EQ(harness.service.progressOf(kGroup).cursor, floor);
+    // 之后地板继续前移，但没有新作废的：不再写进度
+    EXPECT_TRUE(harness.service.dueGroups(harness.now + kHour).empty());
+    EXPECT_EQ(harness.service.progressOf(kGroup).cursor, floor);
 }
 
 // 游标地板：24 小时前的决策没有现场可看，不回想、不从头翻旧账（2026-11-22 真机：第一次回想拿了 10 月底的决策）
@@ -520,7 +545,8 @@ TEST(ReflectionTest, ManualRequestRunsOnTheWorkerThread)
     const std::string id = harness.typicalExperience();
     harness.reply = okOutput(id);
     harness.service.start();
-    harness.service.pump(harness.now); // 从没回想过：自动也到期，入队一次
+    harness.now += affect::ReflectionRules::kMaxWaitSeconds; // 经历等满 6 小时：自动到期
+    harness.service.pump(harness.now);                       // 入队一次
     const affect::ReflectionRequest again = harness.service.requestNow(kGroup); // 已排队或正在回想，不重复
     EXPECT_EQ(again.scheduled, 0u);
     EXPECT_EQ(again.running + again.waiting, 1u);
@@ -650,7 +676,7 @@ TEST(ReflectionTest, DecisionsInTheSameSecondBeyondOneRunAreNotSkipped)
     const affect::ReflectionProgress middle = harness.service.progressOf(kGroup);
     EXPECT_EQ(middle.cursor, second);
     EXPECT_FALSE(middle.cursorDecision.empty());
-    EXPECT_EQ(harness.service.dueGroups(harness.now + affect::ReflectionRules::kIntervalSeconds),
+    EXPECT_EQ(harness.service.dueGroups(harness.now + affect::ReflectionRules::kMaxWaitSeconds),
               std::vector<std::uint64_t>{kGroup})
         << "同一秒还剩的决策算待回想";
     EXPECT_EQ(harness.service.requestNow(kGroup).scheduled, 1u);

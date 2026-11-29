@@ -12,12 +12,14 @@
  * 已有的读法（当场察觉等）；再带一段她没参与的群聊（最后一次经历的现场之后、不是她说的，至多 60 条）、
  * 她现在的认识（本群范围内有效的，标出教导）、在场的人（材料里出现过的群友）、她的人格与关于她的事实、此刻。
  *
- * 游标不早于 24 小时前（群缓冲的保留期；更早的经历没有现场可看，第一次回想不从头翻旧账）；模型没返回
- * 时退避 30 分钟再自动试（2026-11-22 真机：第一轮从 10 月底的决策翻起，另一群超时后每分钟重试）。
- * 调度（资源预算，代码常量 ReflectionRules）：pollingThread 每 3 秒调 pump，内部 60 秒节流；每群
- * 自动回想的条件是“有待回想的经历”且“距上次 ≥ 6 小时，或最早一次未回想经历之后群缓冲已积 200 条
- *（原文快过期了）”，每群每天（本地日历日）至多 4 次。部署者在私聊里经 reflect_now 工具手动触发：
- * 不受间隔、当日帽与退避限制，仍要有待回想的经历——与自动调度同一判据（同样套 24 小时地板）；
+ * 游标不早于 24 小时前（群缓冲的保留期；更早的经历没有现场可看，第一次回想不从头翻旧账）：地板推过
+ * 还没回想的经历时，这些经历作废，记一条 WARNING 并把推进后的游标存下（只在确有作废时写，所以只记一次）。
+ * 模型没返回时退避 30 分钟再自动试（2026-11-22 真机：第一轮从 10 月底的决策翻起，另一群超时后每分钟重试）。
+ * 调度（资源预算，代码常量 ReflectionRules；按积压，ADR-033）：pollingThread 每 3 秒调 pump，内部 60 秒
+ * 节流；每群自动回想的条件是“待回想的经历攒够 10 次，或最早一次已等了 6 小时”且“距上次 ≥ 30 分钟”，
+ * 没有当日次数上限——经历要在 24 小时地板之前被消化（2026-11-29 前按日历：每天至多 4 次、间隔 6 小时，
+ * 积压时排不上的经历过了地板就无声丢掉，零点计数清零后积压的群连跑）。部署者在私聊里经 reflect_now 工具手动触发：
+ * 不受间隔、批量与退避限制，仍要有待回想的经历——与自动调度同一判据（同样套 24 小时地板）；
  * 已排队或正在回想的群不重复入队，如实报给工具。进度游标与计数存 perception_meta（键
  * affect.reflection.<群号>，JSON），不新增表。游标是（时刻，决策号）：决策时刻只到秒，同一秒的决策
  * 可能多于一次回想的上限，所以记下最后看过的决策号，下次从同一秒里它之后的那条接着看；旧进度没有
@@ -67,9 +69,7 @@ struct ReflectionProgress
     // cursor 那一秒里最后看过的决策号（JSON 字段 cursor_decision）：同一秒里号更大的还没看。
     // 空 = cursor 那一秒的都看过了（旧进度没有这个字段，也按这样读）
     std::string cursorDecision;
-    std::int64_t lastRun = 0;   // 上次回想（自动或手动，调过模型且有结果）的时刻；自动调度的间隔从它算
-    std::int64_t day = 0;       // runsToday 对应的本地日零点
-    int runsToday = 0;          // 今日自动回想次数
+    std::int64_t lastRun = 0;   // 上次回想（自动或手动，调过模型且有结果）的时刻；自动调度的最小间隔从它算
     std::int64_t retryAfter = 0; // 模型没返回后的退避截止；自动回想在此之前不再试（手动不受限）
 };
 
@@ -136,7 +136,7 @@ public:
     // 分别计数；其余的群有待回想经历（与自动调度同一判据，套 24 小时地板）才入队
     ReflectionRequest requestNow(std::uint64_t groupId);
 
-    // 同步执行一次回想（工作线程调用；测试直接调）。manual=true 不计入当日帽、不看间隔
+    // 同步执行一次回想（工作线程调用；测试直接调）。manual 只影响日志里的“手动 / 自动”
     ReflectionReport runNow(std::uint64_t groupId, bool manual);
 
     // 此刻该自动回想的群（测试观测；pump 用它）
@@ -160,8 +160,9 @@ private:
     bool enabled() const;
     QueueState enqueue(std::uint64_t groupId, bool manual);
     bool isQueued(std::uint64_t groupId) const; // 已排队或正在回想
-    // 游标地板：不早于 24 小时前；地板高于游标时清掉 cursorDecision
-    static void floorCursor(ReflectionProgress &progress, std::int64_t now);
+    // 游标地板：不早于 24 小时前；地板高于游标时清掉 cursorDecision。地板推过还没回想的决策时，
+    // 它们作废：记 WARNING（条数）并把推进后的进度存下；没有作废的不写库
+    void floorCursor(std::uint64_t groupId, ReflectionProgress &progress, std::int64_t now);
     void workerLoop();
     ReflectionProgress loadProgress(std::uint64_t groupId) const;
     bool saveProgress(std::uint64_t groupId, const ReflectionProgress &progress);

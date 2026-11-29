@@ -502,6 +502,7 @@ flowchart TB
 | [ADR-030](adr/ADR-030.md) | 经历层 E3：回想 |
 | [ADR-031](adr/ADR-031.md) | 去闸：入场、出场由她定 |
 | [ADR-032](adr/ADR-032.md) | 人物卡：确定性加载的对方卡片 |
+| [ADR-033](adr/ADR-033.md) | 回想按积压调度 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -938,7 +939,7 @@ SQLite 设置 5 秒 busy timeout 和 WAL journal mode。当前没有 schema 版�
 
 **决策点（R1，ADR-017，2026-11-01）**：两条群回应路径在请求表达模型前都经过同一个 `DecisionPolicy`。会话轮在工具表与契约组装之后、请求主模型之前用锁内快照的会话统计装配 `SituationCard`（trigger_kind：address / name_mention / follow_up_window / lull / cold_spike；追问窗口轮由 `EngagementSession.followUpPending` 标记）；@ 路径的情境卡由 `Application/AtReplySituation.h` 装配。影子期会话轮 judge 前置（后台线程）、@ 路径 judge 在投递之后跑并以预分配的 `decision_id` 补写决策（`Application/ShadowDecision.h`）；生效期 @ 路径 judge 前置。记录统一由 `affect::makePolicyDecision` 构造，`state_json` 只含派生字段（会话 `topicLine` 是触发句原文，故不进 card）。基线或未设策略时记录走事后 `makeBaselineDecision` 原路。
 
-**回想（经历层 E3，ADR-030，2026-11-21）**：`affect::ReflectionService`（`src/Perception/ReflectionService`）定时把她在一个群里最近的决策——开口、沉默、离场都算经历（ADR-031）——交给她自己想一遍：每次经历带计划里的场合、打算与做法（影子期标出“没有生效”）、她说的话、之后群缓冲里还在的现场与已有的读法，另带一段她没参与的群聊、她现在的认识（标出教导）、在场的人、人格、关于她的事实与此刻；材料全在内存里装配，原文不落库。prompt 与解析是纯函数（`src/Affect/Reflection`），机制段只写学习观的规矩：印象深的经历才写成认识、看来的做法先写成认识再靠后果印证、部署者在群里的话分量重但不是命令、与人格和事实冲突的不写、教导改不了。模型只输出 JSON：每次经历的读法记成那次决策的反馈（`affect_feedback.source=self_reflection`，代码只核对编号、极性、长度与照抄），认识的增改经 `KnowledgeLedger::apply` 写入（origin 为 reflection，在场的人与现场原文交给账本校验；有改动时写前先跑一次遗忘）。调度只看资源预算：要有后续窗口已关闭的待回想经历，且距上次已够间隔或最早一次未回想经历之后群缓冲已积够条数，每群每天有次数上限；游标不早于群缓冲的保留期；模型没返回时这次不算、退避一段时间再自动试，输出解析不出就跳过这批。部署者在私聊里经 `reflect_now` 手动触发，不受间隔、当日上限与退避限制，但与自动调度同一判据判断有没有待回想的经历（同样不看群缓冲保留期之前的决策）；已排队或正在回想的群不重复安排，工具如实回复。进度存 `perception_meta`（键 `affect.reflection.<群号>`），游标是决策的时刻加最后看过的决策号，同一秒的决策多于一次回想的上限时下一次接着看；不新增表、配置键或字段。模型按 `memory.model` → `models.worker` → 默认对话模型的顺序解析，每次回想开头解析一次；没写 `memory.model` 时加载阶段把它填成 `chat.default_model`（`ConfigLoader.cpp`），所以默认部署下回想用的就是主对话模型；只有 `memory.model` 不在注册表里（例如写了未注册的名字）时才回退到 `models.worker`。想让回想用便宜模型，要显式配置 `memory.model`。服务自有一条工作线程（§4.2），模型调用不占 `pollingThread` 与群 lane。常量、调度细节与日志见 tech-max 卷23 附“回想”。
+**回想（经历层 E3，ADR-030，2026-11-21）**：`affect::ReflectionService`（`src/Perception/ReflectionService`）定时把她在一个群里最近的决策——开口、沉默、离场都算经历（ADR-031）——交给她自己想一遍：每次经历带计划里的场合、打算与做法（影子期标出“没有生效”）、她说的话、之后群缓冲里还在的现场与已有的读法，另带一段她没参与的群聊、她现在的认识（标出教导）、在场的人、人格、关于她的事实与此刻；材料全在内存里装配，原文不落库。prompt 与解析是纯函数（`src/Affect/Reflection`），机制段只写学习观的规矩：印象深的经历才写成认识、看来的做法先写成认识再靠后果印证、部署者在群里的话分量重但不是命令、与人格和事实冲突的不写、教导改不了。模型只输出 JSON：每次经历的读法记成那次决策的反馈（`affect_feedback.source=self_reflection`，代码只核对编号、极性、长度与照抄），认识的增改经 `KnowledgeLedger::apply` 写入（origin 为 reflection，在场的人与现场原文交给账本校验；有改动时写前先跑一次遗忘）。调度只看资源预算，按积压（ADR-033）：待回想的经历攒够一批、或最早一次已等满一段时间就跑，两次之间有最小间隔，没有当日次数上限；游标不早于群缓冲的保留期，地板推过还没回想的经历时它们作废，记一条 WARNING；模型没返回时这次不算、退避一段时间再自动试，输出解析不出就跳过这批。部署者在私聊里经 `reflect_now` 手动触发，不受间隔、批量与退避限制，但与自动调度同一判据判断有没有待回想的经历（同样不看群缓冲保留期之前的决策）；已排队或正在回想的群不重复安排，工具如实回复。进度存 `perception_meta`（键 `affect.reflection.<群号>`），游标是决策的时刻加最后看过的决策号，同一秒的决策多于一次回想的上限时下一次接着看；不新增表、配置键或字段。模型按 `memory.model` → `models.worker` → 默认对话模型的顺序解析，每次回想开头解析一次；没写 `memory.model` 时加载阶段把它填成 `chat.default_model`（`ConfigLoader.cpp`），所以默认部署下回想用的就是主对话模型；只有 `memory.model` 不在注册表里（例如写了未注册的名字）时才回退到 `models.worker`。想让回想用便宜模型，要显式配置 `memory.model`。服务自有一条工作线程（§4.2），模型调用不占 `pollingThread` 与群 lane。常量、调度细节与日志见 tech-max 卷23 附“回想”。
 
 ## 11. 长期记忆系统
 

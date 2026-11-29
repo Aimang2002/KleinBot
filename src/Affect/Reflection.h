@@ -27,17 +27,18 @@ namespace affect
 // 规则常量（资源预算与护栏，不是配置）
 struct ReflectionRules
 {
-    static constexpr std::int64_t kIntervalSeconds = 6 * 3600; // 每群自动回想的最小间隔
-    static constexpr int kDailyCap = 4;                        // 每群每天（本地日历日）自动回想次数
+    // 按积压调度（ADR-033）：待回想的经历攒够一批（kExperiencesPerRun），或最早一次已等了 kMaxWaitSeconds，
+    // 就自动回想；两次之间至少隔 kMinGapSeconds。没有当日次数上限：经历要在原料过期（kLookbackSeconds）前消化完
+    static constexpr std::int64_t kMaxWaitSeconds = 6 * 3600;  // 最早一次待回想的经历最多等这么久
+    static constexpr std::int64_t kMinGapSeconds = 30 * 60;    // 每群两次自动回想之间至少隔这么久（模型调用预算）
     static constexpr std::int64_t kAftermathSeconds = 20 * 60; // 后续窗口：她那句之后至少这么久才算“后来怎样”已定
     static constexpr std::size_t kAftermathMessages = 30;      // 每次经历之后至多带这么多条现场
     static constexpr std::size_t kBystanderMessages = 60;      // 她没参与的群聊至多这么多条
-    static constexpr std::size_t kExperiencesPerRun = 10;      // 一次回想至多看几次经历（沉默也算经历）
-    static constexpr std::size_t kEarlyTriggerMessages = 200;  // 最早一次未回想经历之后群缓冲已积这么多条就提前回想（300 的三分之二）
-    static constexpr std::size_t kMaxReadings = 16;            // 模型一次最多给的读法条数（多的丢弃）
+    static constexpr std::size_t kExperiencesPerRun = 10;      // 一次回想至多看几次经历（沉默也算经历）；攒够这么多就到期
+    static constexpr std::size_t kMaxReadings = 16;           // 模型一次最多给的读法条数（多的丢弃）
     static constexpr std::size_t kMaxReadingCodepoints = 120;  // 读法一句的上限（与计划 v2 的派生字段一致）
     static constexpr long kTimeoutMs = 120000;                 // 模型调用超时：后台任务，可以等久一点（2026-11-22 真机 60 秒不够）
-    static constexpr std::int64_t kLookbackSeconds = 24 * 3600; // 游标不早于这么久之前：群缓冲只留 24 小时，更早的经历没有现场可看
+    static constexpr std::int64_t kLookbackSeconds = 24 * 3600; // 游标不早于这么久之前：群缓冲只留 24 小时，更早的经历没有现场可看，作废（记 WARNING）
     static constexpr std::int64_t kRetrySeconds = 30 * 60;     // 模型没返回后的退避：没有它会每分钟再来一次长调用（2026-11-22 真机）
 };
 
