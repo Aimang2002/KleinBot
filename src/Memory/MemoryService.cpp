@@ -1,8 +1,10 @@
 #include "MemoryService.h"
 #include "PersonCard.h"
 #include "../Log/Log.h"
+#include "../../Library/nlohmann/json.hpp"
 #include "MemoryQueryPlanner.h"
 #include <algorithm>
+#include <optional>
 #include <cctype>
 #include <sstream>
 
@@ -58,9 +60,9 @@ bool coveredByStructuredFact(const TimestampedMessage &message,
 
 MemoryService::MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                              Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
-                             EndpointChainProvider modelChain)
+                             EndpointChainProvider modelChain, LearningBacklog *backlog)
     : store(dbPath), conversationStore(conversationStore), extractor(dock, models), config(config),
-      modelChain(std::move(modelChain))
+      modelChain(std::move(modelChain)), backlog(backlog)
 {
     storeOpen = store.isOpen();
     if (storeOpen)
@@ -267,6 +269,8 @@ void MemoryService::clearUser(uint64_t user_id)
         ++userEpoch[user_id];
         pending.erase(user_id);
     }
+    if (backlog != nullptr)
+        backlog->clearOwner(kBacklogKind, user_id); // #重置上下文：这个人的学习积压一起删（ADR-037）
     store.clearUser(user_id);
     ++cardGen; // 这个人的卡片一起清掉了
 }
@@ -298,6 +302,7 @@ void MemoryService::shutdown()
 
 void MemoryService::workerLoop()
 {
+    std::chrono::steady_clock::time_point lastUpkeep{};
     while (true)
     {
         // 每一轮（挑一个批次并提取）开头取一次配置快照，在队列锁之外取：活值的锁不与
@@ -328,21 +333,65 @@ void MemoryService::workerLoop()
         }
 
         if (selectedUser != 0 && !selectedBatch.turns.empty())
+        {
             processBatch(selectedUser, std::move(selectedBatch), options->model);
+            continue;
+        }
+        // 学习积压（ADR-037）：每 30 秒看一次——丢掉存满 7 天的，到点的原样重发一条；补上了下一轮接着补
+        const auto now = std::chrono::steady_clock::now();
+        if (backlog == nullptr || now - lastUpkeep < std::chrono::seconds(30))
+            continue;
+        lastUpkeep = now;
+        backlog->expire();
+        if (replayDue(options->model))
+            lastUpkeep = {};
     }
 }
 
 void MemoryService::processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName)
 {
+    const ExtractionRequest request = extractor.buildRequest(user_id, batch.turns);
+    const ExtractionOutcome outcome = send(user_id, request, modelName);
+    if (outcome.status == ExtractionOutcome::Status::Cancelled)
+        return;
+    if (outcome.status == ExtractionOutcome::Status::Failed)
+    {
+        // 换过的模型都没成（ADR-037）：把这次发给模型的请求原样存进学习积压，之后原样重发。在队列锁里确认
+        // 这批还作数再存：不把刚被 #重置上下文 清掉的对话存回去
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (backlog == nullptr || userEpoch[user_id] != batch.epoch)
+            return;
+        const nlohmann::json context = {{"source_start_id", request.sourceStartId},
+                                        {"source_end_id", request.sourceEndId}};
+        const std::int64_t id =
+            backlog->store(kBacklogKind, user_id, request.systemPrompt, request.userPrompt, context.dump());
+        if (id != 0)
+            LOG_WARNING("长期记忆提取：用户 " + std::to_string(user_id) + " 换过的模型都没成，这次的请求原样存进积压（#" +
+                        std::to_string(id) + "），" +
+                        std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) + " 分钟后重发");
+        return;
+    }
+    applyMutations(user_id, outcome.mutations, batch.epoch);
+    if (backlog != nullptr)
+        backlog->recovered(); // 学习调用成功一次 = 模型恢复了：积压全部重新排上（ADR-037）
+}
+
+ExtractionOutcome MemoryService::send(uint64_t user_id, const ExtractionRequest &request, const std::string &modelName)
+{
     // 按顺序换模型（ADR-037）：组合根给了顺序就按它试；没给或一个都解析不出时只用 memory.model
-    const EndpointChain chain = modelChain ? modelChain() : EndpointChain{};
-    auto mutations = chain.empty() ? extractor.extract(user_id, batch.turns, modelName)
-                                   : extractor.extract(user_id, batch.turns, chain);
-    if (!isEpochCurrent(user_id, batch.epoch))
+    EndpointChain chain = modelChain ? modelChain() : EndpointChain{};
+    if (chain.empty())
+        chain = extractor.singleModel(modelName);
+    return extractor.send(user_id, request, chain);
+}
+
+void MemoryService::applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations, uint64_t epoch)
+{
+    if (!isEpochCurrent(user_id, epoch))
         return;
     for (const auto &mutation : mutations)
     {
-        if (!isEpochCurrent(user_id, batch.epoch))
+        if (!isEpochCurrent(user_id, epoch))
             return;
         // 人物卡的谓词是保留的（ADR-032）：卡片只由 update_person_card 与程序写，批量提取不碰
         if (isPersonCardPredicate(mutation.item.predicate) ||
@@ -356,6 +405,55 @@ void MemoryService::processBatch(uint64_t user_id, PendingBatch batch, const std
     if (!mutations.empty())
         LOG_INFO("长期记忆已更新，用户：" + std::to_string(user_id) +
                  "，条目数：" + std::to_string(mutations.size()));
+}
+
+bool MemoryService::replayDue(const std::string &modelName)
+{
+    if (backlog == nullptr)
+        return false;
+    const std::optional<LearningBacklogEntry> entry = backlog->due(kBacklogKind);
+    if (!entry)
+        return false;
+    const uint64_t user_id = entry->owner;
+    uint64_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (stopping)
+            return false;
+        epoch = userEpoch[user_id];
+    }
+    // 原样重发存下的那份请求（ADR-037）；来源号在上下文里
+    ExtractionRequest request;
+    request.systemPrompt = entry->systemPrompt;
+    request.userPrompt = entry->userPrompt;
+    try
+    {
+        const nlohmann::json context = nlohmann::json::parse(entry->contextJson);
+        request.sourceStartId = context.value("source_start_id", std::int64_t{0});
+        request.sourceEndId = context.value("source_end_id", std::int64_t{0});
+    }
+    catch (const std::exception &)
+    {
+    }
+    const ExtractionOutcome outcome = send(user_id, request, modelName);
+    if (outcome.status == ExtractionOutcome::Status::Cancelled)
+        return false;
+    const std::string head = "长期记忆提取：积压 #" + std::to_string(entry->id) + "（用户 " + std::to_string(user_id) + "）";
+    if (outcome.status == ExtractionOutcome::Status::Failed)
+    {
+        const LearningBacklogEntry after = backlog->failedAgain(entry->id);
+        if (after.id != 0)
+            LOG_WARNING(head + "重发没成（连续第 " + std::to_string(after.failures) + " 次），" +
+                        (after.retryAfter != 0 ? std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) +
+                                                     " 分钟后再试"
+                                               : std::string("重试用完，等模型恢复后再补；存满 7 天丢弃")));
+        return false;
+    }
+    applyMutations(user_id, outcome.mutations, epoch);
+    backlog->done(entry->id);
+    LOG_INFO(head + "补上了");
+    backlog->recovered();
+    return true;
 }
 
 bool MemoryService::isEpochCurrent(uint64_t user_id, uint64_t epoch)

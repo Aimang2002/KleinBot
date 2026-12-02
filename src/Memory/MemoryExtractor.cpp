@@ -3,6 +3,7 @@
 #include "../ModelApiCaller/ModelFailover.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
+#include <utility>
 
 namespace
 {
@@ -21,13 +22,8 @@ std::string jsonPayload(const std::string &content)
 }
 }
 
-std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
-                                                     const std::vector<MemoryTurn> &turns,
-                                                     const std::string &modelName)
+EndpointChain MemoryExtractor::singleModel(const std::string &modelName) const
 {
-    if (turns.empty())
-        return {};
-
     const std::optional<ChatModel> model = models.find(modelName);
     if (!model)
     {
@@ -39,16 +35,19 @@ std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
     endpoint.endpoint = model->endpoint;
     endpoint.apiKey = model->api_key;
     endpoint.apiStandard = model->api_standard;
-    return extract(user_id, turns, EndpointChain{{endpoint, modelName}});
+    return EndpointChain{{endpoint, modelName}};
 }
 
-std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
-                                                     const std::vector<MemoryTurn> &turns,
-                                                     const EndpointChain &chain)
+ExtractionOutcome MemoryExtractor::extract(uint64_t user_id, const std::vector<MemoryTurn> &turns,
+                                           const EndpointChain &chain)
 {
-    if (turns.empty() || chain.empty())
-        return {};
+    if (turns.empty())
+        return {ExtractionOutcome::Status::Done, {}};
+    return send(user_id, buildRequest(user_id, turns), chain);
+}
 
+ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vector<MemoryTurn> &turns) const
+{
     nlohmann::json conversation = nlohmann::json::array();
     int64_t sourceStartId = 0;
     int64_t sourceEndId = 0;
@@ -60,10 +59,10 @@ std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
         sourceEndId = std::max(sourceEndId, turn.source_end_id);
     }
 
-    ChatRequest request;
-    request.temperature = 0.1;
-    request.max_tokens = 1600;
-    request.system_prompt =
+    ExtractionRequest request;
+    request.sourceStartId = sourceStartId;
+    request.sourceEndId = sourceEndId;
+    request.systemPrompt =
         "你是长期记忆提取器。只提取未来对话仍可能有价值、且能从原文直接确认的信息。"
         "允许类型：profile、preference、relationship、event、state、decision、task、technical。"
         "忽略寒暄、一次性问题、助手推测和无法确认的信息。"
@@ -78,19 +77,34 @@ std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
         "若用户明确撤销或要求遗忘某项事实，action 使用 delete，否则使用 upsert。"
         "只输出 JSON，不要输出 Markdown。格式："
         R"({"memories":[{"action":"upsert","memory_key":"...","memory_type":"preference","canonical_text":"...","search_text":"...","subject_key":"user:self","subject_type":"user","subject_name":"用户本人","subject_aliases":["我","用户"],"predicate":"favorite_game","value_text":"塞尔达传说","importance":0.0,"confidence":0.0}]})";
-    request.history.push_back({"user", "用户ID仅用于隔离，不要写入记忆：" + std::to_string(user_id) +
-                                           "\n待分析对话：" + conversation.dump()});
+    request.userPrompt = "用户ID仅用于隔离，不要写入记忆：" + std::to_string(user_id) + "\n待分析对话：" +
+                         conversation.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    return request;
+}
+
+ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionRequest &extraction,
+                                        const EndpointChain &chain)
+{
+    if (chain.empty())
+        return {ExtractionOutcome::Status::Failed, {}};
+    ChatRequest request;
+    request.temperature = 0.1;
+    request.max_tokens = 1600;
+    request.system_prompt = extraction.systemPrompt;
+    request.history.push_back({"user", extraction.userPrompt});
+    const int64_t sourceStartId = extraction.sourceStartId;
+    const int64_t sourceEndId = extraction.sourceEndId;
 
     const FailoverResult result = requestInOrder(chain, "长期记忆提取",
                                                  [this, &request](const ModelEndpointOptions &endpoint)
                                                  { return requester(endpoint, request); });
     const ChatResponse &response = result.response;
     if (response.cancelled)
-        return {};
+        return {ExtractionOutcome::Status::Cancelled, {}};
     if (response.code != 200 || response.content.empty())
     {
         LOG_WARNING("长期记忆提取失败，模型返回码：" + std::to_string(response.code));
-        return {};
+        return {ExtractionOutcome::Status::Failed, {}};
     }
 
     std::vector<MemoryMutation> mutations;
@@ -98,7 +112,7 @@ std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
     {
         nlohmann::json root = nlohmann::json::parse(jsonPayload(response.content));
         if (!root.contains("memories") || !root["memories"].is_array())
-            return mutations;
+            return {ExtractionOutcome::Status::Done, std::move(mutations)};
 
         for (const auto &entry : root["memories"])
         {
@@ -157,5 +171,5 @@ std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
     {
         LOG_ERROR("长期记忆 JSON 解析失败：" + std::string(error.what()));
     }
-    return mutations;
+    return {ExtractionOutcome::Status::Done, std::move(mutations)};
 }

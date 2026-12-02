@@ -7,10 +7,35 @@
 #include "../ModelRegistry/ModelRegistry.h"
 #include "../Port/ChatRequest.h"
 #include "../Port/ChatResponse.h"
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
 #include <vector>
+
+// 一次提取的结果：Done = 模型给了回复（解析出几条算几条，解析不出也算）；Failed = 换过的模型都没成（或没有
+// 可用的模型），这次的请求该存进学习积压（ADR-037）；Cancelled = 关机取消
+struct ExtractionOutcome
+{
+    enum class Status
+    {
+        Done,
+        Failed,
+        Cancelled
+    };
+    Status status = Status::Failed;
+    std::vector<MemoryMutation> mutations;
+};
+
+// 一次提取发给模型的东西：system 与 user 提示词，加上结果要记的来源号。换过的模型都没成时原样存进学习积压、
+// 之后原样重发（ADR-037）
+struct ExtractionRequest
+{
+    std::string systemPrompt;
+    std::string userPrompt;
+    std::int64_t sourceStartId = 0;
+    std::int64_t sourceEndId = 0;
+};
 
 class MemoryExtractor
 {
@@ -24,13 +49,15 @@ public:
           models(models) {}
     MemoryExtractor(Requester requester, const ModelRegistry &models)
         : requester(std::move(requester)), models(models) {}
-    // modelName：本次提取用的模型名，由调用方按当前配置给出（memory.model 改了下一批即用新模型）；
-    // 只用这一个、不换（没注册时记 ERROR、什么都不提取）
-    std::vector<MemoryMutation> extract(uint64_t user_id, const std::vector<MemoryTurn> &turns,
-                                        const std::string &modelName);
-    // 按顺序换模型（ADR-037）：chain 依次试，首选没成或超时就改用下一个；都没成时什么都不提取
-    std::vector<MemoryMutation> extract(uint64_t user_id, const std::vector<MemoryTurn> &turns,
-                                        const EndpointChain &chain);
+
+    // 把一批对话写成发给模型的请求（不调模型）
+    ExtractionRequest buildRequest(uint64_t user_id, const std::vector<MemoryTurn> &turns) const;
+    // 按顺序换模型（ADR-037）发一次请求并解析：chain 依次试，首选没成或超时就改用下一个；都没成或 chain 为空算没成
+    ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const EndpointChain &chain);
+    // 只有一个模型名时的顺序：注册了就是它自己；没注册记 ERROR、返回空
+    EndpointChain singleModel(const std::string &modelName) const;
+    // buildRequest + send；没有对话时什么都不调
+    ExtractionOutcome extract(uint64_t user_id, const std::vector<MemoryTurn> &turns, const EndpointChain &chain);
 
 private:
     Requester requester;

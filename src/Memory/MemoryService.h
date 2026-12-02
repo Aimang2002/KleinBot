@@ -2,6 +2,7 @@
 #define MEMORY_SERVICE_H
 
 #include "MemoryExtractor.h"
+#include "../Persistence/LearningBacklog.h"
 #include "MemoryStore.h"
 #include "../Persistence/ConversationStore.h"
 #include "MemoryOptions.h"
@@ -23,10 +24,13 @@ public:
     // 都在使用处取快照，改了下一次操作即用新值。后台线程在记忆库可用时始终启动（稳定外壳，
     // 运行时不创建也不销毁线程）；enabled 只在入队与召回处读：关掉后不再收新的轮次、召回不查
     // 长期记忆，已入队的批次照常处理完
-    // modelChain（ADR-037）：提取用的换模型顺序，每批提取前取一次；没给或取到空 = 只用 memory.model、不换
+    // modelChain（ADR-037）：提取用的换模型顺序，每批提取前取一次；没给或取到空 = 只用 memory.model、不换。
+    // backlog（ADR-037）：学习积压，可空 = 没成的那批照旧丢掉；须比本对象活得久
     MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                   Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
-                  EndpointChainProvider modelChain = {});
+                  EndpointChainProvider modelChain = {}, LearningBacklog *backlog = nullptr);
+    // 学习积压里私聊长期记忆提取的种类；owner 是 QQ 号
+    static constexpr const char *kBacklogKind = "memory";
     ~MemoryService();
 
     MemoryService(const MemoryService &) = delete;
@@ -74,6 +78,11 @@ private:
                            int64_t excludeConversationId);
     void workerLoop();
     void processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName);
+    // 按顺序换模型发一次（组合根的顺序，没给就只用 memory.model）
+    ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const std::string &modelName);
+    void applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations, uint64_t epoch);
+    // 原样重发一条到点的学习积压（ADR-037）；补上了返回真
+    bool replayDue(const std::string &modelName);
     bool isEpochCurrent(uint64_t user_id, uint64_t epoch);
 
     MemoryStore store;
@@ -81,6 +90,7 @@ private:
     MemoryExtractor extractor;
     const Live<MemoryOptions> &config;
     const EndpointChainProvider modelChain; // 构造后不变（后台线程只读）
+    LearningBacklog *const backlog;
     bool storeOpen = false; // 记忆库是否可用（构造时定，决定是否起后台线程）
     std::atomic<std::uint64_t> cardGen{0}; // 人物卡代数（见 cardGeneration）
 

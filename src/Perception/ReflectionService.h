@@ -6,7 +6,7 @@
  * 读法记成反馈、认识的增改记进账本。prompt 与解析在 Affect/Reflection（纯函数），这里管材料装配、
  * 调度与线程。
  *
- * 一次回想看什么（全部在内存里装配，原文不落库）：该群游标之后、后续窗口（20 分钟）已关闭的决策，
+ * 一次回想看什么（全部在内存里装配；换过的模型都没成时，这次的请求连同当时的群聊原样拷贝进学习积压，ADR-037）：该群游标之后、后续窗口（20 分钟）已关闭的决策，
  * 按（时刻，决策号）排序，至多 10 次——开口、沉默、离场都是经历（2026-11-21 部署者定规：她的每个动作都该回想）；每次带计划里的
  * 场合、动作与做法（影子期标出“没有生效”）、她说的话或“没开口”、之后至多 30 条现场（群缓冲里还在的）、
  * 已有的读法（当场察觉等）；再带一段她没参与的群聊（最后一次经历的现场之后、不是她说的，至多 60 条）、
@@ -14,7 +14,9 @@
  *
  * 游标不早于 24 小时前（群缓冲的保留期；更早的经历没有现场可看，第一次回想不从头翻旧账）：地板推过
  * 还没回想的经历时，这些经历作废，记一条 WARNING 并把推进后的游标存下（只在确有作废时写，所以只记一次）。
- * 模型没返回时退避 30 分钟再自动试（2026-11-22 真机：第一轮从 10 月底的决策翻起，另一群超时后每分钟重试）。
+ * 换过的模型都没成时（ADR-037）：这次发给模型的请求原样存进学习积压，游标照常前移，之后原样重发（10 分钟一次、
+ * 至多 3 次，用完等模型恢复后补，存满 7 天丢弃）。没接积压时（测试）照旧：游标不动，退避 30 分钟再自动试
+ *（2026-11-22 真机：第一轮从 10 月底的决策翻起，另一群超时后每分钟重试）。
  * 调度（资源预算，代码常量 ReflectionRules；按积压，ADR-033）：pollingThread 每 3 秒调 pump，内部 60 秒
  * 节流；每群自动回想的条件是“待回想的经历攒够 10 次，或最早一次已等了 6 小时”且“距上次 ≥ 30 分钟”，
  * 没有当日次数上限——经历要在 24 小时地板之前被消化（2026-11-29 前按日历：每天至多 4 次、间隔 6 小时，
@@ -38,6 +40,7 @@
  * 开关：affect.enabled 当前为假时 pump 与 runNow 什么都不做、不打开账本；为真时按与账本工具同一判据打开。
  */
 #include "../Affect/AffectOptions.h"
+#include "../Persistence/LearningBacklog.h"
 #include "../Affect/Reflection.h"
 #include "../Application/BotIdentity.h"
 #include "../utils/Live.h"
@@ -96,6 +99,7 @@ struct ReflectionReport
     std::size_t cardWritten = 0; // 群卡写入的项（ADR-036）
     std::size_t rejected = 0;   // 读法 + 改动 + 群卡里被挡掉的
     long latencyMs = 0;
+    std::int64_t backlogId = 0; // 没成时存进学习积压的编号，或这次补上的那一条（ADR-037）
 };
 
 class ReflectionService
@@ -136,6 +140,10 @@ public:
     // 群卡（ADR-036）：回想时看这个群现在的群卡，并可写进去（同一套护栏）。可空 = 没有群卡，
     // 回想照旧只写读法与认识。组合根在启动期、线程启动前接线一次；cards 须比本对象活得久
     void setGroupCards(GroupCards *cards) { groupCards = cards; }
+    // 学习积压（ADR-037）：可空 = 没成时照旧游标不动、退避 30 分钟。组合根在线程启动前接线一次；须比本对象活得久
+    void setBacklog(LearningBacklog *store) { backlog = store; }
+    // 学习积压里群聊回想的种类；owner 是群号
+    static constexpr const char *kBacklogKind = "reflection";
 
     // 起工作线程（组合根接线完成后调用一次）；shutdown 丢弃队列并 join，之后 pump / requestNow 空操作
     void start();
@@ -149,6 +157,8 @@ public:
 
     // 同步执行一次回想（工作线程调用；测试直接调）。manual 只影响日志里的“手动 / 自动”
     ReflectionReport runNow(std::uint64_t groupId, bool manual);
+    // 原样重发一条到点的学习积压（工作线程调用；测试直接调）：用存下的提示词与上下文，不再读群聊缓冲
+    ReflectionReport replayDue();
 
     // 此刻该自动回想的群（测试观测；pump 用它）
     std::vector<std::uint64_t> dueGroups(std::int64_t now);
@@ -159,6 +169,18 @@ private:
     {
         std::uint64_t groupId = 0;
         bool manual = false;
+        bool replay = false; // 补一条学习积压（不挂群，一次只排一个）
+    };
+    // 一次回想发给模型的东西与处理结果要用的；没成时原样存进学习积压（ADR-037）
+    struct Prepared
+    {
+        std::string systemPrompt;
+        std::string userPrompt;
+        std::vector<std::string> decisionIds;
+        std::vector<std::string> material; // 全部现场原文：挡照抄用
+        std::vector<std::string> nicknames;
+        std::set<std::uint64_t> presentUsers;
+        std::size_t experiences = 0;
     };
     enum class QueueState
     {
@@ -170,6 +192,13 @@ private:
 
     bool enabled() const;
     QueueState enqueue(std::uint64_t groupId, bool manual);
+    void enqueueReplay();
+    // 调模型：换过模型时 report.modelLabel 记实际回答的那个；没成返回空
+    std::string ask(std::uint64_t groupId, const Target &target, const Prepared &prepared, ReflectionReport &report);
+    // 处理模型的回复：读法 → 反馈、认识 → 账本、群卡（实时回想与补积压共用）
+    void apply(std::uint64_t groupId, const std::string &raw, const Prepared &prepared, ReflectionReport &report);
+    static std::string contextJson(const Prepared &prepared);
+    static bool fromContextJson(const std::string &text, Prepared &prepared);
     bool isQueued(std::uint64_t groupId) const; // 已排队或正在回想
     // 游标地板：不早于 24 小时前；地板高于游标时清掉 cursorDecision。地板推过还没回想的决策时，
     // 它们作废：记 WARNING（条数）并把推进后的进度存下；没有作废的不写库
@@ -195,12 +224,14 @@ private:
     TextSource soulSource;
     TextSource factsSource;
     GroupCards *groupCards = nullptr;
+    LearningBacklog *backlog = nullptr;
 
     std::int64_t lastPump = 0;
     mutable std::mutex queueMutex;
     std::condition_variable queueChanged;
     std::deque<Job> queue;
     std::set<std::uint64_t> queued;
+    bool replayQueued = false; // 已排了一次补积压（还没跑完）
     std::thread worker;
     bool started = false;
     bool stopping = false;

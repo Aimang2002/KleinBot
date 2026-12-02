@@ -129,7 +129,7 @@ TEST(ModelFailoverTest, AllFailedKeepsTheLastReplyAndCancelStopsAtOnce)
     EXPECT_EQ(calls, 1u);
 }
 
-// 长期记忆提取：首选没成就改用下一个，提取结果照常；都没成时什么都不提取（这一批不写）
+// 长期记忆提取：首选没成就改用下一个，提取结果照常；都没成时算没成（这次的请求存进学习积压，见 LearningBacklogTests）
 TEST(ModelFailoverTest, MemoryExtractionMovesToTheNextModelWhenThePreferredOneFails)
 {
     EmptyRegistry file;
@@ -149,11 +149,12 @@ TEST(ModelFailoverTest, MemoryExtractionMovesToTheNextModelWhenThePreferredOneFa
             return endpoint.model == "first" ? failed(502) : answered(kExtraction);
         },
         registry);
-    const std::vector<MemoryMutation> mutations = extractor.extract(10, {turn}, chain);
+    const ExtractionOutcome outcome = extractor.extract(10, {turn}, chain);
     EXPECT_EQ(called, (std::vector<std::string>{"first", "second"}));
-    ASSERT_EQ(mutations.size(), 1u);
-    EXPECT_EQ(mutations.front().item.memory_key, "preference.favorite_game");
-    EXPECT_EQ(mutations.front().item.user_id, 10u);
+    EXPECT_EQ(outcome.status, ExtractionOutcome::Status::Done);
+    ASSERT_EQ(outcome.mutations.size(), 1u);
+    EXPECT_EQ(outcome.mutations.front().item.memory_key, "preference.favorite_game");
+    EXPECT_EQ(outcome.mutations.front().item.user_id, 10u);
 
     called.clear();
     MemoryExtractor failing(
@@ -163,6 +164,59 @@ TEST(ModelFailoverTest, MemoryExtractionMovesToTheNextModelWhenThePreferredOneFa
             return failed(504);
         },
         registry);
-    EXPECT_TRUE(failing.extract(10, {turn}, chain).empty());
+    const ExtractionOutcome none = failing.extract(10, {turn}, chain);
+    EXPECT_EQ(none.status, ExtractionOutcome::Status::Failed) << "都没成：这批该存进积压";
+    EXPECT_TRUE(none.mutations.empty());
     EXPECT_EQ(called.size(), 2u);
+
+    // 模型回了但解析不出：算有结果（不再重试）；关机取消：单独一种
+    MemoryExtractor garbage([](const ModelEndpointOptions &, const ChatRequest &) { return answered("不是 JSON"); },
+                            registry);
+    EXPECT_EQ(garbage.extract(10, {turn}, chain).status, ExtractionOutcome::Status::Done);
+    MemoryExtractor cancelled(
+        [](const ModelEndpointOptions &, const ChatRequest &)
+        {
+            ChatResponse response;
+            response.cancelled = true;
+            return response;
+        },
+        registry);
+    EXPECT_EQ(cancelled.extract(10, {turn}, chain).status, ExtractionOutcome::Status::Cancelled);
+}
+
+// 存进学习积压的就是发给模型的那一份（ADR-037）：按存下的提示词原样重发，模型收到的一字不差，结果照常解析
+TEST(ModelFailoverTest, MemoryExtractionRequestCanBeStoredAndSentAgainVerbatim)
+{
+    EmptyRegistry file;
+    ModelRegistry registry(file.string());
+    MemoryTurn turn;
+    turn.user_text = "我最喜欢玩原神";
+    turn.assistant_text = "记住了";
+    turn.source_start_id = 7;
+    turn.source_end_id = 8;
+
+    std::vector<ChatRequest> received;
+    MemoryExtractor extractor(
+        [&received](const ModelEndpointOptions &endpoint, const ChatRequest &request)
+        {
+            received.push_back(request);
+            return endpoint.model == "down" ? failed(502) : answered(kExtraction);
+        },
+        registry);
+    const ExtractionRequest request = extractor.buildRequest(10, {turn});
+    EXPECT_EQ(request.sourceStartId, 7);
+    EXPECT_EQ(request.sourceEndId, 8);
+    EXPECT_EQ(extractor.send(10, request, EndpointChain{target("down")}).status, ExtractionOutcome::Status::Failed);
+
+    // 之后原样重发：只用存下的四样东西
+    const ExtractionRequest stored{request.systemPrompt, request.userPrompt, request.sourceStartId, request.sourceEndId};
+    const ExtractionOutcome outcome = extractor.send(10, stored, EndpointChain{target("up")});
+    ASSERT_EQ(received.size(), 2u);
+    EXPECT_EQ(received[1].system_prompt, received[0].system_prompt);
+    ASSERT_EQ(received[1].history.size(), 1u);
+    EXPECT_EQ(received[1].history[0].content, received[0].history[0].content);
+    EXPECT_EQ(outcome.status, ExtractionOutcome::Status::Done);
+    ASSERT_EQ(outcome.mutations.size(), 1u);
+    EXPECT_EQ(outcome.mutations.front().item.source_start_id, 7);
+    EXPECT_EQ(outcome.mutations.front().item.source_end_id, 8);
 }

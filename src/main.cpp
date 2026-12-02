@@ -44,6 +44,7 @@
 #include "Affect/KnowledgeLedger.h"
 #include "Affect/SwitchingPolicy.h"
 #include "Persistence/ReminderStore.h"
+#include "Persistence/LearningBacklog.h"
 #include "Reminder/ReminderService.h"
 #include "Perception/PerceptionChannel.h"
 #include "Perception/PerceptionStore.h"
@@ -456,9 +457,13 @@ int main(int argc, char **argv)
 		else
 			LOG_INFO("回想与长期记忆提取按这个顺序换模型：" + order);
 	}
+	// 学习积压（ADR-037）：回想与长期记忆提取换过的模型都没成时，把这次的请求原样存进会话库的
+	// learning_backlog，10 分钟后重发、至多 3 次，用完等模型恢复后补，存满 7 天丢弃。两个服务共用这一张表
+	LearningBacklog learningBacklog(dbPath);
 	// 记忆参数与开关都持活值：记忆库可用时后台线程常驻，memory.enabled 只决定收不收新的轮次、
 	// 召回查不查长期记忆（ADR-023 稳定外壳）
-	MemoryService memoryService(dbPath, conversationStore, dock, models, liveSettings.memory, backgroundModels);
+	MemoryService memoryService(dbPath, conversationStore, dock, models, liveSettings.memory, backgroundModels,
+	                            &learningBacklog);
 	userSession.setMemoryService(&memoryService);
 	// 人物卡（ADR-032）：卡片存在长期记忆的事实表里（谓词前缀 card.），这里只是带缓存的读写与渲染。
 	// 长期记忆不可用或 memory.enabled 为假时什么都不加、写卡片工具不出现。先于注册表构造、后于它析构
@@ -848,6 +853,7 @@ int main(int argc, char **argv)
 	reflectionService.setSoulSource([&deployerSoul]() { return deployerSoul.read(); });
 	reflectionService.setFactsSource([&deployerFacts]() { return deployerFacts.read(); });
 	reflectionService.setGroupCards(&groupCards);
+	reflectionService.setBacklog(&learningBacklog);
 	reflectAction.bind(&reflectionService);
 	// 群聊开关、语音总开关、affect.enforce 都持活值（ADR-023）；MessageOptions 里的 bot
 	// 身份保持运行值（决定 9）

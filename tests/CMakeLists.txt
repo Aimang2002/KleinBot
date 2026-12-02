@@ -36,6 +36,7 @@ add_executable(kleinbot_tests
     ModelCatalogTests.cpp
     ModelEndpointResolverTests.cpp
     ModelFailoverTests.cpp
+    LearningBacklogTests.cpp
     NonTextLabelsTests.cpp
     ModelReadinessTests.cpp
     ModelRegistryTests.cpp
