@@ -534,7 +534,6 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
         context.evidenceExists = evidenceCheckerFor(store);
         context.runId = report.runId;
         context.note = {{"by", "reflection"}, {"model", report.modelLabel}};
-        report.decayed = ledger.applyDecay();
         const KnowledgeRunResult result = ledger.apply(changes, context);
         if (!result.ok)
             LOG_WARNING("回想：群 " + std::to_string(groupId) + " 账本写入失败：" + result.error);
@@ -554,8 +553,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
              (manual ? "手动" : "自动") + "，" + report.modelLabel + "，" + std::to_string(report.latencyMs) +
              " ms）：经历 " + std::to_string(report.experiences) + " 次，读法 " +
              std::to_string(report.readings) + " 条，账本写入 " + std::to_string(report.written) +
-             " 条，挡掉 " + std::to_string(report.rejected) + " 条，遗忘 " + std::to_string(report.decayed) +
-             " 条");
+             " 条，挡掉 " + std::to_string(report.rejected) + " 条");
     return report;
 }
 } // namespace affect

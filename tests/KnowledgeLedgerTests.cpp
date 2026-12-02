@@ -429,11 +429,10 @@ TEST(KnowledgeLedgerTest, ReflectionCannotChangeWhatTeachingWrote)
     }
     EXPECT_EQ(harness.ledger.find(id)->version, 1) << "一次都没动";
 
-    // 教导的不衰减：120 天后仍有效、有效强度 1.0；回想仍不能动
+    // 120 天后仍有效、强度 1.0；回想仍不能动
     harness.now += 120 * kDay;
-    EXPECT_EQ(harness.ledger.applyDecay(), 0U);
     EXPECT_EQ(harness.ledger.find(id)->status, "active");
-    EXPECT_DOUBLE_EQ(harness.ledger.effectiveOf(*harness.ledger.find(id)), 1.0);
+    EXPECT_DOUBLE_EQ(harness.ledger.find(id)->strength, 1.0);
     EXPECT_EQ(harness.ledger.authorOf(id), "teaching");
     EXPECT_EQ(harness.ledger.apply({change("strengthen", "habit", "venting", "")}, harness.reflection())
                   .rejected.size(),
@@ -514,100 +513,84 @@ TEST(KnowledgeLedgerTest, RollbackToATimeOrBeforeARunOnlyAppendsHistory)
     (void)first;
 }
 
-// ---------- 遗忘 ----------
+// ---------- 永久：强度不随时间变（ADR-034） ----------
 
-TEST(KnowledgeLedgerTest, DecayHalvesEveryThirtyDaysAndFadesBelowThreshold)
+TEST(KnowledgeLedgerTest, StrengthNeverChangesWithTimeOnlyWithEvidence)
 {
-    EXPECT_DOUBLE_EQ(affect::effectiveStrength(0.8, 0, 30 * kDay), 0.4);
-    EXPECT_DOUBLE_EQ(affect::effectiveStrength(0.8, 0, 60 * kDay), 0.2);
-    EXPECT_DOUBLE_EQ(affect::effectiveStrength(0.8, 10, 0), 0.8) << "时间倒流按 0 天";
-
     LedgerHarness harness;
     const auto added = harness.ledger.apply({change("add", "habit", "a", "一句")}, harness.reflection());
     const std::int64_t id = added.written.front();
-    harness.now += 59 * kDay; // 0.6 × 0.5^(59/30) ≈ 0.154
-    EXPECT_EQ(harness.ledger.applyDecay(), 0U);
-    EXPECT_EQ(harness.ledger.candidatesFor(kGroup, {}).size(), 1U);
-    harness.now += 2 * kDay; // ≈ 0.147
-    EXPECT_TRUE(harness.ledger.candidatesFor(kGroup, {}).empty()) << "取用只看有效强度，不等遗忘落账";
-    EXPECT_EQ(harness.ledger.applyDecay(), 1U);
-    auto entry = harness.ledger.find(id);
-    EXPECT_EQ(entry->status, "faded");
-    EXPECT_DOUBLE_EQ(entry->strength, 0.6) << "存储强度不变，只是不再取用";
-    EXPECT_EQ(harness.ledger.history(id).front().change, "fade");
-    EXPECT_EQ(harness.ledger.history(id).front().origin, "decay");
-    EXPECT_EQ(harness.ledger.applyDecay(), 0U) << "淡了的不重复记";
+    const auto taught = harness.ledger.apply({change("add", "habit", "taught", "教的一句")}, harness.teaching());
 
-    // 再次印证：恢复
+    // 一年过去：回想写的与教导的都还在、强度不变、取用照常、没有任何新历史
+    harness.now += 365 * kDay;
+    EXPECT_EQ(harness.ledger.find(id)->status, "active");
+    EXPECT_DOUBLE_EQ(harness.ledger.find(id)->strength, affect::KnowledgeRules::kReflectionStrength);
+    EXPECT_EQ(harness.ledger.candidatesFor(kGroup, {}).size(), 2U);
+    EXPECT_EQ(harness.ledger.history(id).size(), 1U);
+    EXPECT_EQ(harness.ledger.history(taught.written.front()).size(), 1U);
+
+    // 只有证据会改它：减弱到阈值以下才不再使用（0.6 → 0.4 → 0.2 → 0）
+    for (int round = 0; round < 3; ++round)
+        ASSERT_EQ(harness.ledger.apply({change("weaken", "habit", "a", "")}, harness.reflection()).written.size(),
+                  1U);
+    EXPECT_EQ(harness.ledger.find(id)->status, "faded");
+    EXPECT_EQ(harness.ledger.candidatesFor(kGroup, {}).size(), 1U);
+    // 再被加强：恢复
     ASSERT_EQ(harness.ledger.apply({change("strengthen", "habit", "a", "")}, harness.reflection())
                   .written.size(),
               1U);
-    entry = harness.ledger.find(id);
-    EXPECT_EQ(entry->status, "active");
-    EXPECT_EQ(entry->lastConfirmedAt, harness.now);
-    EXPECT_EQ(harness.ledger.candidatesFor(kGroup, {}).size(), 1U);
-
-    // 教导的不衰减：120 天后教导的仍有效（有效强度 1.0、仍可取用），同时写下的回想认识已淡
-    const auto taught = harness.ledger.apply({change("add", "habit", "taught", "教的一句")},
-                                             harness.teaching());
-    const auto learned = harness.ledger.apply({change("add", "habit", "learned", "回想的一句")},
-                                              harness.reflection());
-    const std::int64_t taughtId = taught.written.front();
-    const std::int64_t learnedId = learned.written.front();
-    harness.now += 120 * kDay;
-    EXPECT_EQ(harness.ledger.applyDecay(), 2U) << "回想写的两条（a 与 learned）淡了";
-    EXPECT_EQ(harness.ledger.find(taughtId)->status, "active");
-    EXPECT_DOUBLE_EQ(harness.ledger.effectiveOf(*harness.ledger.find(taughtId)), 1.0);
-    EXPECT_EQ(harness.ledger.find(learnedId)->status, "faded");
-    std::vector<std::string> texts;
-    for (const auto &candidate : harness.ledger.candidatesFor(kGroup, {}))
-        texts.push_back(candidate.text);
-    EXPECT_EQ(texts, std::vector<std::string>{"教的一句"});
+    EXPECT_EQ(harness.ledger.find(id)->status, "active");
+    EXPECT_EQ(harness.ledger.candidatesFor(kGroup, {}).size(), 2U);
 }
 
-// ---------- 规模上限 ----------
+// ---------- 规模上限：满了拒绝新增，不淡掉旧的（ADR-034） ----------
 
-TEST(KnowledgeLedgerTest, ScopeKeepsAtMostTwoHundredActiveWeakestFadesFirstTaughtLast)
+TEST(KnowledgeLedgerTest, FullScopeRejectsNewEntriesAndKeepsTheOldOnes)
 {
     LedgerHarness harness;
-    const auto taught = harness.ledger.apply({change("add", "habit", "taught", "教的一句", kGroup)},
-                                             harness.teaching(kGroup));
-    const std::int64_t taughtId = taught.written.front();
-    harness.now += 60 * kDay; // 教导的这条有效强度 0.25，是最弱的
-    std::int64_t weakest = 0;
     int added = 0;
-    while (added < 200)
+    while (added < static_cast<int>(affect::KnowledgeRules::kMaxActivePerScope))
     {
         std::vector<affect::KnowledgeChange> batch;
-        for (int i = 0; i < 8 && added < 200; ++i, ++added)
+        for (int i = 0; i < 8 && added < static_cast<int>(affect::KnowledgeRules::kMaxActivePerScope); ++i, ++added)
             batch.push_back(change("add", "habit", "k" + std::to_string(added),
                                    "第 " + std::to_string(added) + " 条", kGroup));
         const auto result = harness.ledger.apply(batch, harness.reflection());
         ASSERT_TRUE(result.ok);
-        if (weakest == 0)
-        {
-            weakest = result.written.front();
-            ASSERT_EQ(harness.ledger.apply({change("weaken", "habit", "k0", "", kGroup)},
-                                           harness.reflection()).written.size(),
-                      1U);
-        }
+        ASSERT_TRUE(result.rejected.empty());
     }
+    const auto full = harness.ledger.apply({change("add", "habit", "extra", "多出来的一条", kGroup),
+                                            change("strengthen", "habit", "k0", "", kGroup)},
+                                           harness.reflection());
+    ASSERT_EQ(full.rejected.size(), 1U);
+    EXPECT_EQ(full.rejected.front().index, 0U);
+    EXPECT_EQ(full.rejected.front().reason, "这一类认识已满 200 条，先整理再加");
+    EXPECT_EQ(full.written.size(), 1U) << "已有的照常加强";
+
     affect::KnowledgeQuery filter;
     filter.kind = "habit";
     filter.scopeGroup = kGroup;
-    std::size_t active = 0, faded = 0;
+    std::size_t active = 0;
     for (const auto &entry : harness.ledger.query(filter))
-        (entry.status == "active" ? active : faded) += 1;
-    EXPECT_EQ(active, affect::KnowledgeRules::kMaxActivePerScope);
-    EXPECT_EQ(faded, 1U);
-    EXPECT_EQ(harness.ledger.find(weakest)->status, "faded") << "回想写的里最弱的先淡";
-    EXPECT_EQ(harness.ledger.find(taughtId)->status, "active") << "教导的最后才轮到";
-    EXPECT_EQ(harness.ledger.history(weakest).front().evidenceJson, R"({"reason":"scope_limit"})");
+        active += entry.status == "active" ? 1 : 0;
+    EXPECT_EQ(active, affect::KnowledgeRules::kMaxActivePerScope) << "旧的一条都没淡";
+
+    // 减弱掉一条（证据推出来的不再使用）腾出位置后可以新增；满了也不能靠恢复不用的那条挤进来
+    for (int round = 0; round < 3; ++round)
+        harness.ledger.apply({change("weaken", "habit", "k1", "", kGroup)}, harness.reflection());
+    EXPECT_EQ(harness.ledger.apply({change("add", "habit", "extra", "多出来的一条", kGroup)}, harness.reflection())
+                  .written.size(),
+              1U);
+    EXPECT_EQ(harness.ledger.apply({change("strengthen", "habit", "k1", "", kGroup)}, harness.reflection())
+                  .rejected.size(),
+              1U)
+        << "又满了：不用的那条不能恢复";
 
     // 其他作用域不受影响
     EXPECT_EQ(harness.ledger.apply({change("add", "habit", "global", "全局的一句")}, harness.reflection())
-                  .scopeFaded,
-              0U);
+                  .written.size(),
+              1U);
 }
 
 // ---------- 按人、按群清除 ----------
@@ -847,11 +830,10 @@ TEST(KnowledgeToolTest, RememberGoesThroughTeachingAndDoesNotFade)
     EXPECT_EQ(call(remember, {{"text", "一句"}, {"replaces", 99}}), "没记下：没有这一条。");
     EXPECT_EQ(call(remember, {{"text", "一句"}, {"replaces", "第二条"}}), "replaces 要填条目编号。");
 
-    // 120 天后：教导的不衰减，遗忘不把它转淡；回想也改不了
+    // 120 天后：仍有效、强度不变；回想也改不了
     harness.now += 120 * kDay;
-    harness.ledger.applyDecay();
     EXPECT_EQ(harness.ledger.find(1)->status, "active");
-    EXPECT_DOUBLE_EQ(harness.ledger.effectiveOf(*harness.ledger.find(1)), 1.0);
+    EXPECT_DOUBLE_EQ(harness.ledger.find(1)->strength, 1.0);
     affect::KnowledgeChange reflected = change("weaken", "habit", first->key, first->text);
     const affect::KnowledgeRunResult result = harness.ledger.apply({reflected}, harness.reflection());
     EXPECT_TRUE(result.written.empty());

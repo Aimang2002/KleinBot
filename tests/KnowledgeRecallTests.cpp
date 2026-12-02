@@ -45,7 +45,7 @@ private:
 };
 
 affect::RecalledKnowledge item(std::int64_t id, const std::string &kind, const std::string &text,
-                               double effective, bool teaching = false, std::uint64_t scopeGroup = 0,
+                               double strength, bool teaching = false, std::uint64_t scopeGroup = 0,
                                std::uint64_t scopeUser = 0, const std::string &status = "active")
 {
     affect::RecalledKnowledge value;
@@ -55,8 +55,7 @@ affect::RecalledKnowledge item(std::int64_t id, const std::string &kind, const s
     value.entry.scopeGroup = scopeGroup;
     value.entry.scopeUser = scopeUser;
     value.entry.status = status;
-    value.entry.strength = effective;
-    value.effective = effective;
+    value.entry.strength = strength;
     value.teaching = teaching;
     return value;
 }
@@ -104,7 +103,7 @@ struct LedgerHarness
 };
 } // namespace
 
-// 教导永远优先（哪怕比回想写的弱），其余按有效强度降序截断；最终按编号升序输出
+// 教导永远优先（哪怕比回想写的弱），其余按强度降序截断；最终按编号升序输出
 TEST(KnowledgeRecallTest, TeachingFirstThenStrongestAndOutputSortedById)
 {
     const std::vector<affect::RecalledKnowledge> pool{
@@ -129,7 +128,7 @@ TEST(KnowledgeRecallTest, TeachingFirstThenStrongestAndOutputSortedById)
 }
 
 // 范围：全局的 + 这个群的 + 现场的人的（person 的 scope_group 为 0 或本群）；别的群的、不在场的人的、
-// 不是 active 的、有效强度低于淡出阈值的都不取
+// 不是 active 的、强度低于淡出阈值的都不取
 TEST(KnowledgeRecallTest, ScopeKeepsGlobalThisGroupAndPresentPeopleOnly)
 {
     const std::vector<affect::RecalledKnowledge> pool{
@@ -170,8 +169,8 @@ TEST(KnowledgeRecallTest, SectionIsTitleThenOneLinePerEntry)
     EXPECT_EQ(section.find("教导"), std::string::npos);
 }
 
-// 文本稳定性：强度随时间衰减，只要还是这几条，文本一个字不变；跌破阈值、条目出去了才变
-TEST(KnowledgeRecallTest, TextStaysTheSameWhileStrengthDecays)
+// 文本稳定性：时间过去文本一个字不变（强度不随时间变，ADR-034）；只有条目被减弱出去才变
+TEST(KnowledgeRecallTest, TextStaysTheSameAsTimePassesAndChangesOnlyWithEvidence)
 {
     LedgerHarness harness;
     ASSERT_TRUE(harness.ledger.open());
@@ -185,18 +184,19 @@ TEST(KnowledgeRecallTest, TextStaysTheSameWhileStrengthDecays)
     EXPECT_EQ(first.replySection, "[你的认识]\n回想甲\n教导的\n回想乙");
     EXPECT_EQ(first.judgeIds, first.replyIds);
 
-    harness.now += 20 * kDay; // 两条回想的有效强度都变了
+    harness.now += 365 * kDay; // 一年过去
     const affect::KnowledgeCard later = affect::knowledgeCardFor(true, &harness.ledger, scope);
     EXPECT_EQ(later.replySection, first.replySection);
     EXPECT_EQ(later.judgeSection, first.judgeSection);
     EXPECT_EQ(later.judgeIds, first.judgeIds);
 
-    harness.now += 39 * kDay; // 甲 64 天：0.6 × 0.5^(64/30) ≈ 0.137 < 0.15；乙 59 天 ≈ 0.153
-    const affect::KnowledgeCard faded = affect::knowledgeCardFor(true, &harness.ledger, scope);
-    EXPECT_EQ(faded.replySection, "[你的认识]\n教导的\n回想乙") << "教导的不衰减；跌破阈值的才出去";
+    for (int round = 0; round < 3; ++round) // 甲被减弱到阈值以下
+        harness.ledger.apply({change("weaken", "habit", "a", "", kGroup)}, runOf("reflection", kGroup));
+    const affect::KnowledgeCard weakened = affect::knowledgeCardFor(true, &harness.ledger, scope);
+    EXPECT_EQ(weakened.replySection, "[你的认识]\n教导的\n回想乙");
 }
 
-// 热路径只读：取用不跑遗忘、不写历史（跌破阈值的条目在账本里仍是 active，等账本工具或回想落账）
+// 热路径只读：取用不写历史
 TEST(KnowledgeRecallTest, RecallDoesNotWriteTheLedger)
 {
     LedgerHarness harness;
@@ -205,7 +205,7 @@ TEST(KnowledgeRecallTest, RecallDoesNotWriteTheLedger)
         harness.ledger.apply({change("add", "habit", "a", "回想甲", kGroup)}, runOf("reflection", kGroup));
     ASSERT_EQ(run.written.size(), 1U);
     harness.now += 120 * kDay;
-    EXPECT_TRUE(affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}).replySection.empty());
+    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}).replySection, "[你的认识]\n回想甲");
     EXPECT_EQ(harness.ledger.history(run.written.front()).size(), 1U);
     EXPECT_EQ(harness.ledger.find(run.written.front())->status, "active");
 }

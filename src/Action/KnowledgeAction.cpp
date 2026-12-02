@@ -225,8 +225,6 @@ ActionResult KnowledgeAction::execute(const nlohmann::json &raw, const ActionCon
     if (!ledger.open())
         return textResult("账本打不开，这次没有动。");
     const nlohmann::json arguments = raw.is_object() ? raw : nlohmann::json::object();
-    if (decayFirst(arguments))
-        ledger.applyDecay();
     return run(arguments, context);
 }
 
@@ -243,7 +241,7 @@ const ActionDescriptor &RememberGuidanceAction::descriptor() const
     static const ActionDescriptor value{
         "remember_guidance",
         "你的认识账本：一句一句关于你以后怎么做的认识。部署者在私聊里对你说的话，你觉得是在说你以后该怎么做的，"
-        "可以用这个工具用自己的话记一句；记不记、记成什么由你判断。记下的条目算部署者的教导：不会随时间淡掉，"
+        "可以用这个工具用自己的话记一句；记不记、记成什么由你判断。记下的条目算部署者的教导："
         "你事后回想时改不了，只有部署者能让你忘掉。同一句再记一次算再确认；要改写已有的某一条，填 replaces。"
         "返回记下的编号、范围和原文。记了之后用自己的话回复，不要复述格式。",
         {{"type", "object"},
@@ -351,7 +349,7 @@ ActionResult ReviewGuidanceAction::run(const nlohmann::json &arguments, const Ac
     const auto line = [this](const affect::KnowledgeEntry &entry)
     {
         std::string out = "#" + std::to_string(entry.id) + "｜" + scopeWord(entry) + "｜" + entry.text +
-                          "｜强度 " + twoDecimals(ledger.effectiveOf(entry)) + "｜" +
+                          "｜强度 " + twoDecimals(entry.strength) + "｜" +
                           originWord(ledger.authorOf(entry.id)) + "｜最后确认 " +
                           timeText(entry.lastConfirmedAt);
         if (entry.status != "active")
@@ -459,11 +457,6 @@ const ActionDescriptor &ForgetGuidanceAction::descriptor() const
         true,
         true};
     return value;
-}
-
-bool ForgetGuidanceAction::decayFirst(const nlohmann::json &arguments) const
-{
-    return idArgument(arguments, "id").present;
 }
 
 ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const ActionContext &context)

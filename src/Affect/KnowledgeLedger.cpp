@@ -243,56 +243,18 @@ bool writeVersion(sqlite3 *db, KnowledgeEntry &entry, bool isNew, const std::str
            statement.integer(11, now) && sqlite3_step(statement.handle) == SQLITE_DONE;
 }
 
-// 规模上限：作用域（kind, scope_group, scope_user）里 active 超过上限时，最弱的先转 faded。
-// 教导过的排在最后才轮到；刚写的那一条不动。返回转为 faded 的条数，写失败返回 -1
-long enforceScopeLimit(sqlite3 *db, const KnowledgeEntry &written, const std::string &runId,
-                       std::int64_t now)
+// 这个作用域（kind, scope_group, scope_user）里 active 的条数；规模上限用（ADR-034：满了拒绝新增）
+std::size_t activeInScope(sqlite3 *db, const std::string &kind, std::uint64_t scopeGroup,
+                          std::uint64_t scopeUser)
 {
-    std::vector<KnowledgeEntry> active = entriesWhere(
-        db, "kind=?1 AND scope_group=?2 AND scope_user=?3 AND status='active'",
-        [&written](Statement &statement)
-        {
-            return statement.text(1, written.kind) &&
-                   statement.integer(2, static_cast<std::int64_t>(written.scopeGroup)) &&
-                   statement.integer(3, static_cast<std::int64_t>(written.scopeUser));
-        });
-    if (active.size() <= KnowledgeRules::kMaxActivePerScope)
-        return 0;
-    struct Ranked
-    {
-        bool taught;
-        double effective;
-        KnowledgeEntry entry;
-    };
-    std::vector<Ranked> ranked;
-    for (KnowledgeEntry &entry : active)
-    {
-        if (entry.id == written.id)
-            continue;
-        const std::string author = authorFrom(historyDesc(db, entry.id));
-        const bool taught = author == "teaching";
-        ranked.push_back({taught, entry.effectiveFor(author, now), std::move(entry)});
-    }
-    std::sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b)
-              {
-                  if (a.taught != b.taught)
-                      return !a.taught;
-                  if (a.effective != b.effective)
-                      return a.effective < b.effective;
-                  return a.entry.lastConfirmedAt < b.entry.lastConfirmedAt;
-              });
-    const std::size_t excess = active.size() - KnowledgeRules::kMaxActivePerScope;
-    long faded = 0;
-    for (std::size_t index = 0; index < excess && index < ranked.size(); ++index)
-    {
-        KnowledgeEntry &entry = ranked[index].entry;
-        entry.status = "faded";
-        if (!writeVersion(db, entry, false, "fade", "decay",
-                          nlohmann::json{{"reason", "scope_limit"}}, runId, now))
-            return -1;
-        ++faded;
-    }
-    return faded;
+    return entriesWhere(db, "kind=?1 AND scope_group=?2 AND scope_user=?3 AND status='active'",
+                        [&](Statement &statement)
+                        {
+                            return statement.text(1, kind) &&
+                                   statement.integer(2, static_cast<std::int64_t>(scopeGroup)) &&
+                                   statement.integer(3, static_cast<std::int64_t>(scopeUser));
+                        })
+        .size();
 }
 
 bool sameState(const KnowledgeEntry &entry, const KnowledgeHistoryRow &row)
@@ -301,12 +263,6 @@ bool sameState(const KnowledgeEntry &entry, const KnowledgeHistoryRow &row)
            entry.status == row.status && std::fabs(entry.strength - row.strength) < 1e-9;
 }
 } // namespace
-
-double effectiveStrength(double strength, std::int64_t lastConfirmedAt, std::int64_t now)
-{
-    const double days = static_cast<double>(std::max<std::int64_t>(0, now - lastConfirmedAt)) / 86400.0;
-    return strength * std::pow(0.5, days / KnowledgeRules::kHalfLifeDays);
-}
 
 KnowledgeLedger::KnowledgeLedger(std::string dbPath, std::function<std::int64_t()> clock)
     : path(std::move(dbPath)),
@@ -544,8 +500,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             else if (op == "weaken")
             {
                 entry.strength = std::max(0.0, entry.strength - KnowledgeRules::kStrengthStep);
-                // 写完之后的作者：教导写的就是教导（不衰减），回想写的只会是回想
-                if (entry.effectiveFor(context.origin, at) < KnowledgeRules::kFadeThreshold)
+                // 证据推出来的不再使用（不是时间）；再被加强或改写就恢复
+                if (entry.strength < KnowledgeRules::kFadeThreshold)
                     entry.status = "faded";
             }
             else // withdraw
@@ -554,20 +510,19 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             }
         }
 
+        // 规模上限（ADR-034）：这一条要变成 active、而作用域里已满，就不写——不自动淡掉旧的
+        if (entry.status == "active" && (isNew || existing->status != "active") &&
+            activeInScope(db, entry.kind, entry.scopeGroup, entry.scopeUser) >=
+                KnowledgeRules::kMaxActivePerScope)
+        {
+            reject(index, "这一类认识已满 " + std::to_string(KnowledgeRules::kMaxActivePerScope) +
+                              " 条，先整理再加");
+            continue;
+        }
         if (!writeVersion(db, entry, isNew, op, context.origin, evidence, result.runId, at))
         {
             failed = true;
             break;
-        }
-        if (entry.status == "active")
-        {
-            const long faded = enforceScopeLimit(db, entry, result.runId, at);
-            if (faded < 0)
-            {
-                failed = true;
-                break;
-            }
-            result.scopeFaded += static_cast<std::size_t>(faded);
         }
         result.written.push_back(entry.id);
         result.applied.push_back(op);
@@ -589,9 +544,7 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
         ids += (ids.empty() ? "#" : "、#") + std::to_string(id);
     LOG_INFO("认识账本：运行 " + result.runId + "（" + context.origin + "）写入 " +
              std::to_string(result.written.size()) + " 条" + (ids.empty() ? "" : "（" + ids + "）") +
-             "，丢弃 " + std::to_string(result.rejected.size()) + " 条" +
-             (result.scopeFaded > 0 ? "，规模上限转淡 " + std::to_string(result.scopeFaded) + " 条"
-                                    : std::string()));
+             "，丢弃 " + std::to_string(result.rejected.size()) + " 条");
     for (const RejectedChange &rejected : result.rejected)
         LOG_INFO("认识账本：运行 " + result.runId + " 第 " + std::to_string(rejected.index + 1) +
                  " 条丢弃：" + rejected.reason);
@@ -720,49 +673,6 @@ KnowledgeRollbackResult KnowledgeLedger::rollbackBefore(const std::string &runId
     return result;
 }
 
-std::size_t KnowledgeLedger::applyDecay()
-{
-    std::lock_guard<std::mutex> lock(mutex);
-    if (db == nullptr)
-        return 0;
-    const std::int64_t at = now();
-    std::vector<KnowledgeEntry> active = entriesWhere(db, "status='active'", {});
-    std::vector<KnowledgeEntry> fading;
-    for (KnowledgeEntry &entry : active)
-    {
-        // 教导的认识不衰减（部署者的纠正分量最高），遗忘不碰它
-        if (authorFrom(historyDesc(db, entry.id)) == "teaching")
-            continue;
-        if (entry.effective(at) < KnowledgeRules::kFadeThreshold)
-            fading.push_back(std::move(entry));
-    }
-    if (fading.empty())
-        return 0;
-    if (!exec(db, "BEGIN IMMEDIATE;"))
-        return 0;
-    const std::string runId = utils::uniqueId("decay");
-    for (KnowledgeEntry &entry : fading)
-    {
-        const double effective = entry.effective(at);
-        entry.status = "faded";
-        if (!writeVersion(db, entry, false, "fade", "decay",
-                          nlohmann::json{{"reason", "decay"},
-                                         {"effective", std::round(effective * 1000.0) / 1000.0}},
-                          runId, at))
-        {
-            exec(db, "ROLLBACK;");
-            return 0;
-        }
-    }
-    if (!exec(db, "COMMIT;"))
-    {
-        exec(db, "ROLLBACK;");
-        return 0;
-    }
-    LOG_INFO("认识账本：遗忘 " + std::to_string(fading.size()) + " 条（运行 " + runId + "）");
-    return fading.size();
-}
-
 namespace
 {
 std::size_t forgetWhere(sqlite3 *db, const char *column, std::uint64_t value)
@@ -866,20 +776,12 @@ std::string KnowledgeLedger::authorOf(std::int64_t id) const
     return authorFrom(historyDesc(db, id));
 }
 
-double KnowledgeLedger::effectiveOf(const KnowledgeEntry &entry) const
-{
-    std::lock_guard<std::mutex> lock(mutex);
-    const std::string author = db != nullptr ? authorFrom(historyDesc(db, entry.id)) : std::string();
-    return entry.effectiveFor(author, now());
-}
-
 std::vector<KnowledgeEntry> KnowledgeLedger::candidatesFor(std::uint64_t groupId,
                                                            const std::vector<std::uint64_t> &people) const
 {
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
         return {};
-    const std::int64_t at = now();
     const std::set<std::uint64_t> present(people.begin(), people.end());
     std::vector<KnowledgeEntry> rows = entriesWhere(
         db, "status='active' AND (scope_group=0 OR scope_group=?1)",
@@ -894,9 +796,8 @@ std::vector<KnowledgeEntry> KnowledgeLedger::candidatesFor(std::uint64_t groupId
             (entry.kind == "person" && present.count(entry.scopeUser) > 0);
         if (!inScope)
             continue;
-        const double effective = entry.effectiveFor(authorFrom(historyDesc(db, entry.id)), at);
-        if (effective >= KnowledgeRules::kFadeThreshold)
-            kept.emplace_back(effective, std::move(entry));
+        if (entry.strength >= KnowledgeRules::kFadeThreshold)
+            kept.emplace_back(entry.strength, std::move(entry));
     }
     std::stable_sort(kept.begin(), kept.end(),
                      [](const auto &a, const auto &b) { return a.first > b.first; });
@@ -938,7 +839,6 @@ std::vector<RecalledKnowledge> KnowledgeLedger::recallPool(std::uint64_t groupId
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
         return {};
-    const std::int64_t at = now();
     std::vector<KnowledgeEntry> rows = entriesWhere(
         db, "status='active' AND (scope_group=0 OR scope_group=?1)",
         [groupId](Statement &statement)
@@ -949,7 +849,6 @@ std::vector<RecalledKnowledge> KnowledgeLedger::recallPool(std::uint64_t groupId
     {
         const std::string author = authorFrom(historyDesc(db, entry.id));
         RecalledKnowledge item;
-        item.effective = entry.effectiveFor(author, at);
         item.teaching = author == "teaching";
         item.entry = std::move(entry);
         pool.push_back(std::move(item));

@@ -31,24 +31,24 @@ std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge>
     {
         if (item.entry.status != "active" || item.entry.text.empty())
             continue;
-        if (item.effective < KnowledgeRules::kFadeThreshold)
+        if (item.entry.strength < KnowledgeRules::kFadeThreshold)
             continue;
         if (!inScope(item.entry, scope, present))
             continue;
         kept.push_back(&item);
     }
-    // 教导优先，其余按有效强度降序；同强度按编号，保证截断结果确定
+    // 教导优先，其余按强度降序；同强度按编号，保证截断结果确定
     std::sort(kept.begin(), kept.end(), [](const RecalledKnowledge *a, const RecalledKnowledge *b)
               {
                   if (a->teaching != b->teaching)
                       return a->teaching;
-                  if (a->effective != b->effective)
-                      return a->effective > b->effective;
+                  if (a->entry.strength != b->entry.strength)
+                      return a->entry.strength > b->entry.strength;
                   return a->entry.id < b->entry.id;
               });
     if (kept.size() > max)
         kept.resize(max);
-    // 输出按编号升序：强度衰减只影响谁被截掉，不影响留下的顺序
+    // 输出按编号升序：强度变化只影响谁被截掉，不影响留下的顺序
     std::sort(kept.begin(), kept.end(), [](const RecalledKnowledge *a, const RecalledKnowledge *b)
               { return a->entry.id < b->entry.id; });
     std::vector<KnowledgeEntry> chosen;

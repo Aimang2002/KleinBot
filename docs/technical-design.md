@@ -503,6 +503,7 @@ flowchart TB
 | [ADR-031](adr/ADR-031.md) | 去闸：入场、出场由她定 |
 | [ADR-032](adr/ADR-032.md) | 人物卡：确定性加载的对方卡片 |
 | [ADR-033](adr/ADR-033.md) | 回想按积压调度 |
+| [ADR-034](adr/ADR-034.md) | 认识永久保存：不随时间遗忘 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -921,7 +922,7 @@ SQLite 设置 5 秒 busy timeout 和 WAL journal mode。当前没有 schema 版�
 
 **事实卡与回复关系（经历层 E0，ADR-026，2026-11-16）**：当轮 `affect.enabled` 快照为真且组合根接了 `affect::DeployerFacts` 时，会话轮的 `systemNote` 以部署者事实段开头（紧跟人格与服务契约，影子与生效两种契约一样），现场事实作为一行“（现在是 2026年11月16日 星期一 15:51。这一轮你能用的工具，就是提供给你的这些。）”放在材料之后、提问语之前（本轮 user 侧，时间取服务的时钟 seam）；judge 拿到的材料不带这一行，它自己在 prompt 里加“此刻”。@ 回复路径见 §8.1。群聊材料的每一行（原文窗口、压缩块、尾巴、召回结果、@ 群背景）都经 `GroupLineFormat` 一处格式化：没有引用时与此前逐字相同；引用回复写“（回复 你/昵称：「前 12 个码点…」）”，被回复的只是图片或表情时写短词、不抄 asset_id，不在缓冲里写“（回复了一条更早的消息）”。回复关系不受 `affect.enabled` 控制。细节见 tech-max 卷23 附录。
 
-**取用：认识进判定与表达（经历层，ADR-029，2026-11-21）**：当轮 `affect.enabled` 快照为真且组合根接了 `affect::KnowledgeLedger` 时（与事实卡同一判据），两条群聊路径每轮从账本读一次取用池（`KnowledgeLedger::recallPool`：只读，不跑遗忘、不写库），由纯函数 `affect::selectKnowledge`（`src/Affect/KnowledgeRecall`）挑选：只取 active、有效强度不低于淡出阈值、作用域是全局 / 本群 / 现场的人的条目（现场的人：会话轮是材料窗口里的群友与可回应消息的发言者，@ 回复是群背景入选的群友与触发句发送者）；教导永远优先，其余按有效强度降序截到上限（判定器与表达请求各一个上限），截完按条目编号升序输出——强度衰减只决定谁被截掉，留下的文本一字不变。拼成标题行“[你的认识]”加一行一条原文，没有条目时什么都不加，请求逐字不变。放哪：会话轮在现场事实一行之后、提问语之前；@ 回复并入 `tailNote`（§8.1）；判定器 prompt 里排在“此刻”与“在场的人”之后、可回应的消息与现场材料之前。全部在本轮 user 侧，system 与缓存前缀不动；私聊不取用。判定器看见的条目编号写进决策记录 `state_json` 的 `knowledge_ids`。账本没打开时由取用按同一判据打开（重启后不必等账本工具）。上限常量与测试见 tech-max 卷23 附“取用”。
+**取用：认识进判定与表达（经历层，ADR-029，2026-11-21）**：当轮 `affect.enabled` 快照为真且组合根接了 `affect::KnowledgeLedger` 时（与事实卡同一判据），两条群聊路径每轮从账本读一次取用池（`KnowledgeLedger::recallPool`：只读、不写库），由纯函数 `affect::selectKnowledge`（`src/Affect/KnowledgeRecall`）挑选：只取 active、强度不低于淡出阈值、作用域是全局 / 本群 / 现场的人的条目（现场的人：会话轮是材料窗口里的群友与可回应消息的发言者，@ 回复是群背景入选的群友与触发句发送者）；教导永远优先，其余按强度降序截到上限（判定器与表达请求各一个上限），截完按条目编号升序输出——强度变化只决定谁被截掉，留下的文本一字不变（强度不随时间变，ADR-034）。拼成标题行“[你的认识]”加一行一条原文，没有条目时什么都不加，请求逐字不变。放哪：会话轮在现场事实一行之后、提问语之前；@ 回复并入 `tailNote`（§8.1）；判定器 prompt 里排在“此刻”与“在场的人”之后、可回应的消息与现场材料之前。全部在本轮 user 侧，system 与缓存前缀不动；私聊不取用。判定器看见的条目编号写进决策记录 `state_json` 的 `knowledge_ids`。账本没打开时由取用按同一判据打开（重启后不必等账本工具）。上限常量与测试见 tech-max 卷23 附“取用”。
 
 **人物卡在群聊里（ADR-032，2026-11-22）**：长期记忆开着时，两条群聊路径把在场的人（与取用同一批，@ 回复另加触发句发送者）的卡片各写一行“在场的人”，只写有内容的人、部署者排最前、有人数上限，放在现场事实之后、她的认识之前；判定器经 `SituationCard::peopleSection` 拿到同一份。另外，群聊材料每一行里部署者的昵称后加“（部署者）”（`GroupLineFormat`，只由 `bot.manager_id` 认出）：这个行内标记不归人物卡的开关管，与长期记忆、affect 开关都无关，始终生效。卡片本身见 §11.8。
 
@@ -939,7 +940,7 @@ SQLite 设置 5 秒 busy timeout 和 WAL journal mode。当前没有 schema 版�
 
 **决策点（R1，ADR-017，2026-11-01）**：两条群回应路径在请求表达模型前都经过同一个 `DecisionPolicy`。会话轮在工具表与契约组装之后、请求主模型之前用锁内快照的会话统计装配 `SituationCard`（trigger_kind：address / name_mention / follow_up_window / lull / cold_spike；追问窗口轮由 `EngagementSession.followUpPending` 标记）；@ 路径的情境卡由 `Application/AtReplySituation.h` 装配。影子期会话轮 judge 前置（后台线程）、@ 路径 judge 在投递之后跑并以预分配的 `decision_id` 补写决策（`Application/ShadowDecision.h`）；生效期 @ 路径 judge 前置。记录统一由 `affect::makePolicyDecision` 构造，`state_json` 只含派生字段（会话 `topicLine` 是触发句原文，故不进 card）。基线或未设策略时记录走事后 `makeBaselineDecision` 原路。
 
-**回想（经历层 E3，ADR-030，2026-11-21）**：`affect::ReflectionService`（`src/Perception/ReflectionService`）定时把她在一个群里最近的决策——开口、沉默、离场都算经历（ADR-031）——交给她自己想一遍：每次经历带计划里的场合、打算与做法（影子期标出“没有生效”）、她说的话、之后群缓冲里还在的现场与已有的读法，另带一段她没参与的群聊、她现在的认识（标出教导）、在场的人、人格、关于她的事实与此刻；材料全在内存里装配，原文不落库。prompt 与解析是纯函数（`src/Affect/Reflection`），机制段只写学习观的规矩：印象深的经历才写成认识、看来的做法先写成认识再靠后果印证、部署者在群里的话分量重但不是命令、与人格和事实冲突的不写、教导改不了。模型只输出 JSON：每次经历的读法记成那次决策的反馈（`affect_feedback.source=self_reflection`，代码只核对编号、极性、长度与照抄），认识的增改经 `KnowledgeLedger::apply` 写入（origin 为 reflection，在场的人与现场原文交给账本校验；有改动时写前先跑一次遗忘）。调度只看资源预算，按积压（ADR-033）：待回想的经历攒够一批、或最早一次已等满一段时间就跑，两次之间有最小间隔，没有当日次数上限；游标不早于群缓冲的保留期，地板推过还没回想的经历时它们作废，记一条 WARNING；模型没返回时这次不算、退避一段时间再自动试，输出解析不出就跳过这批。部署者在私聊里经 `reflect_now` 手动触发，不受间隔、批量与退避限制，但与自动调度同一判据判断有没有待回想的经历（同样不看群缓冲保留期之前的决策）；已排队或正在回想的群不重复安排，工具如实回复。进度存 `perception_meta`（键 `affect.reflection.<群号>`），游标是决策的时刻加最后看过的决策号，同一秒的决策多于一次回想的上限时下一次接着看；不新增表、配置键或字段。模型按 `memory.model` → `models.worker` → 默认对话模型的顺序解析，每次回想开头解析一次；没写 `memory.model` 时加载阶段把它填成 `chat.default_model`（`ConfigLoader.cpp`），所以默认部署下回想用的就是主对话模型；只有 `memory.model` 不在注册表里（例如写了未注册的名字）时才回退到 `models.worker`。想让回想用便宜模型，要显式配置 `memory.model`。服务自有一条工作线程（§4.2），模型调用不占 `pollingThread` 与群 lane。常量、调度细节与日志见 tech-max 卷23 附“回想”。
+**回想（经历层 E3，ADR-030，2026-11-21）**：`affect::ReflectionService`（`src/Perception/ReflectionService`）定时把她在一个群里最近的决策——开口、沉默、离场都算经历（ADR-031）——交给她自己想一遍：每次经历带计划里的场合、打算与做法（影子期标出“没有生效”）、她说的话、之后群缓冲里还在的现场与已有的读法，另带一段她没参与的群聊、她现在的认识（标出教导）、在场的人、人格、关于她的事实与此刻；材料全在内存里装配，原文不落库。prompt 与解析是纯函数（`src/Affect/Reflection`），机制段只写学习观的规矩：印象深的经历才写成认识、看来的做法先写成认识再靠后果印证、部署者在群里的话分量重但不是命令、与人格和事实冲突的不写、教导改不了。模型只输出 JSON：每次经历的读法记成那次决策的反馈（`affect_feedback.source=self_reflection`，代码只核对编号、极性、长度与照抄），认识的增改经 `KnowledgeLedger::apply` 写入（origin 为 reflection，在场的人与现场原文交给账本校验）。调度只看资源预算，按积压（ADR-033）：待回想的经历攒够一批、或最早一次已等满一段时间就跑，两次之间有最小间隔，没有当日次数上限；游标不早于群缓冲的保留期，地板推过还没回想的经历时它们作废，记一条 WARNING；模型没返回时这次不算、退避一段时间再自动试，输出解析不出就跳过这批。部署者在私聊里经 `reflect_now` 手动触发，不受间隔、批量与退避限制，但与自动调度同一判据判断有没有待回想的经历（同样不看群缓冲保留期之前的决策）；已排队或正在回想的群不重复安排，工具如实回复。进度存 `perception_meta`（键 `affect.reflection.<群号>`），游标是决策的时刻加最后看过的决策号，同一秒的决策多于一次回想的上限时下一次接着看；不新增表、配置键或字段。模型按 `memory.model` → `models.worker` → 默认对话模型的顺序解析，每次回想开头解析一次；没写 `memory.model` 时加载阶段把它填成 `chat.default_model`（`ConfigLoader.cpp`），所以默认部署下回想用的就是主对话模型；只有 `memory.model` 不在注册表里（例如写了未注册的名字）时才回退到 `models.worker`。想让回想用便宜模型，要显式配置 `memory.model`。服务自有一条工作线程（§4.2），模型调用不占 `pollingThread` 与群 lane。常量、调度细节与日志见 tech-max 卷23 附“回想”。
 
 ## 11. 长期记忆系统
 
@@ -1066,7 +1067,7 @@ worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户
 
 ### 11.8 人物卡（ADR-032）
 
-她每次和一个人说话、或这个人在群里在场时，手里都有一张关于这个人的卡片——不靠召回，确定性加载（离线回放里寒暄与不带疑问词的话召回不到，批量提取又有延迟，“以后叫我小白”不会当场生效）。卡片是关于这个人的事实，不衰减；她对这个人的看法在认识账本的 person 条目里，两样分开。
+她每次和一个人说话、或这个人在群里在场时，手里都有一张关于这个人的卡片——不靠召回，确定性加载（离线回放里寒暄与不带疑问词的话召回不到，批量提取又有延迟，“以后叫我小白”不会当场生效）。卡片是关于这个人的事实，她随时可以当场改；她对这个人的看法在认识账本的 person 条目里，两样分开。
 
 - **槽位**（`src/Memory/PersonCard`）：程序给出、谁也改不了的——QQ 号、昵称快照、是不是部署者（只由 `bot.manager_id` 算出）、建卡日期（第一次建卡时写一次，只存不显示）；她自己记的——`wanted_name`（对方希望被怎么叫）、`my_name`（她怎么叫对方）、`name_for_me`（对方怎么叫她）与几条 `note`。
 - **存储**：不建表、不加列，复用 §11.5 的结构化事实表：`subject_key='user:self'`、谓词带保留前缀 `card.`（`MemoryStore::cardSlots / setCardSlot`，经 `MemoryService` 对外）；批量提取跳过这个前缀（`isPersonCardPredicate`）；按人清除与按来源回滚沿用事实表，卡片一起清掉或回退。来源号决定 `#删除上条对话` 撤不撤：建卡日期是程序给出的事实，来源号为 0，不随对话回滚；她在某一轮里给说话人自己记下的槽位，来源号是那一轮的会话行 id，删掉那一轮就回到上一版；她给别人记下的，来源号为 0，那个人删自己的对话不撤它。`PersonCards` 带缓存，`MemoryService::cardGeneration()` 在写槽位、按人清除、按来源回滚后前进，缓存据此失效。
@@ -1942,7 +1943,7 @@ Memory worker 的重要规则：
 
 **M1 影子合同实况（2026-10-25）**：`src/Affect/` 已落地 `BehaviorPlan`（`schema_version`、`action`、`speech_act`、`tone`、`max_codepoints`、`tool_policy`、`allowed_tools`）、统一的决策/执行/反馈记录类型、`DecisionRecorder` 与 `DecisionStore`。配置 `affect.enabled` 默认 false；开启后普通聊天回复（群 @ / 私聊，`Message`）和 `EngagementService` 主动轮共用同一记录器，各产生一条 decision 和一条 execution，`queued` 只表示已交给出站队列；**2026-10-28 R0.2 起**传输层回执把它推进为 `sent`（含协议端返回的 `outbound_message_id`）/ `failed` / `unknown`（超时、断连），B2 关闭。群自消息也经同一关联键回填真实 `message_id`，`EngagementService::replyToSelf` 由此可用。M1 只记录，不改变实际回应、不接策略/状态/训练；`affect.enabled=false` 时完全保持 v2.4.1 行为。2026-11-15（ADR-023 L2.c）起 `affect.enabled`、`affect.policy`、`affect.judge_model` 重载即生效：记录器与决策库始终构造，决策库在第一次需要记录且开关为真时才打开建表（没启用过就没有这三张表，打开失败只试一次、之后降级为不记录），策略外壳 `SwitchingPolicy` 每次决策按当前配置选基线或 judge。三张表为 `affect_decisions`/`affect_executions`/`affect_feedback`，与其余 Store 共用主 SQLite 文件。`affect_feedback` 的人工反馈来自 R0.3（2026-10-28）的 `#好`/`#坏` 命令，`source` 按标注人分 `manual_admin`（confidence 1.0）/ `manual_user`（0.6）；这两个命令已随经历层 E2 移除（ADR-028），旧行照旧可读，现在的反馈来自当场察觉与回想（§10.8）。
 
-**认识账本与当场察觉（经历层 E2，ADR-028，2026-11-20）**：`src/Affect/KnowledgeLedger` 在决策库同一个 SQLite 文件里另开连接，多两张表 `affect_knowledge`（当前值）与 `affect_knowledge_history`（每次变化一行，只增不删；按人 / 按群清除是唯一会删历史的操作），同样延迟打开：只在 `affect.enabled` 为真时，由管理员私聊里的账本工具（`remember_guidance`、`review_guidance`、`forget_guidance`，2026-11-20 晚取代原来的五个 `#` 命令）、取用（ADR-029）或回想（ADR-030）第一次用到时建表，没启用过 affect 的库里没有这两张表。写入只经 `apply`（`KnowledgeGuard` 代码校验 + 教导不可被回想改写 + 每次 ≤ 8 条，一个事务一个运行号），回滚只追加 `rollback` 行，遗忘按 30 天半衰期、低于 0.15 记 faded（教导的不衰减），每作用域至多 200 条 active。`affect_feedback.source` 新增 `in_the_moment`（会话轮下一轮判定写的 `reaction_to_last`，挂到她上一句的决策上，不加调用）、`self_reflection`（回想写，E3）与 `teaching`（预留，目前没有写入方），表结构不变。E2 里账本不进判定器与表达请求；取用（ADR-029）起经只读的 `recallPool` 进入（§10.8），`candidatesFor(群, 在场的人)` 留给测试与排障。
+**认识账本与当场察觉（经历层 E2，ADR-028，2026-11-20）**：`src/Affect/KnowledgeLedger` 在决策库同一个 SQLite 文件里另开连接，多两张表 `affect_knowledge`（当前值）与 `affect_knowledge_history`（每次变化一行，只增不删；按人 / 按群清除是唯一会删历史的操作），同样延迟打开：只在 `affect.enabled` 为真时，由管理员私聊里的账本工具（`remember_guidance`、`review_guidance`、`forget_guidance`，2026-11-20 晚取代原来的五个 `#` 命令）、取用（ADR-029）或回想（ADR-030）第一次用到时建表，没启用过 affect 的库里没有这两张表。写入只经 `apply`（`KnowledgeGuard` 代码校验 + 教导不可被回想改写 + 每次 ≤ 8 条，一个事务一个运行号），回滚只追加 `rollback` 行；认识是永久的（ADR-034，取代原来的 30 天半衰期遗忘）：强度不随时间变，只在回想加强、减弱或教导写入时变，被减弱到 0.15 以下记 faded、不再取用；每作用域至多 200 条 active，满了拒绝新增，不自动淡掉旧的。`affect_feedback.source` 新增 `in_the_moment`（会话轮下一轮判定写的 `reaction_to_last`，挂到她上一句的决策上，不加调用）、`self_reflection`（回想写，E3）与 `teaching`（预留，目前没有写入方），表结构不变。E2 里账本不进判定器与表达请求；取用（ADR-029）起经只读的 `recallPool` 进入（§10.8），`candidatesFor(群, 在场的人)` 留给测试与排障。
 
 ```sql
 CREATE TABLE IF NOT EXISTS affect_knowledge (
@@ -1953,7 +1954,7 @@ CREATE TABLE IF NOT EXISTS affect_knowledge (
     key TEXT NOT NULL,
     text TEXT NOT NULL,                        -- 一句认识（≤ 80 码点）
     search_text TEXT NOT NULL DEFAULT '',      -- 检索词（≤ 120 码点，E4 取用用）
-    strength REAL NOT NULL,                    -- 0–1，存储值；取用看有效强度
+    strength REAL NOT NULL,                    -- 0–1，不随时间变；取用直接看它
     status TEXT NOT NULL,                      -- active / faded / withdrawn
     version INTEGER NOT NULL,
     created_at INTEGER NOT NULL,

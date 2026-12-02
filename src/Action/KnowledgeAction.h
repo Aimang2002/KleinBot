@@ -20,7 +20,6 @@ class KnowledgeLedger;
 // - 只在管理员私聊里开放（managerPrivateOnly，经 ActionTool::offeredIn 转出）：群里、别人的私聊里
 //   工具表与使用规则都没有它们；requires_admin 再挡一道（工具循环按调用者核对）。
 // - affect.enabled 当前为假时不可用（available），工具表里不出现，账本不打开（没启用过就没有账本表）。
-// - 每次调用（按范围忘掉除外）开头先跑一次遗忘：账本没有自己的定时器（E3 的回想调度接上后也会跑）。
 // - 回滚不对外：KnowledgeLedger 的实现与历史表留给 E3 与排障。
 // - 没有使用规则（usageGuidance 为空）：描述只讲机制，不写她该怎么做人。
 // 回复是给模型看的短文本，排障信息进日志；日志里没有认识正文
@@ -38,10 +37,8 @@ protected:
     // ledger、options 由组合根持有、须比本对象活得久
     KnowledgeAction(affect::KnowledgeLedger &ledger, const Live<AffectOptions> &options);
 
-    // 账本已打开、遗忘已跑过（decayFirst 为真时）之后的具体操作
+    // 账本已打开之后的具体操作
     virtual ActionResult run(const nlohmann::json &arguments, const ActionContext &context) = 0;
-    // 开头要不要先跑一次遗忘（按范围忘掉时不跑：要删的东西不必先记成淡了）
-    virtual bool decayFirst(const nlohmann::json &) const { return true; }
 
     affect::KnowledgeLedger &ledger;
     const Live<AffectOptions> &options;
@@ -79,7 +76,6 @@ public:
 
 private:
     ActionResult run(const nlohmann::json &arguments, const ActionContext &context) override;
-    bool decayFirst(const nlohmann::json &arguments) const override;
 };
 
 #endif // KNOWLEDGE_ACTION_H

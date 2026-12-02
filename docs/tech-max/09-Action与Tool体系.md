@@ -205,8 +205,8 @@ ToolResult{
 `src/Action/KnowledgeAction.h/.cpp`：基类 `KnowledgeAction` + 三个子类，账本见[卷13](13-持久化层.md)文末的认识账本附录。原来的五个账本命令已移除，改为这三个工具（[卷08 §2.13.1](08-命令体系.md#2131-knowledgecommand教她--查看认识--撤回认识--回滚认识--清除认识管理员经历层-e2adr-028)）。
 
 - 开放：`managerPrivateOnly()` 为真，只在管理员私聊（`ToolVenue::ManagerPrivate`）出现；`requires_admin` 也为真，工具循环再按调用者核对一道；`affect.enabled` 当前为假时 `available()` 为假，工具表里没有它们、账本不打开。没有使用规则。
-- 每次调用先打开账本（幂等），再跑一次 `applyDecay()`（`forget_guidance` 给 `scope` 时不跑：要删的东西不必先记成淡了）。
-- `remember_guidance {text, scope?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）；`scope` 为 `global`（默认）/ `group:<群号>` / `user:<QQ号>`；`replaces` 填编号即改写那一条，同一句再记一次算再确认。记下的算教导：不衰减、回想改不了、只有部署者能让她忘掉。
+- 每次调用先打开账本（幂等）。账本没有遗忘（ADR-034），调用前不再跑任何维护。
+- `remember_guidance {text, scope?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）；`scope` 为 `global`（默认）/ `group:<群号>` / `user:<QQ号>`；`replaces` 填编号即改写那一条，同一句再记一次算再确认。记下的算教导：回想改不了、只有部署者能让她忘掉。
 - `review_guidance {scope?, id?}`：不给参数列出全部范围的条目（至多 30 条，`kMaxListedEntries`），给 `scope` 只看那个范围，给 `id` 看那一条和它最近的变化（至多 10 行，`kMaxHistoryRows`）；每条有编号、范围、原文、强度、来源、最后确认时间。
 - `forget_guidance {id | scope}`：给 `id` 撤回那一条，变化记录保留；给 `scope`（`group:<群号>` 或 `user:<QQ号>`）把那个群或那个人的全部条目连同变化记录删掉（`forgetGroup` / `forgetPerson`），不可恢复。两者只给一个。
 - 回滚（`rollbackTo` / `rollbackBefore`）不对外。回复是给模型看的短文本（`terminal=false`），由她用自己的话说；日志里没有认识正文。

@@ -93,7 +93,6 @@ struct ReflectionReport
     std::size_t readings = 0;   // 记下的读法
     std::size_t written = 0;    // 账本写入的改动
     std::size_t rejected = 0;   // 读法 + 改动里被挡掉的
-    std::size_t decayed = 0;    // 这次顺带遗忘的条数
     long latencyMs = 0;
 };
 
