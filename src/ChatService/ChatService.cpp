@@ -11,6 +11,7 @@
 #include "../Tool/ToolContext.h"
 #include "../utils/Utils.hpp"
 #include "../Log/Log.h"
+#include "../ModelApiCaller/ModelFailover.h"
 
 ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
                              std::optional<ChatImageContent> currentImage,
@@ -265,6 +266,32 @@ std::string ChatService::buildOnce(const std::string &systemPrompt, const std::s
     return buildOnceWith(ModelEndpointOptions{}, systemPrompt, userPrompt);
 }
 
+namespace
+{
+// 一次性调用的请求（buildOnceWith / buildOnceInOrder 共用）
+ChatRequest onceRequest(const std::string &systemPrompt, const std::string &userPrompt, long timeoutMs)
+{
+    ChatRequest request;
+    request.temperature = 0.3; // 判断/压缩类任务要稳定，不要创造性
+    request.timeout_ms = timeoutMs;
+    request.system_prompt = systemPrompt;
+    request.history.push_back({"user", userPrompt});
+    return request;
+}
+
+// 一次性调用没成的日志。504 是适配器把 libcurl 的超时映射出来的本地码，不是供应商回的：调用方给了
+// 短超时（判定器 60 秒、回想 120 秒）到点掐掉是预期内的快速失败，调用方自己兜底（回退基线 / 退避重试），
+// 记 WARNING 就够；ERROR 留给 503 与真正的 4xx/5xx（2026-11-22 部署者：ERROR 出现就该是要看的事）
+void logOnceFailure(const std::string &caller, int code, long timeoutMs)
+{
+    const std::string message = caller + " 调用 LLM 失败：" + std::to_string(code);
+    if (code == 504 && timeoutMs > 0)
+        LOG_WARNING(message + "（本次超时上限 " + std::to_string(timeoutMs) + " ms，已到点掐掉）");
+    else
+        LOG_ERROR(message);
+}
+} // namespace
+
 std::string ChatService::buildOnceWith(const ModelEndpointOptions &worker,
                                        const std::string &systemPrompt,
                                        const std::string &userPrompt,
@@ -272,11 +299,7 @@ std::string ChatService::buildOnceWith(const ModelEndpointOptions &worker,
 {
     // 本次调用的配置快照（ADR-023）：回退用的默认模型取这一份
     const Live<ChatOptions>::Snapshot chat = this->chatConfig.get();
-    ChatRequest request;
-    request.temperature = 0.3; // 判断/压缩类任务要稳定，不要创造性
-    request.timeout_ms = timeoutMs;
-    request.system_prompt = systemPrompt;
-    request.history.push_back({"user", userPrompt});
+    const ChatRequest request = onceRequest(systemPrompt, userPrompt, timeoutMs);
 
     ChatResponse response;
     if (worker.configured())
@@ -298,18 +321,32 @@ std::string ChatService::buildOnceWith(const ModelEndpointOptions &worker,
         return {};
     if (response.code != 200)
     {
-        // 504 是适配器把 libcurl 的超时映射出来的本地码，不是供应商回的：调用方给了短超时
-        //（判定器 60 秒、回想 120 秒）到点掐掉是预期内的快速失败，调用方自己兜底（回退基线 / 退避重试），
-        // 记 WARNING 就够；ERROR 留给 503 与真正的 4xx/5xx（2026-11-22 部署者：ERROR 出现就该是要看的事）
-        const std::string message =
-            "ChatService::buildOnceWith 调用 LLM 失败：" + std::to_string(response.code);
-        if (response.code == 504 && timeoutMs > 0)
-            LOG_WARNING(message + "（本次超时上限 " + std::to_string(timeoutMs) + " ms，已到点掐掉）");
-        else
-            LOG_ERROR(message);
+        logOnceFailure("ChatService::buildOnceWith", response.code, timeoutMs);
         return {};
     }
     return utils::trim(response.content);
+}
+
+ChatService::OnceAnswer ChatService::buildOnceInOrder(const EndpointChain &chain, const std::string &purpose,
+                                                      const std::string &systemPrompt,
+                                                      const std::string &userPrompt, long timeoutMs)
+{
+    if (chain.empty())
+        return {buildOnceWith(ModelEndpointOptions{}, systemPrompt, userPrompt, timeoutMs),
+                this->chatConfig.get()->defaultModel};
+    const ChatRequest request = onceRequest(systemPrompt, userPrompt, timeoutMs);
+    const FailoverResult result = requestInOrder(chain, purpose,
+                                                 [this, &request](const ModelEndpointOptions &endpoint)
+                                                 { return this->dock.RequestChat(endpoint, request); });
+    if (result.response.cancelled)
+        return {{}, result.modelLabel};
+    if (result.response.code != 200)
+    {
+        // 前面没成的已由 requestInOrder 记过“改用…”，这里只记最后一个
+        logOnceFailure("ChatService::buildOnceInOrder", result.response.code, timeoutMs);
+        return {{}, result.modelLabel};
+    }
+    return {utils::trim(result.response.content), result.modelLabel};
 }
 
 ChatResponse ChatService::requestInCharacter(uint64_t personaSourceId, const std::string &systemNote,

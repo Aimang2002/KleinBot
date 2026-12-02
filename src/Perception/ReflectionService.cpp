@@ -461,7 +461,10 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     std::string raw;
     try
     {
-        raw = target.worker(reflectionSystemPrompt(), reflectionUserPrompt(input));
+        const Answer answer = target.worker(reflectionSystemPrompt(), reflectionUserPrompt(input));
+        raw = answer.text;
+        if (!answer.modelLabel.empty())
+            report.modelLabel = answer.modelLabel; // 换过模型时记实际回答的那个（ADR-037）
     }
     catch (const std::exception &exception)
     {

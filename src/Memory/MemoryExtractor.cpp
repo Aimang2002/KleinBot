@@ -1,5 +1,6 @@
 #include "MemoryExtractor.h"
 #include "../Log/Log.h"
+#include "../ModelApiCaller/ModelFailover.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
 
@@ -33,6 +34,20 @@ std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
         LOG_ERROR("长期记忆模型未注册：" + modelName);
         return {};
     }
+    ModelEndpointOptions endpoint;
+    endpoint.model = modelName;
+    endpoint.endpoint = model->endpoint;
+    endpoint.apiKey = model->api_key;
+    endpoint.apiStandard = model->api_standard;
+    return extract(user_id, turns, EndpointChain{{endpoint, modelName}});
+}
+
+std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
+                                                     const std::vector<MemoryTurn> &turns,
+                                                     const EndpointChain &chain)
+{
+    if (turns.empty() || chain.empty())
+        return {};
 
     nlohmann::json conversation = nlohmann::json::array();
     int64_t sourceStartId = 0;
@@ -66,7 +81,10 @@ std::vector<MemoryMutation> MemoryExtractor::extract(uint64_t user_id,
     request.history.push_back({"user", "用户ID仅用于隔离，不要写入记忆：" + std::to_string(user_id) +
                                            "\n待分析对话：" + conversation.dump()});
 
-    ChatResponse response = dock.RequestChat(*model, modelName, request);
+    const FailoverResult result = requestInOrder(chain, "长期记忆提取",
+                                                 [this, &request](const ModelEndpointOptions &endpoint)
+                                                 { return requester(endpoint, request); });
+    const ChatResponse &response = result.response;
     if (response.cancelled)
         return {};
     if (response.code != 200 || response.content.empty())

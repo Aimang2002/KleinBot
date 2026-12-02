@@ -101,14 +101,21 @@ struct ReflectionReport
 class ReflectionService
 {
 public:
-    using Worker = std::function<std::string(const std::string &systemPrompt,
-                                             const std::string &userPrompt)>;
+    // 一次模型调用的结果：text 空 = 没成；modelLabel 是实际回答的模型（按顺序换模型时可能不是
+    // 首选，ADR-037），空 = 就是 Target 里的那个
+    struct Answer
+    {
+        std::string text;
+        std::string modelLabel;
+    };
+    using Worker = std::function<Answer(const std::string &systemPrompt, const std::string &userPrompt)>;
     struct Target
     {
         Worker worker;
-        std::string modelLabel; // 模型名，不含端点/密钥
+        std::string modelLabel; // 首选的模型名，不含端点/密钥
     };
-    // 每次回想开头调用一次：按当前配置（memory.model、models.worker、注册表）解析调用目标
+    // 每次回想开头调用一次：按当前配置（memory.model → chat.default_model → models.worker、注册表）
+    // 解析调用目标
     using TargetResolver = std::function<Target()>;
     using TextSource = std::function<std::string()>;
 

@@ -70,6 +70,7 @@ struct Harness
     std::vector<std::string> users;
     std::string reply; // 模型回什么
     bool workerAvailable = true;
+    std::string answeredBy; // 实际回答的模型（按顺序换模型，ADR-037）；空 = 就是首选
     std::function<void()> duringCall; // 模型调用期间做什么（测试“正在回想”用；空 = 立即返回）
     affect::ReflectionService service{store,
                                       recorder,
@@ -87,7 +88,7 @@ struct Harness
                                                           duringCall();
                                                       systems.push_back(system);
                                                       users.push_back(user);
-                                                      return reply;
+                                                      return affect::ReflectionService::Answer{reply, answeredBy};
                                                   },
                                                   "fake-reflect"};
                                       },
@@ -595,6 +596,25 @@ TEST(ReflectionTest, CursorNeverLooksBackMoreThanADay)
     EXPECT_EQ(harness.users.front().find("前天说的"), std::string::npos);
     EXPECT_NE(harness.users.front().find("今天说的"), std::string::npos);
     EXPECT_EQ(harness.service.progressOf(kGroup).cursor, harness.now - kHour);
+}
+
+// 按顺序换模型（ADR-037）：首选没成、改用下一个回答时，报告与认识的依据里记的是实际回答的模型
+TEST(ReflectionTest, RecordsTheModelThatActuallyAnswered)
+{
+    Harness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply = okOutput(id);
+    harness.answeredBy = "fake-fallback";
+
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    ASSERT_TRUE(report.ran);
+    EXPECT_EQ(report.written, 1u);
+    EXPECT_EQ(report.modelLabel, "fake-fallback");
+    const std::vector<affect::KnowledgeEntry> entries = harness.ledger.query({});
+    ASSERT_EQ(entries.size(), 1u);
+    const std::vector<affect::KnowledgeHistoryRow> history = harness.ledger.history(entries.front().id);
+    ASSERT_EQ(history.size(), 1u);
+    EXPECT_EQ(nlohmann::json::parse(history.front().evidenceJson).value("model", ""), "fake-fallback");
 }
 
 TEST(ReflectionTest, AffectOffOrNoWorkerDoesNothing)

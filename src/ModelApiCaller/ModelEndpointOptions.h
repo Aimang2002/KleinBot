@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include <vector>
 
 struct ModelEndpointOptions
 {
@@ -49,5 +50,17 @@ inline ModelEndpointOptions currentEndpoint(const EndpointProvider &provider)
 {
     return provider ? provider() : ModelEndpointOptions{};
 }
+
+// 一个调用目标与它的模型名（模型名只用于记录与日志，不含端点/密钥）
+struct LabeledEndpoint
+{
+    ModelEndpointOptions endpoint;
+    std::string modelLabel;
+};
+
+// 按顺序换模型（ADR-037）：第一个是首选，后面依次是前一个没成或超时后改用的。组合根按当前配置
+// 解析（ModelEndpointResolver.h 的 resolveEndpointChain），使用方每次调用前取一次、不冻结
+using EndpointChain = std::vector<LabeledEndpoint>;
+using EndpointChainProvider = std::function<EndpointChain()>;
 
 #endif

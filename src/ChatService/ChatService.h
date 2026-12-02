@@ -72,6 +72,17 @@ public:
     std::string buildOnceWith(const ModelEndpointOptions &worker,
                               const std::string &systemPrompt, const std::string &userPrompt,
                               long timeoutMs = 0);
+    // 按顺序换模型的一次性调用（ADR-037，回想用）：chain 依次试（见 ModelFailover.h），返回第一个
+    // 成功的回复与它的模型名；都没成或取消时 text 为空、modelLabel 是最后试的那个。chain 为空时与
+    // buildOnceWith 未配置端点相同，用默认对话模型。timeoutMs 是每个模型各自的超时
+    struct OnceAnswer
+    {
+        std::string text;
+        std::string modelLabel;
+    };
+    OnceAnswer buildOnceInOrder(const EndpointChain &chain, const std::string &purpose,
+                                const std::string &systemPrompt, const std::string &userPrompt,
+                                long timeoutMs = 0);
     // 会话轮请求（群聊话题跟进）：人格 system（用户人格/soul 兜底 + 服务契约）
     // + systemNote 追加，history 与工具表由调用方给定，单次请求返回原始
     // ChatResponse（工具调用由调用方执行）。不落库、不入记忆、不写会话

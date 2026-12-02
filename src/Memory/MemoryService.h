@@ -23,8 +23,10 @@ public:
     // 都在使用处取快照，改了下一次操作即用新值。后台线程在记忆库可用时始终启动（稳定外壳，
     // 运行时不创建也不销毁线程）；enabled 只在入队与召回处读：关掉后不再收新的轮次、召回不查
     // 长期记忆，已入队的批次照常处理完
+    // modelChain（ADR-037）：提取用的换模型顺序，每批提取前取一次；没给或取到空 = 只用 memory.model、不换
     MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
-                  Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config);
+                  Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
+                  EndpointChainProvider modelChain = {});
     ~MemoryService();
 
     MemoryService(const MemoryService &) = delete;
@@ -78,6 +80,7 @@ private:
     ConversationStore &conversationStore;
     MemoryExtractor extractor;
     const Live<MemoryOptions> &config;
+    const EndpointChainProvider modelChain; // 构造后不变（后台线程只读）
     bool storeOpen = false; // 记忆库是否可用（构造时定，决定是否起后台线程）
     std::atomic<std::uint64_t> cardGen{0}; // 人物卡代数（见 cardGeneration）
 

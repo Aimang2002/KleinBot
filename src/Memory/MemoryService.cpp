@@ -57,8 +57,10 @@ bool coveredByStructuredFact(const TimestampedMessage &message,
 }
 
 MemoryService::MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
-                             Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config)
-    : store(dbPath), conversationStore(conversationStore), extractor(dock, models), config(config)
+                             Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
+                             EndpointChainProvider modelChain)
+    : store(dbPath), conversationStore(conversationStore), extractor(dock, models), config(config),
+      modelChain(std::move(modelChain))
 {
     storeOpen = store.isOpen();
     if (storeOpen)
@@ -332,7 +334,10 @@ void MemoryService::workerLoop()
 
 void MemoryService::processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName)
 {
-    auto mutations = extractor.extract(user_id, batch.turns, modelName);
+    // 按顺序换模型（ADR-037）：组合根给了顺序就按它试；没给或一个都解析不出时只用 memory.model
+    const EndpointChain chain = modelChain ? modelChain() : EndpointChain{};
+    auto mutations = chain.empty() ? extractor.extract(user_id, batch.turns, modelName)
+                                   : extractor.extract(user_id, batch.turns, chain);
     if (!isEpochCurrent(user_id, batch.epoch))
         return;
     for (const auto &mutation : mutations)

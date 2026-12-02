@@ -438,9 +438,27 @@ int main(int argc, char **argv)
 	                                "source/soul.md");
 	// 两个模型适配器每次请求开头从活值取代理（network.proxy 改了下一次请求即用新代理）
 	Dock dock(liveSettings.dock, &running);
+	// 后台任务按顺序换模型（ADR-037）：回想与长期记忆提取共用这一个顺序——memory.model →
+	// chat.default_model → models.worker，按注册表解析、去重；每次调用前按当前配置现取
+	const EndpointChainProvider backgroundModels = [&liveSettings, &models]()
+	{
+		return resolveEndpointChain({ModelEndpointOptions{liveSettings.memory.get()->model},
+									 ModelEndpointOptions{liveSettings.chat.get()->defaultModel},
+									 *liveSettings.workerModel.get()},
+									models);
+	};
+	{
+		std::string order;
+		for (const LabeledEndpoint &target : backgroundModels())
+			order += (order.empty() ? "" : " → ") + target.modelLabel;
+		if (order.empty())
+			LOG_WARNING("回想与长期记忆提取没有可换的模型：memory.model、chat.default_model、models.worker 都没解析出来");
+		else
+			LOG_INFO("回想与长期记忆提取按这个顺序换模型：" + order);
+	}
 	// 记忆参数与开关都持活值：记忆库可用时后台线程常驻，memory.enabled 只决定收不收新的轮次、
 	// 召回查不查长期记忆（ADR-023 稳定外壳）
-	MemoryService memoryService(dbPath, conversationStore, dock, models, liveSettings.memory);
+	MemoryService memoryService(dbPath, conversationStore, dock, models, liveSettings.memory, backgroundModels);
 	userSession.setMemoryService(&memoryService);
 	// 人物卡（ADR-032）：卡片存在长期记忆的事实表里（谓词前缀 card.），这里只是带缓存的读写与渲染。
 	// 长期记忆不可用或 memory.enabled 为假时什么都不加、写卡片工具不出现。先于注册表构造、后于它析构
@@ -807,25 +825,25 @@ int main(int argc, char **argv)
 			return 0;
 		});
 	// 回想（经历层 E3，ADR-030）：她事后把最近的经历想一遍，读法记成反馈、认识的增改进账本。
-	// 模型用 memory.model（“整理记忆”的模型，不新增配置键）：注册了就用它，否则 worker 端点，worker 也
-	// 没配时 buildOnceWith 回退默认对话模型；每次回想开头按当前配置解析一次。人格与事实与判定器同一来源。
+	// 模型按后台任务的换模型顺序（ADR-037，与长期记忆提取同一个）：首选没成或超时就改用下一个，
+	// 每个模型各等 120 秒；每次回想开头按当前配置解析一次。人格与事实与判定器同一来源。
 	// 构造在决策库、记录器、账本、群内容库之后，先于它们析构；线程在 pollingThread 之前起、
 	// resourceCleanup 里先于 pollingThread 收
 	affect::ReflectionService reflectionService(
 		decisionStore, decisionRecorder, knowledgeLedger, groupContextStore.get(), liveSettings.affect,
 		liveSettings.bot,
-		[&liveSettings, &models, &chatService]() -> affect::ReflectionService::Target
+		[&liveSettings, &chatService, &backgroundModels]() -> affect::ReflectionService::Target
 		{
-			const LabeledEndpoint target = resolveLabeledEndpoint(
-				liveSettings.memory.get()->model, *liveSettings.workerModel.get(),
-				liveSettings.chat.get()->defaultModel, models);
-			return {[&chatService, endpoint = target.endpoint](const std::string &systemPrompt,
-															   const std::string &userPrompt)
+			EndpointChain chain = backgroundModels();
+			std::string primary = chain.empty() ? liveSettings.chat.get()->defaultModel : chain.front().modelLabel;
+			return {[&chatService, chain = std::move(chain)](const std::string &systemPrompt,
+															 const std::string &userPrompt)
 					{
-						return chatService.buildOnceWith(endpoint, systemPrompt, userPrompt,
-														 affect::ReflectionRules::kTimeoutMs);
+						const ChatService::OnceAnswer answer = chatService.buildOnceInOrder(
+							chain, "回想", systemPrompt, userPrompt, affect::ReflectionRules::kTimeoutMs);
+						return affect::ReflectionService::Answer{answer.text, answer.modelLabel};
 					},
-					target.modelLabel};
+					std::move(primary)};
 		});
 	reflectionService.setSoulSource([&deployerSoul]() { return deployerSoul.read(); });
 	reflectionService.setFactsSource([&deployerFacts]() { return deployerFacts.read(); });

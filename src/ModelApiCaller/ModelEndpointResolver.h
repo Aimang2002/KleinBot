@@ -23,8 +23,10 @@
 #include "../ModelRegistry/ModelRegistry.h"
 #include "../utils/Live.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
+#include <vector>
 
 // 注册表形态解析：endpoint 为空且 model 非空、且注册表找得到该名字时，用注册条目
 // 补齐 endpoint/apiKey/apiStandard；其余情况原样返回
@@ -70,12 +72,6 @@ inline EndpointProvider registryEndpoint(ModelEndpointOptions configured, const 
 //   否则用 fallback（如 models.worker）按注册表解析，名字是 fallback 的模型名；
 //   fallback 也没写模型名时端点未配置，调用方（ChatService::buildOnceWith）回退默认对话模型，
 //   名字取 defaultModel。
-struct LabeledEndpoint
-{
-    ModelEndpointOptions endpoint;
-    std::string modelLabel; // 只是模型名，不含端点/密钥
-};
-
 inline LabeledEndpoint resolveLabeledEndpoint(const std::string &preferredModel,
                                               const ModelEndpointOptions &fallback,
                                               const std::string &defaultModel,
@@ -85,6 +81,30 @@ inline LabeledEndpoint resolveLabeledEndpoint(const std::string &preferredModel,
         return {resolveEndpoint(ModelEndpointOptions{preferredModel}, registry), preferredModel};
     return {resolveEndpoint(fallback, registry),
             !fallback.model.empty() ? fallback.model : defaultModel};
+}
+
+// 按顺序换模型的调用目标（ADR-037）：sources 按给定顺序逐个解析——只写了模型名的按注册表补齐，
+// 全配形态原样直连；解析不出可调用端点的（没写、没注册、缺地址或 API 标准）跳过；同一个模型
+// （模型名与端点都相同）只留第一次出现。都解析不出时返回空，调用方按自己的规则处理
+inline EndpointChain resolveEndpointChain(const std::vector<ModelEndpointOptions> &sources,
+                                          const ModelRegistry &registry)
+{
+    EndpointChain chain;
+    for (const ModelEndpointOptions &source : sources)
+    {
+        const ModelEndpointOptions resolved = resolveEndpoint(source, registry);
+        if (!resolved.configured())
+            continue;
+        const bool seen = std::any_of(chain.begin(), chain.end(),
+                                      [&resolved](const LabeledEndpoint &existing)
+                                      {
+                                          return existing.endpoint.model == resolved.model &&
+                                                 existing.endpoint.endpoint == resolved.endpoint;
+                                      });
+        if (!seen)
+            chain.push_back({resolved, resolved.model});
+    }
+    return chain;
 }
 
 #endif // MODEL_ENDPOINT_RESOLVER_H

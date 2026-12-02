@@ -209,3 +209,30 @@ TEST(ModelEndpointResolverTest, LabeledEndpointPairsCalledModelWithRecordedLabel
     EXPECT_FALSE(fallsBack.endpoint.configured());
     EXPECT_EQ(fallsBack.modelLabel, "chat-default");
 }
+
+// 按顺序换模型（ADR-037）：按给定顺序解析，解析不出的跳过，同一个模型只留一次，全配形态原样直连
+TEST(ModelEndpointResolverTest, EndpointChainKeepsOrderSkipsUnresolvedAndDropsDuplicates)
+{
+    RegistryFile file("kleinbot-resolver-chain.json", kRegistry);
+    ModelRegistry registry(file.string());
+    const ModelEndpointOptions direct{"direct-model", "https://direct.example.com", "key-d", "OpenAI"};
+
+    const EndpointChain chain = resolveEndpointChain({ModelEndpointOptions{"claude-x"},
+                                                      ModelEndpointOptions{"not-registered"},
+                                                      ModelEndpointOptions{},
+                                                      ModelEndpointOptions{"vision-model"},
+                                                      ModelEndpointOptions{"vision-model"},
+                                                      direct,
+                                                      ModelEndpointOptions{"claude-x"}},
+                                                     registry);
+    ASSERT_EQ(chain.size(), 3u);
+    EXPECT_EQ(chain[0].modelLabel, "claude-x");
+    EXPECT_EQ(chain[0].endpoint.endpoint, "https://anthropic.example.com");
+    EXPECT_EQ(chain[0].endpoint.apiStandard, "Anthropic");
+    EXPECT_EQ(chain[1].modelLabel, "vision-model");
+    EXPECT_EQ(chain[1].endpoint.apiKey, "key-v");
+    EXPECT_EQ(chain[2].modelLabel, "direct-model");
+    EXPECT_EQ(chain[2].endpoint.endpoint, "https://direct.example.com");
+
+    EXPECT_TRUE(resolveEndpointChain({ModelEndpointOptions{"not-registered"}}, registry).empty());
+}
