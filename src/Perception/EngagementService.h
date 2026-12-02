@@ -82,6 +82,7 @@ class KnowledgeLedger;
 }
 class ToolRegistry;
 class PersonCards;
+class GroupCards;
 
 enum class EngagementState
 {
@@ -191,6 +192,8 @@ public:
     // 人物卡（ADR-032）：可空 = 不带。非空且长期记忆开着时，在场的人（与取用同一批人）各一行，放在现场
     // 事实之后、她的认识之前（本轮 user 侧）；判定器看同一份。cards 由组合根持有、须比本服务活得久
     void setPersonCards(PersonCards *cards) { this->personCards = cards; }
+    // 群卡（ADR-036）：可空；启动期接线一次
+    void setGroupCards(GroupCards *cards) { this->groupCards = cards; }
     // 会话轮可用的注册表工具（如 inspect_image / generate_image / send_image /
     // klein_web_search / klein_web_fetch；契约追加开放工具自带的 GroupTurn 使用规则）：
     // tools 由组合根持有、须比本服务活得久；allowedNames 当场过滤——未注册或
@@ -308,6 +311,7 @@ private:
     const affect::DeployerFacts *deployerFacts = nullptr;
     affect::KnowledgeLedger *knowledgeLedger = nullptr;
     PersonCards *personCards = nullptr;
+    GroupCards *groupCards = nullptr;
     const ToolRegistry *tools = nullptr;
     std::vector<std::string> turnToolNames; // setTools 过滤后的会话轮注册表工具名
 };

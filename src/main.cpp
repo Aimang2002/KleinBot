@@ -63,6 +63,7 @@
 #include "Tool/ToolRegistry.h"
 #include "Tool/GetTimeTool.h"
 #include "Tool/LeaveTopicTool.h"
+#include "Tool/UpdateGroupCardTool.h"
 #include "Tool/SendVoiceTool.h"
 #include "Tool/ActionTool.h"
 #include "Action/GetCurrentModelAction.h"
@@ -96,6 +97,7 @@
 #include "Persistence/ConversationStore.h"
 #include "Asset/ImageAssetStore.h"
 #include "Memory/MemoryService.h"
+#include "Memory/GroupCard.h"
 #include "Memory/PersonCard.h"
 #include "utils/KeyedTaskScheduler.h"
 #include "KleinVersion.h"
@@ -452,6 +454,17 @@ int main(int argc, char **argv)
 			[&memoryService] { return memoryService.cardGeneration(); }},
 		liveSettings.bot);
 	UpdatePersonCardAction updatePersonCardAction(personCards);
+	// 群卡（ADR-036）：关于一个群的事实，与人物卡同一套存储（长期记忆的事实表，属主 0、主体 group:<群号>）。
+	// 长期记忆不可用或 memory.enabled 为假时什么都不加、写群卡工具不出现。先于注册表构造、后于它析构
+	GroupCards groupCards(GroupCardBackend{
+		[&memoryService] { return memoryService.isEnabled(); },
+		[&memoryService](const std::string &subjectKey, const std::string &prefix)
+		{ return memoryService.subjectSlots(kGroupCardOwner, subjectKey, prefix); },
+		[&memoryService](const SubjectSlotWrite &write)
+		{ return memoryService.setSubjectSlot(kGroupCardOwner, write); },
+		[&memoryService](const std::string &subjectKey)
+		{ return memoryService.clearSubject(kGroupCardOwner, subjectKey); },
+		[&memoryService] { return memoryService.cardGeneration(); }});
 	userSession.setImageAssetStore(&imageAssetStore);
 	if (settings.bot.managerId != 0)
 		userSession.ensureUserExists(settings.bot.managerId);
@@ -465,6 +478,8 @@ int main(int argc, char **argv)
 	RememberGuidanceAction rememberGuidanceAction(knowledgeLedger, liveSettings.affect);
 	ReviewGuidanceAction reviewGuidanceAction(knowledgeLedger, liveSettings.affect);
 	ForgetGuidanceAction forgetGuidanceAction(knowledgeLedger, liveSettings.affect);
+	// 按群忘掉认识时，这个群的群卡一起删（ADR-036）
+	forgetGuidanceAction.setGroupFactsEraser([&groupCards](std::uint64_t groupId) { return groupCards.clear(groupId); });
 	// 手动回想（经历层 E3，ADR-030）：同样只在管理员私聊里开放；回想服务在下面接线后 bind
 	ReflectAction reflectAction(liveSettings.affect);
 	ToolRegistry tools;
@@ -542,6 +557,17 @@ int main(int argc, char **argv)
 	auto leaveTopicToolOwner = std::make_unique<LeaveTopicTool>();
 	LeaveTopicTool &leaveTopicTool = *leaveTopicToolOwner;
 	tools.registerTool(std::move(leaveTopicToolOwner));
+	// 写群卡（ADR-036）：只在群聊开放；群卡关着（长期记忆不可用）时不可用，工具表不出现
+	auto updateGroupCardToolOwner = std::make_unique<UpdateGroupCardTool>();
+	updateGroupCardToolOwner->bind(
+		[&groupCards](std::uint64_t groupId, const std::string &attribute, const std::string &value)
+		{
+			const GroupCards::WriteResult result = groupCards.write(groupId, attribute, value);
+			return UpdateGroupCardTool::Outcome{result.ok,
+												result.ok ? GroupCards::render(result.card) : result.error};
+		},
+		[&groupCards] { return groupCards.enabled(); });
+	tools.registerTool(std::move(updateGroupCardToolOwner));
 	SetReminderAction setReminderAction(reminderService);
 	ListRemindersAction listRemindersAction(reminderService);
 	CancelReminderAction cancelReminderAction(reminderService);
@@ -732,6 +758,7 @@ int main(int argc, char **argv)
 	// 取用（经历层，ADR-029）：与账本工具共用同一个账本；affect.enabled 为真时群聊两条路径与 judge 读它
 	engagementService.setKnowledgeLedger(&knowledgeLedger);
 	engagementService.setPersonCards(&personCards);
+	engagementService.setGroupCards(&groupCards);
 	groupContextService.setEngagement(&engagementService);
 	// @ 回复路径的 leave_topic 与会话轮的离场动词落到同一处（ADR-024）
 	leaveTopicTool.bind([&engagementService](std::uint64_t groupId, bool stepBack,
@@ -765,7 +792,7 @@ int main(int argc, char **argv)
 	// 关着时那一轮不开放（Tool::available）。管理员工具由 setTools 过滤
 	engagementService.setTools(&tools, {KleinInspectImageToolName, KleinGenerateImageToolName, KleinSendImageToolName,
 		KleinWebSearchToolName, KleinWebFetchToolName, KleinSendVoiceToolName,
-		KleinUpdatePersonCardToolName});
+		KleinUpdatePersonCardToolName, KleinUpdateGroupCardToolName});
 	// 工具出站图入群缓冲：占位符与 @ 路径（Message::dispatch）一致
 	engagementService.setOutboundRecorder(
 		[&groupContextService](std::uint64_t groupId, const OutboundMessage &message,
@@ -802,6 +829,7 @@ int main(int argc, char **argv)
 		});
 	reflectionService.setSoulSource([&deployerSoul]() { return deployerSoul.read(); });
 	reflectionService.setFactsSource([&deployerFacts]() { return deployerFacts.read(); });
+	reflectionService.setGroupCards(&groupCards);
 	reflectAction.bind(&reflectionService);
 	// 群聊开关、语音总开关、affect.enforce 都持活值（ADR-023）；MessageOptions 里的 bot
 	// 身份保持运行值（决定 9）
@@ -811,6 +839,7 @@ int main(int argc, char **argv)
 		&groupContextService, &decisionRecorder, &groupImageAssets, &decisionPolicy,
 		&deployerFacts, &knowledgeLedger);
 	messageClass.setPersonCards(&personCards);
+	messageClass.setGroupCards(&groupCards);
 	// notice/request 事件路由（v2.4.1 T4）+ 好友申请通报（T6）：
 	// handler 在 worker 内执行（事件按 user_id 占 lane），生命周期由 main 作用域保证
 	FriendRequestNotifier friendRequestNotifier(messageSender, activeApiChannel,

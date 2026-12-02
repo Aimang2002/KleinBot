@@ -54,6 +54,7 @@
 #include <vector>
 
 class GroupContextStore;
+class GroupCards;
 
 namespace affect
 {
@@ -92,7 +93,8 @@ struct ReflectionReport
     std::size_t experiences = 0;
     std::size_t readings = 0;   // 记下的读法
     std::size_t written = 0;    // 账本写入的改动
-    std::size_t rejected = 0;   // 读法 + 改动里被挡掉的
+    std::size_t cardWritten = 0; // 群卡写入的项（ADR-036）
+    std::size_t rejected = 0;   // 读法 + 改动 + 群卡里被挡掉的
     long latencyMs = 0;
 };
 
@@ -124,6 +126,9 @@ public:
     // 她的人格 / 关于她的事实（与判定器同一来源，每次回想现读）；空 = 不加
     void setSoulSource(TextSource source) { soulSource = std::move(source); }
     void setFactsSource(TextSource source) { factsSource = std::move(source); }
+    // 群卡（ADR-036）：回想时看这个群现在的群卡，并可写进去（同一套护栏）。可空 = 没有群卡，
+    // 回想照旧只写读法与认识。组合根在启动期、线程启动前接线一次；cards 须比本对象活得久
+    void setGroupCards(GroupCards *cards) { groupCards = cards; }
 
     // 起工作线程（组合根接线完成后调用一次）；shutdown 丢弃队列并 join，之后 pump / requestNow 空操作
     void start();
@@ -182,6 +187,7 @@ private:
     const std::function<std::int64_t()> clock;
     TextSource soulSource;
     TextSource factsSource;
+    GroupCards *groupCards = nullptr;
 
     std::int64_t lastPump = 0;
     mutable std::mutex queueMutex;

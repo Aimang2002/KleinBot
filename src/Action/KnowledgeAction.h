@@ -5,8 +5,11 @@
 #include "../Affect/AffectOptions.h"
 #include "../utils/Live.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
 
 namespace affect
 {
@@ -44,8 +47,8 @@ protected:
     const Live<AffectOptions> &options;
 };
 
-// 记下一句：text（≤ 80 码点、一行）、scope（global | group:<群号> | user:<QQ号>，默认 global）、
-// 可选 replaces（编号，改写那一条）
+// 记下一句：text（一行“当…时，我…”，ADR-035）、可选 search_text（检索词；不给就用正文）、
+// 可选 replaces（编号，改写那一条）。新记的一律是全局的习惯，不挂群和人
 class RememberGuidanceAction : public KnowledgeAction
 {
 public:
@@ -67,15 +70,22 @@ private:
     ActionResult run(const nlohmann::json &arguments, const ActionContext &context) override;
 };
 
-// 忘掉：id（撤回那一条，历史保留）或 scope（group:<群号> / user:<QQ号>，连同历史删除）
+// 忘掉：id（撤回那一条，历史保留）或 scope（group:<群号> / user:<QQ号>，连同历史删除）。
+// 按群忘掉时，组合根接上的 eraser 把那个群的群卡一起删（ADR-036；可空 = 没有群卡）
 class ForgetGuidanceAction : public KnowledgeAction
 {
 public:
+    using GroupFactsEraser = std::function<std::size_t(std::uint64_t groupId)>;
+
     ForgetGuidanceAction(affect::KnowledgeLedger &ledger, const Live<AffectOptions> &options);
     const ActionDescriptor &descriptor() const override;
+    // 启动期接线一次
+    void setGroupFactsEraser(GroupFactsEraser eraser) { groupFactsEraser = std::move(eraser); }
 
 private:
     ActionResult run(const nlohmann::json &arguments, const ActionContext &context) override;
+
+    GroupFactsEraser groupFactsEraser;
 };
 
 #endif // KNOWLEDGE_ACTION_H

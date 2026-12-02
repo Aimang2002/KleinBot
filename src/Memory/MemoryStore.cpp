@@ -5,6 +5,7 @@
 #include "../utils/FsUtil.h"
 #include <algorithm>
 #include <ctime>
+#include <iterator>
 #include <set>
 #include <unordered_map>
 
@@ -890,18 +891,46 @@ std::vector<StructuredFactQuery> MemoryStore::planFactQueries(
 
 std::vector<std::pair<std::string, std::string>> MemoryStore::cardSlots(uint64_t user_id)
 {
+    return subjectSlots(user_id, "user:self", "card.");
+}
+
+bool MemoryStore::setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
+                              const std::string &canonicalText, int64_t sourceId)
+{
+    if (user_id == 0)
+        return false;
+    SubjectSlotWrite write;
+    write.subjectKey = "user:self";
+    write.subjectType = "user";
+    write.subjectName = "用户本人";
+    write.predicate = predicate;
+    write.memoryKey = predicate; // 卡片事实的 memory_key 就是谓词：清除时按它找
+    write.value = value;
+    write.canonicalText = canonicalText;
+    write.sourceId = sourceId;
+    return setSubjectSlot(user_id, write);
+}
+
+std::vector<std::pair<std::string, std::string>> MemoryStore::subjectSlots(uint64_t owner,
+                                                                           const std::string &subjectKey,
+                                                                           const std::string &predicatePrefix)
+{
     std::lock_guard<std::mutex> lock(dbMutex);
     std::vector<std::pair<std::string, std::string>> result;
-    if (db == nullptr)
+    if (db == nullptr || subjectKey.empty())
         return result;
+    // 前缀按字面比较（不用 LIKE：前缀里的 _ 与 % 不该当通配符）
     const char *sql =
         "SELECT predicate, value_text FROM memory_current_facts "
-        "WHERE user_id=? AND subject_key='user:self' AND active=1 AND predicate LIKE 'card.%' "
+        "WHERE user_id=? AND subject_key=? AND active=1 AND substr(predicate, 1, length(?))=? "
         "ORDER BY predicate;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return result;
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(owner));
+    sqlite3_bind_text(stmt, 2, subjectKey.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, predicatePrefix.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, predicatePrefix.c_str(), -1, SQLITE_TRANSIENT);
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
         const unsigned char *predicate = sqlite3_column_text(stmt, 0);
@@ -914,33 +943,59 @@ std::vector<std::pair<std::string, std::string>> MemoryStore::cardSlots(uint64_t
     return result;
 }
 
-bool MemoryStore::setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                              const std::string &canonicalText, int64_t sourceId)
+bool MemoryStore::setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    if (db == nullptr || user_id == 0 || predicate.empty())
+    if (db == nullptr || write.subjectKey.empty() || write.predicate.empty() || write.memoryKey.empty())
         return false;
-    if (value.empty())
+    if (write.value.empty())
     {
         // 清掉：当前事实停用、历史关闭（与用户撤销一条事实同一路径）
-        deactivateStructuredFact(user_id, predicate, sourceId, "retracted");
+        deactivateStructuredFact(owner, write.memoryKey, write.sourceId, "retracted");
         return true;
     }
     MemoryItem item;
-    item.user_id = user_id;
-    item.memory_key = predicate; // 卡片事实的 memory_key 就是谓词：清除时按它找
+    item.user_id = owner;
+    item.memory_key = write.memoryKey;
     item.memory_type = "profile";
-    item.canonical_text = canonicalText.empty() ? value : canonicalText;
+    item.canonical_text = write.canonicalText.empty() ? write.value : write.canonicalText;
     item.search_text = item.canonical_text;
-    item.subject_key = "user:self";
-    item.subject_type = "user";
-    item.subject_name = "用户本人";
-    item.predicate = predicate;
-    item.value_text = value;
+    item.subject_key = write.subjectKey;
+    item.subject_type = write.subjectType;
+    item.subject_name = write.subjectName;
+    item.predicate = write.predicate;
+    item.value_text = write.value;
     item.importance = 1.0;
     item.confidence = 1.0;
-    item.source_start_id = sourceId;
-    item.source_end_id = sourceId;
+    item.source_start_id = write.sourceId;
+    item.source_end_id = write.sourceId;
     upsertStructuredFact(item, static_cast<int64_t>(std::time(nullptr)));
     return true;
+}
+
+std::size_t MemoryStore::clearSubject(uint64_t owner, const std::string &subjectKey)
+{
+    std::lock_guard<std::mutex> lock(dbMutex);
+    if (db == nullptr || subjectKey.empty())
+        return 0;
+    std::size_t removed = 0;
+    const char *const statements[] = {
+        "DELETE FROM memory_current_facts WHERE user_id=? AND subject_key=?;",
+        "DELETE FROM memory_fact_history WHERE user_id=? AND subject_key=?;",
+        "DELETE FROM memory_entities WHERE user_id=? AND entity_key=?;"};
+    for (std::size_t index = 0; index < std::size(statements); ++index)
+    {
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(db, statements[index], -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            sqlite3_finalize(stmt);
+            continue;
+        }
+        sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(owner));
+        sqlite3_bind_text(stmt, 2, subjectKey.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_DONE && index == 0)
+            removed = static_cast<std::size_t>(sqlite3_changes(db));
+        sqlite3_finalize(stmt);
+    }
+    return removed;
 }

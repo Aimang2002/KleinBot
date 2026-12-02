@@ -375,3 +375,30 @@ bool MemoryService::setCardSlot(uint64_t user_id, const std::string &predicate, 
     ++cardGen;
     return ok;
 }
+
+std::vector<std::pair<std::string, std::string>> MemoryService::subjectSlots(uint64_t owner,
+                                                                             const std::string &subjectKey,
+                                                                             const std::string &predicatePrefix)
+{
+    if (!storeOpen)
+        return {};
+    return store.subjectSlots(owner, subjectKey, predicatePrefix);
+}
+
+bool MemoryService::setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write)
+{
+    if (!storeOpen)
+        return false;
+    const bool ok = store.setSubjectSlot(owner, write);
+    ++cardGen;
+    return ok;
+}
+
+std::size_t MemoryService::clearSubject(uint64_t owner, const std::string &subjectKey)
+{
+    if (!storeOpen)
+        return 0;
+    const std::size_t removed = store.clearSubject(owner, subjectKey);
+    ++cardGen;
+    return removed;
+}

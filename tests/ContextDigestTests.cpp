@@ -469,7 +469,7 @@ TEST(ChatServiceToolVenueTest, KnowledgeToolsReachOnlyTheManagersPrivateChat)
     fixture.tools.registerTool(std::make_unique<ActionTool>(remember));
     std::vector<ChatRequest> requests;
     fixture.dock.registerStandard("Fake", std::make_unique<ToolCallingChatPort>(
-                                              &requests, "remember_guidance", R"({"text":"晚上少说话"})"));
+                                              &requests, "remember_guidance", R"({"text":"当夜深了时，我少说话"})"));
 
     EXPECT_EQ(fixture.chat.reply(10, "你好").text, "好的");
     ASSERT_EQ(requests.size(), 2U);
@@ -487,7 +487,7 @@ TEST(ChatServiceToolVenueTest, KnowledgeToolsReachOnlyTheManagersPrivateChat)
     EXPECT_TRUE(offersTool(requests[4], "remember_guidance")) << "管理员私聊";
     EXPECT_NE(requests[5].history.back().content.find("记下了（#1｜全局）"), std::string::npos);
     ASSERT_TRUE(ledger.isOpen());
-    EXPECT_EQ(ledger.find(1)->text, "晚上少说话");
+    EXPECT_EQ(ledger.find(1)->text, "当夜深了时，我少说话");
 
     affectOptions.set(AffectOptions{});
     EXPECT_EQ(fixture.chat.reply(1, "再说一次").text, "好的");

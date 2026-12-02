@@ -53,6 +53,9 @@ struct SituationCard
     // 人物卡（ADR-032）：在场的人各一行（PersonCards::groupLines，可空）。同样不进 toJson，
     // 在 judge prompt 里排在她的认识之前
     std::string peopleSection;
+    // 群卡（ADR-036）：关于这个群的事实，每项一行（GroupCards::render，可空）。同样不进 toJson，
+    // 在 judge prompt 里排在在场的人之前
+    std::string groupCardSection;
     std::vector<std::int64_t> knowledgeIds;
 
     nlohmann::json toJson() const;

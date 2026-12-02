@@ -12,6 +12,8 @@
 #include "Tool/ToolRegistry.h"
 #include "utils/LocalDate.h"
 
+#include "LegacyKnowledgeSeed.h"
+
 #include <sqlite3.h>
 
 #include <chrono>
@@ -168,6 +170,11 @@ std::string call(Action &action, const nlohmann::json &arguments)
     return result.content;
 }
 
+std::string ledgerPath(const LedgerHarness &harness)
+{
+    return harness.directory.path() + "/affect.db";
+}
+
 const Live<AffectOptions> &affectOn()
 {
     static const Live<AffectOptions> live{AffectOptions{true}};
@@ -213,8 +220,7 @@ TEST(KnowledgeLedgerTest, EveryChangeBumpsVersionAndAppendsHistory)
 {
     LedgerHarness harness;
     const affect::KnowledgeRunResult added = harness.ledger.apply(
-        {change("add", "habit", "venting", "别人倒苦水时，我只接一句体谅的话", kGroup)},
-        harness.reflection());
+        {change("add", "habit", "venting", "当别人倒苦水时，我只接一句体谅的话")}, harness.reflection());
     ASSERT_TRUE(added.ok);
     ASSERT_EQ(added.written.size(), 1U);
     const std::int64_t id = added.written.front();
@@ -226,19 +232,16 @@ TEST(KnowledgeLedgerTest, EveryChangeBumpsVersionAndAppendsHistory)
     EXPECT_EQ(entry->lastConfirmedAt, harness.now);
 
     harness.now += 60;
-    ASSERT_TRUE(harness.ledger.apply({change("strengthen", "habit", "venting", "", kGroup)},
-                                     harness.reflection()).ok);
+    ASSERT_TRUE(harness.ledger.apply({change("strengthen", "habit", "venting", "")}, harness.reflection()).ok);
     harness.now += 60;
     ASSERT_TRUE(harness.ledger.apply(
-        {change("modify", "habit", "venting", "别人倒苦水时，我先听着，不急着给建议", kGroup)},
-        harness.reflection()).ok);
+        {change("modify", "habit", "venting", "当别人倒苦水时，我先听着，不急着给建议")}, harness.reflection()).ok);
     harness.now += 60;
-    ASSERT_TRUE(harness.ledger.apply({change("weaken", "habit", "venting", "", kGroup)},
-                                     harness.reflection()).ok);
+    ASSERT_TRUE(harness.ledger.apply({change("weaken", "habit", "venting", "")}, harness.reflection()).ok);
 
     entry = harness.ledger.find(id);
     EXPECT_EQ(entry->version, 4);
-    EXPECT_EQ(entry->text, "别人倒苦水时，我先听着，不急着给建议");
+    EXPECT_EQ(entry->text, "当别人倒苦水时，我先听着，不急着给建议");
     EXPECT_NEAR(entry->strength, 0.6, 1e-9) << "0.6 → 0.8 → 0.8（改写不降）→ 0.6";
     const auto rows = harness.ledger.history(id);
     ASSERT_EQ(rows.size(), 4U);
@@ -246,7 +249,7 @@ TEST(KnowledgeLedgerTest, EveryChangeBumpsVersionAndAppendsHistory)
     EXPECT_EQ(rows[1].change, "modify");
     EXPECT_EQ(rows[2].change, "strengthen");
     EXPECT_EQ(rows[3].change, "add");
-    EXPECT_EQ(rows[3].text, "别人倒苦水时，我只接一句体谅的话") << "历史保留旧正文";
+    EXPECT_EQ(rows[3].text, "当别人倒苦水时，我只接一句体谅的话") << "历史保留旧正文";
     for (const auto &row : rows)
         EXPECT_EQ(row.origin, "reflection");
     EXPECT_NE(rows[0].runId, rows[1].runId) << "每次运行一个运行号";
@@ -254,15 +257,12 @@ TEST(KnowledgeLedgerTest, EveryChangeBumpsVersionAndAppendsHistory)
 
     // 回想“新增”已有的 key：同一句算印证，不同的算改写
     ASSERT_TRUE(harness.ledger.apply(
-        {change("add", "habit", "venting", "别人倒苦水时，我先听着，不急着给建议", kGroup)},
-        harness.reflection()).ok);
+        {change("add", "habit", "venting", "当别人倒苦水时，我先听着，不急着给建议")}, harness.reflection()).ok);
     EXPECT_EQ(harness.ledger.history(id).front().change, "strengthen");
 
     // 撤回后不能再加强
-    ASSERT_TRUE(harness.ledger.apply({change("withdraw", "habit", "venting", "", kGroup)},
-                                     harness.reflection()).ok);
-    const auto again = harness.ledger.apply({change("strengthen", "habit", "venting", "", kGroup)},
-                                            harness.reflection());
+    ASSERT_TRUE(harness.ledger.apply({change("withdraw", "habit", "venting", "")}, harness.reflection()).ok);
+    const auto again = harness.ledger.apply({change("strengthen", "habit", "venting", "")}, harness.reflection());
     ASSERT_EQ(again.rejected.size(), 1U);
     EXPECT_EQ(harness.ledger.find(id)->status, "withdrawn");
 }
@@ -275,20 +275,21 @@ TEST(KnowledgeGuardTest, RejectsLengthScopeEvidenceAndQuotesButKeepsTheRest)
     affect::KnowledgeRunContext context = harness.reflection();
     context.material = {"[15:51] 老余: 我们部门天天没活干，被边缘化了"};
 
+    // 按 kind/scope/key 找旧条目的操作照旧核对作用域（新增的作用域规则见下一个测试）
     std::vector<affect::KnowledgeChange> changes;
-    changes.push_back(change("add", "habit", "ok", "有人抱怨工作时我不急着给建议", kGroup)); // 0 合格
-    changes.push_back(change("add", "habit", "long", repeated("字", 81), kGroup));            // 1 超长
-    changes.push_back(change("add", "group", "other", "那个群爱斗图", kOtherGroup));          // 2 别的群
-    changes.push_back(change("add", "person", "laoyu", "老余喜欢被接梗", kGroup, kLaoyu));    // 3 不在材料里
-    changes.push_back(change("add", "habit", "global", "晚上少说话", kOtherGroup));          // 4 habit 别的群
-    affect::KnowledgeChange noEvidence = change("add", "habit", "noev", "一句", kGroup);
+    changes.push_back(change("add", "habit", "ok", "当有人抱怨工作时，我不急着给建议"));            // 0 合格
+    changes.push_back(change("add", "habit", "long", "当" + repeated("字", 78) + "时，我"));        // 1 超长
+    changes.push_back(change("strengthen", "group", "other", "", kOtherGroup));                     // 2 别的群
+    changes.push_back(change("strengthen", "person", "laoyu", "", kGroup, kLaoyu));                 // 3 不在材料里
+    changes.push_back(change("strengthen", "habit", "global", "", kOtherGroup));                    // 4 habit 别的群
+    affect::KnowledgeChange noEvidence = change("add", "habit", "noev", "当有人问好时，我回一句");
     noEvidence.evidence.clear();
-    changes.push_back(noEvidence);                                                            // 5 没依据
-    affect::KnowledgeChange missing = change("add", "habit", "missing", "一句", kGroup);
+    changes.push_back(noEvidence);                                                                    // 5 没依据
+    affect::KnowledgeChange missing = change("add", "habit", "missing", "当有人问好时，我回一句");
     missing.evidence = {"decision:missing"};
-    changes.push_back(missing);                                                               // 6 依据不存在
-    changes.push_back(change("add", "habit", "quote", "老余说部门天天没活干，被边缘化了", kGroup)); // 7 照抄
-    changes.push_back(change("add", "person", "aqing", "阿青说话直，不用绕弯", kGroup, kAqing)); // 8 合格但超 8 条
+    changes.push_back(missing);                                                                       // 6 依据不存在
+    changes.push_back(change("add", "habit", "quote", "当有人说部门天天没活干，被边缘化了时，我接一句")); // 7 照抄
+    changes.push_back(change("add", "habit", "direct", "当别人说话直时，我不用绕弯"));                // 8 合格但超 8 条
     const affect::KnowledgeRunResult result = harness.ledger.apply(changes, context);
     ASSERT_TRUE(result.ok);
     ASSERT_EQ(result.written.size(), 1U) << "只有第一条合格";
@@ -304,18 +305,106 @@ TEST(KnowledgeGuardTest, RejectsLengthScopeEvidenceAndQuotesButKeepsTheRest)
     EXPECT_EQ(result.rejected[7].index, 8U);
 
     std::string reason;
-    affect::KnowledgeChange twoLines = change("add", "habit", "k", "第一行\n第二行");
+    affect::KnowledgeChange twoLines = change("add", "habit", "k", "当第一行时，我\n第二行");
     EXPECT_FALSE(affect::KnowledgeGuard::check(twoLines, context, reason));
-    affect::KnowledgeChange spacedKey = change("add", "habit", "a key", "一句");
+    affect::KnowledgeChange spacedKey = change("add", "habit", "a key", "当有人问好时，我回一句");
     EXPECT_FALSE(affect::KnowledgeGuard::check(spacedKey, context, reason));
-    affect::KnowledgeChange badKind = change("add", "rule", "k", "一句");
+    affect::KnowledgeChange badKind = change("add", "rule", "k", "当有人问好时，我回一句");
     EXPECT_FALSE(affect::KnowledgeGuard::check(badKind, context, reason));
-    affect::KnowledgeChange badEvidence = change("add", "habit", "k", "一句");
+    affect::KnowledgeChange badEvidence = change("add", "habit", "k", "当有人问好时，我回一句");
     badEvidence.evidence = {"message:1"};
     EXPECT_FALSE(affect::KnowledgeGuard::check(badEvidence, context, reason));
     // 恰好 80 个字可以
-    EXPECT_TRUE(affect::KnowledgeGuard::check(change("add", "habit", "k", repeated("字", 80)), context, reason))
+    EXPECT_TRUE(affect::KnowledgeGuard::check(change("add", "habit", "k", "当" + repeated("字", 76) + "时，我"),
+                                              context, reason))
         << reason;
+}
+
+// 行为模板化（ADR-035）：新条目一律是全局的习惯，正文写成“当…时，我…”，必须写检索词；正文与检索词里
+// 不写群号、QQ 号、在场的人的昵称。按编号改写旧条目时也要写成模板，范围保持它自己的
+TEST(KnowledgeGuardTest, NewEntriesAreGlobalTemplatedHabitsWithSearchWords)
+{
+    LedgerHarness harness;
+    affect::KnowledgeRunContext context = harness.reflection();
+    context.presentNicknames = {"阿青", " 老余 ", "小"};
+    std::string reason;
+    const auto rejects = [&](const affect::KnowledgeChange &value)
+    {
+        reason.clear();
+        EXPECT_FALSE(affect::KnowledgeGuard::check(value, context, reason)) << value.text;
+        return reason;
+    };
+    const auto accepts = [&](const affect::KnowledgeChange &value)
+    {
+        reason.clear();
+        EXPECT_TRUE(affect::KnowledgeGuard::check(value, context, reason)) << value.text << "：" << reason;
+    };
+
+    // 不挂群、不挂人：kind 只能是 habit，范围只能是全局
+    const std::string global = "新的认识一律是全局的习惯，不挂群和人";
+    EXPECT_EQ(rejects(change("add", "group", "g", "当大家斗图时，我也发一张", kGroup)), global);
+    EXPECT_EQ(rejects(change("add", "person", "p", "当别人说话直时，我不绕弯", kGroup, kAqing)), global);
+    EXPECT_EQ(rejects(change("add", "habit", "h", "当夜深了时，我少说话", kGroup)), global);
+    EXPECT_EQ(harness.ledger.apply({change("add", "habit", "h", "当夜深了时，我少说话", kGroup)},
+                                   harness.teaching(kGroup))
+                  .rejected.front()
+                  .reason,
+              global)
+        << "教导也一样";
+    accepts(change("add", "habit", "h", "当夜深了时，我少说话"));
+
+    // 形状：“当…时，我…”，可选“例：…”
+    const std::string shape = "行为要写成“当…时，我…”";
+    EXPECT_EQ(rejects(change("add", "habit", "a", "别人倒苦水时，我只接一句")), shape);
+    EXPECT_EQ(rejects(change("add", "habit", "b", "当别人倒苦水，我只接一句")), shape);
+    EXPECT_EQ(rejects(change("add", "habit", "c", "这个群爱斗图")), shape);
+    accepts(change("add", "habit", "d", "当别人倒苦水时，我只接一句。例：辛苦了，先歇会儿"));
+    EXPECT_EQ(rejects(change("add", "habit", "e", "当别人倒苦水时，我只接一句。例：")), "“例：”后面要有例子");
+    EXPECT_EQ(rejects(change("add", "habit", "f", "当别人倒苦水时，我只接一句。例：" + repeated("字", 41))),
+              "例子超过 40 个字");
+    affect::KnowledgeChange longest = change("add", "habit", "g", "当" + repeated("字", 75) + "时，我。例：" + repeated("字", 40));
+    longest.searchText = "字";
+    accepts(longest);
+
+    // 检索词：新增必须写
+    affect::KnowledgeChange noSearch = change("add", "habit", "s", "当有人问好时，我回一句");
+    noSearch.searchText = " ";
+    EXPECT_EQ(rejects(noSearch), "新的认识要写检索词");
+    affect::KnowledgeChange modifyNoSearch = change("modify", "habit", "s", "当有人问好时，我回一句");
+    modifyNoSearch.searchText.clear();
+    accepts(modifyNoSearch);
+
+    // 群号、QQ 号：连续 5 个以上的数字
+    EXPECT_EQ(rejects(change("add", "habit", "n", "当有人提到 12345 时，我不接")), "不能写群号或 QQ 号");
+    affect::KnowledgeChange numberInSearch = change("add", "habit", "n", "当有人报数字时，我不接");
+    numberInSearch.searchText = "1234567 报数";
+    EXPECT_EQ(rejects(numberInSearch), "不能写群号或 QQ 号");
+    accepts(change("add", "habit", "y", "当 2026 年的活动开始时，我先看公告"));
+
+    // 在场的人的昵称（去空白后至少 2 个字才算）
+    EXPECT_EQ(rejects(change("add", "habit", "q", "当阿青说话直时，我不绕弯")), "不能写在场的人的昵称");
+    affect::KnowledgeChange nicknameInSearch = change("add", "habit", "q", "当别人说话直时，我不绕弯");
+    nicknameInSearch.searchText = "直 老余";
+    EXPECT_EQ(rejects(nicknameInSearch), "不能写在场的人的昵称");
+    accepts(change("add", "habit", "x", "当有小事发生时，我顺手帮一把"));
+
+    // 旧条目按编号改写：要写成模板，范围保持它自己的
+    const std::int64_t legacy =
+        seedLegacyKnowledge(ledgerPath(harness), "group", kGroup, 0, "memes", "这个群晚上斗图", harness.now);
+    affect::KnowledgeChange rewrite;
+    rewrite.op = "modify";
+    rewrite.targetId = legacy;
+    rewrite.text = "这个群晚上爱斗图";
+    rewrite.searchText = "斗图";
+    rewrite.evidence = {"decision:dec_1"};
+    auto result = harness.ledger.apply({rewrite}, harness.reflection());
+    ASSERT_EQ(result.rejected.size(), 1U);
+    EXPECT_EQ(result.rejected.front().reason, shape);
+    rewrite.text = "当大家晚上斗图时，我也发一张";
+    result = harness.ledger.apply({rewrite}, harness.reflection());
+    ASSERT_EQ(result.written.size(), 1U);
+    EXPECT_EQ(harness.ledger.find(legacy)->kind, "group");
+    EXPECT_EQ(harness.ledger.find(legacy)->text, "当大家晚上斗图时，我也发一张");
 }
 
 // 依据核对器：decision:<id> 查决策表，feedback:<id> 查反馈表
@@ -375,8 +464,8 @@ TEST(KnowledgeLedgerTest, EvidenceCheckerRunsOutsideTheLedgerLockAndWriteTransac
     };
 
     std::vector<affect::KnowledgeChange> changes;
-    changes.push_back(change("add", "habit", "ok", "有人抱怨工作时我不急着给建议", kGroup));
-    affect::KnowledgeChange missing = change("add", "habit", "missing", "一句", kGroup);
+    changes.push_back(change("add", "habit", "ok", "当有人抱怨工作时，我不急着给建议"));
+    affect::KnowledgeChange missing = change("add", "habit", "missing", "当有人问好时，我回一句");
     missing.evidence = {"decision:missing"};
     changes.push_back(missing);
     const affect::KnowledgeRunResult result = harness.ledger.apply(changes, context);
@@ -396,7 +485,8 @@ TEST(KnowledgeLedgerTest, EvidenceCheckerRunsOutsideTheLedgerLockAndWriteTransac
     calls = 0;
     std::vector<affect::KnowledgeChange> many;
     for (int index = 0; index < 9; ++index)
-        many.push_back(change("add", "habit", "k" + std::to_string(index), "第 " + std::to_string(index) + " 条", kGroup));
+        many.push_back(change("add", "habit", "k" + std::to_string(index),
+                              "当遇到第 " + std::to_string(index) + " 种情况时，我照做"));
     const affect::KnowledgeRunResult capped = harness.ledger.apply(many, context);
     for (std::future<bool> &probe : lockProbes)
         if (probe.valid())
@@ -414,7 +504,7 @@ TEST(KnowledgeLedgerTest, ReflectionCannotChangeWhatTeachingWrote)
 {
     LedgerHarness harness;
     const auto taught = harness.ledger.apply(
-        {change("add", "habit", "venting", "别人倒苦水时只接一句体谅的话")}, harness.teaching(kGroup));
+        {change("add", "habit", "venting", "当别人倒苦水时，我只接一句体谅的话")}, harness.teaching(kGroup));
     ASSERT_EQ(taught.written.size(), 1U);
     const std::int64_t id = taught.written.front();
     EXPECT_DOUBLE_EQ(harness.ledger.find(id)->strength, affect::KnowledgeRules::kTeachingStrength);
@@ -423,7 +513,7 @@ TEST(KnowledgeLedgerTest, ReflectionCannotChangeWhatTeachingWrote)
     for (const char *op : {"add", "modify", "strengthen", "weaken", "withdraw"})
     {
         const auto attempt = harness.ledger.apply(
-            {change(op, "habit", "venting", "别人倒苦水时给三条建议")}, harness.reflection());
+            {change(op, "habit", "venting", "当别人倒苦水时，我给三条建议")}, harness.reflection());
         ASSERT_EQ(attempt.rejected.size(), 1U) << op;
         EXPECT_EQ(attempt.rejected.front().reason, "教导过的认识，回想不能改") << op;
     }
@@ -442,25 +532,26 @@ TEST(KnowledgeLedgerTest, ReflectionCannotChangeWhatTeachingWrote)
     affect::KnowledgeChange edit;
     edit.op = "modify";
     edit.targetId = id;
-    edit.text = "别人倒苦水时先听着";
+    edit.text = "当别人倒苦水时，我先听着";
     const auto edited = harness.ledger.apply({edit}, harness.teaching());
     ASSERT_EQ(edited.written.size(), 1U);
     EXPECT_EQ(harness.ledger.find(id)->status, "active");
-    EXPECT_EQ(harness.ledger.find(id)->text, "别人倒苦水时先听着");
+    EXPECT_EQ(harness.ledger.find(id)->text, "当别人倒苦水时，我先听着");
 
     // 回滚到教导之前：这一条记为撤回，作者变成回滚，回想可以重新写这个 key
     const auto rolled = harness.ledger.rollbackBefore(taught.runId);
     ASSERT_TRUE(rolled.ok);
     EXPECT_EQ(harness.ledger.find(id)->status, "withdrawn");
     EXPECT_EQ(harness.ledger.authorOf(id), "rollback");
-    EXPECT_EQ(harness.ledger.apply({change("add", "habit", "venting", "回想写的一句")}, harness.reflection())
+    EXPECT_EQ(harness.ledger.apply({change("add", "habit", "venting", "当别人倒苦水时，我回一句")},
+                                   harness.reflection())
                   .written.size(),
               1U);
 
     // 回滚到教导那一版：作者恢复为教导，回想又不能动
     const auto restore = harness.ledger.rollbackBefore(edited.runId);
     ASSERT_TRUE(restore.ok);
-    EXPECT_EQ(harness.ledger.find(id)->text, "别人倒苦水时只接一句体谅的话");
+    EXPECT_EQ(harness.ledger.find(id)->text, "当别人倒苦水时，我只接一句体谅的话");
     EXPECT_EQ(harness.ledger.authorOf(id), "teaching");
     EXPECT_EQ(harness.ledger.apply({change("withdraw", "habit", "venting", "")}, harness.reflection())
                   .rejected.size(),
@@ -473,21 +564,23 @@ TEST(KnowledgeLedgerTest, RollbackToATimeOrBeforeARunOnlyAppendsHistory)
 {
     LedgerHarness harness;
     const std::int64_t t1 = harness.now;
-    const auto first = harness.ledger.apply({change("add", "habit", "a", "第一版")}, harness.reflection());
+    const auto first = harness.ledger.apply({change("add", "habit", "a", "当有人问起时，我答第一版")},
+                                            harness.reflection());
     const std::int64_t a = first.written.front();
     harness.now += 3600;
-    const auto second = harness.ledger.apply({change("modify", "habit", "a", "第二版")}, harness.reflection());
+    const auto second = harness.ledger.apply({change("modify", "habit", "a", "当有人问起时，我答第二版")},
+                                             harness.reflection());
     harness.now += 3600;
-    const auto third = harness.ledger.apply({change("add", "group", "b", "这个群爱斗图", kGroup)},
+    const auto third = harness.ledger.apply({change("add", "habit", "b", "当大家斗图时，我也发一张")},
                                             harness.reflection());
     const std::int64_t b = third.written.front();
-    const std::size_t before = historyRowCount(harness.directory.path() + "/affect.db");
+    const std::size_t before = historyRowCount(ledgerPath(harness));
 
     harness.now += 3600;
     const auto toT1 = harness.ledger.rollbackTo(t1);
     ASSERT_TRUE(toT1.ok);
     EXPECT_EQ(toT1.changed, 2U);
-    EXPECT_EQ(harness.ledger.find(a)->text, "第一版");
+    EXPECT_EQ(harness.ledger.find(a)->text, "当有人问起时，我答第一版");
     EXPECT_EQ(harness.ledger.find(a)->status, "active");
     EXPECT_EQ(harness.ledger.find(a)->version, 3);
     EXPECT_EQ(harness.ledger.find(a)->lastConfirmedAt, t1) << "上次印证回到那一版的时刻";
@@ -497,14 +590,14 @@ TEST(KnowledgeLedgerTest, RollbackToATimeOrBeforeARunOnlyAppendsHistory)
     EXPECT_EQ(rows.front().origin, "rollback");
     EXPECT_EQ(rows.front().runId, toT1.runId);
     EXPECT_NE(rows.front().evidenceJson.find("\"to_version\":1"), std::string::npos);
-    EXPECT_EQ(historyRowCount(harness.directory.path() + "/affect.db"), before + 2) << "历史只增不删";
+    EXPECT_EQ(historyRowCount(ledgerPath(harness)), before + 2) << "历史只增不删";
 
     // 再回滚到第二次运行之前 = 同一状态：没有改动
     EXPECT_EQ(harness.ledger.rollbackBefore(second.runId).changed, 0U);
     // 回到第三次运行之前：a 是第二版，b 仍不存在（已是撤回，不再写）
     const auto beforeThird = harness.ledger.rollbackBefore(third.runId);
     EXPECT_EQ(beforeThird.changed, 1U);
-    EXPECT_EQ(harness.ledger.find(a)->text, "第二版");
+    EXPECT_EQ(harness.ledger.find(a)->text, "当有人问起时，我答第二版");
     // 没有这次运行
     const auto unknown = harness.ledger.rollbackBefore("run_nope");
     EXPECT_TRUE(unknown.ok);
@@ -518,9 +611,13 @@ TEST(KnowledgeLedgerTest, RollbackToATimeOrBeforeARunOnlyAppendsHistory)
 TEST(KnowledgeLedgerTest, StrengthNeverChangesWithTimeOnlyWithEvidence)
 {
     LedgerHarness harness;
-    const auto added = harness.ledger.apply({change("add", "habit", "a", "一句")}, harness.reflection());
+    const auto added = harness.ledger.apply({change("add", "habit", "a", "当有人问好时，我回一句")},
+                                            harness.reflection());
+    ASSERT_EQ(added.written.size(), 1U);
     const std::int64_t id = added.written.front();
-    const auto taught = harness.ledger.apply({change("add", "habit", "taught", "教的一句")}, harness.teaching());
+    const auto taught = harness.ledger.apply({change("add", "habit", "taught", "当被人教时，我记下来")},
+                                             harness.teaching());
+    ASSERT_EQ(taught.written.size(), 1U);
 
     // 一年过去：回想写的与教导的都还在、强度不变、取用照常、没有任何新历史
     harness.now += 365 * kDay;
@@ -555,13 +652,14 @@ TEST(KnowledgeLedgerTest, FullScopeRejectsNewEntriesAndKeepsTheOldOnes)
         std::vector<affect::KnowledgeChange> batch;
         for (int i = 0; i < 8 && added < static_cast<int>(affect::KnowledgeRules::kMaxActivePerScope); ++i, ++added)
             batch.push_back(change("add", "habit", "k" + std::to_string(added),
-                                   "第 " + std::to_string(added) + " 条", kGroup));
+                                   "当遇到第 " + std::to_string(added) + " 种情况时，我照第 " +
+                                       std::to_string(added) + " 种做"));
         const auto result = harness.ledger.apply(batch, harness.reflection());
         ASSERT_TRUE(result.ok);
-        ASSERT_TRUE(result.rejected.empty());
+        ASSERT_TRUE(result.rejected.empty()) << result.rejected.front().reason;
     }
-    const auto full = harness.ledger.apply({change("add", "habit", "extra", "多出来的一条", kGroup),
-                                            change("strengthen", "habit", "k0", "", kGroup)},
+    const auto full = harness.ledger.apply({change("add", "habit", "extra", "当多出一种情况时，我多做一件事"),
+                                            change("strengthen", "habit", "k0", "")},
                                            harness.reflection());
     ASSERT_EQ(full.rejected.size(), 1U);
     EXPECT_EQ(full.rejected.front().index, 0U);
@@ -570,7 +668,7 @@ TEST(KnowledgeLedgerTest, FullScopeRejectsNewEntriesAndKeepsTheOldOnes)
 
     affect::KnowledgeQuery filter;
     filter.kind = "habit";
-    filter.scopeGroup = kGroup;
+    filter.scopeGroup = 0;
     std::size_t active = 0;
     for (const auto &entry : harness.ledger.query(filter))
         active += entry.status == "active" ? 1 : 0;
@@ -578,17 +676,19 @@ TEST(KnowledgeLedgerTest, FullScopeRejectsNewEntriesAndKeepsTheOldOnes)
 
     // 减弱掉一条（证据推出来的不再使用）腾出位置后可以新增；满了也不能靠恢复不用的那条挤进来
     for (int round = 0; round < 3; ++round)
-        harness.ledger.apply({change("weaken", "habit", "k1", "", kGroup)}, harness.reflection());
-    EXPECT_EQ(harness.ledger.apply({change("add", "habit", "extra", "多出来的一条", kGroup)}, harness.reflection())
+        harness.ledger.apply({change("weaken", "habit", "k1", "")}, harness.reflection());
+    EXPECT_EQ(harness.ledger.apply({change("add", "habit", "extra", "当多出一种情况时，我多做一件事")},
+                                   harness.reflection())
                   .written.size(),
               1U);
-    EXPECT_EQ(harness.ledger.apply({change("strengthen", "habit", "k1", "", kGroup)}, harness.reflection())
+    EXPECT_EQ(harness.ledger.apply({change("strengthen", "habit", "k1", "")}, harness.reflection())
                   .rejected.size(),
               1U)
         << "又满了：不用的那条不能恢复";
 
-    // 其他作用域不受影响
-    EXPECT_EQ(harness.ledger.apply({change("add", "habit", "global", "全局的一句")}, harness.reflection())
+    // 其他作用域不受影响：本群的旧条目照常加强
+    seedLegacyKnowledge(ledgerPath(harness), "habit", kGroup, 0, "here", "这个群里晚上少说话", harness.now);
+    EXPECT_EQ(harness.ledger.apply({change("strengthen", "habit", "here", "", kGroup)}, harness.reflection())
                   .written.size(),
               1U);
 }
@@ -598,12 +698,13 @@ TEST(KnowledgeLedgerTest, FullScopeRejectsNewEntriesAndKeepsTheOldOnes)
 TEST(KnowledgeLedgerTest, ForgetPersonOrGroupRemovesEntriesWithTheirHistory)
 {
     LedgerHarness harness;
-    harness.ledger.apply({change("add", "person", "aqing", "阿青说话直", kGroup, kAqing),
-                          change("add", "group", "memes", "这个群晚上斗图", kGroup),
-                          change("add", "habit", "night", "晚上少说话")},
-                         harness.reflection());
-    affect::KnowledgeRunContext other = harness.teaching(kOtherGroup);
-    harness.ledger.apply({change("add", "person", "aqing2", "阿青在那个群也在", kOtherGroup, kAqing)}, other);
+    const std::string path = ledgerPath(harness);
+    seedLegacyKnowledge(path, "person", kGroup, kAqing, "aqing", "阿青说话直", harness.now);
+    seedLegacyKnowledge(path, "group", kGroup, 0, "memes", "这个群晚上斗图", harness.now);
+    ASSERT_EQ(harness.ledger.apply({change("add", "habit", "night", "当夜深了时，我少说话")}, harness.reflection())
+                  .written.size(),
+              1U);
+    seedLegacyKnowledge(path, "person", kOtherGroup, kAqing, "aqing2", "阿青在那个群也在", harness.now);
     ASSERT_EQ(harness.ledger.query({}).size(), 4U);
 
     EXPECT_EQ(harness.ledger.forgetPerson(kAqing), 2U);
@@ -611,7 +712,7 @@ TEST(KnowledgeLedgerTest, ForgetPersonOrGroupRemovesEntriesWithTheirHistory)
     const auto left = harness.ledger.query({});
     ASSERT_EQ(left.size(), 1U);
     EXPECT_EQ(left.front().key, "night");
-    EXPECT_EQ(historyRowCount(harness.directory.path() + "/affect.db"), 1U) << "历史一起删";
+    EXPECT_EQ(historyRowCount(path), 1U) << "历史一起删";
     EXPECT_EQ(harness.ledger.forgetPerson(kAqing), 0U);
 }
 
@@ -620,20 +721,19 @@ TEST(KnowledgeLedgerTest, ForgetPersonOrGroupRemovesEntriesWithTheirHistory)
 TEST(KnowledgeLedgerTest, CandidatesAreGlobalHabitsThisGroupAndPresentPeopleActiveOnly)
 {
     LedgerHarness harness;
+    const std::string path = ledgerPath(harness);
+    // 挂群、挂人的是 ADR-035 之前的旧条目（直接种进库）；取用照旧按作用域读它们
     affect::KnowledgeRunContext here = harness.teaching(kGroup);
-    harness.ledger.apply({change("add", "habit", "global", "全局习惯"),
-                          change("add", "habit", "here", "本群习惯", kGroup),
-                          change("add", "group", "group", "本群认识", kGroup),
-                          change("add", "person", "aqing", "阿青", kGroup, kAqing),
-                          change("add", "person", "laoyu", "老余", 0, kLaoyu),
-                          change("add", "habit", "gone", "撤回的")},
-                         here);
+    seedLegacyKnowledge(path, "habit", 0, 0, "global", "全局习惯", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "habit", kGroup, 0, "here", "本群习惯", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "group", kGroup, 0, "group", "本群认识", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "person", kGroup, kAqing, "aqing", "阿青", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "person", 0, kLaoyu, "laoyu", "老余", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "habit", 0, 0, "gone", "撤回的", harness.now, 1.0, "teaching");
     harness.ledger.apply({change("withdraw", "habit", "gone", "")}, here);
-    affect::KnowledgeRunContext there = harness.teaching(kOtherGroup);
-    harness.ledger.apply({change("add", "habit", "there", "别的群习惯", kOtherGroup),
-                          change("add", "group", "there", "别的群认识", kOtherGroup),
-                          change("add", "person", "aqing", "阿青在别的群", kOtherGroup, kAqing)},
-                         there);
+    seedLegacyKnowledge(path, "habit", kOtherGroup, 0, "there", "别的群习惯", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "group", kOtherGroup, 0, "there", "别的群认识", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "person", kOtherGroup, kAqing, "aqing", "阿青在别的群", harness.now, 1.0, "teaching");
     harness.now += 1;
     harness.ledger.apply({change("weaken", "habit", "here", "", kGroup)}, here); // 1.0 → 0.8
 
@@ -662,14 +762,14 @@ TEST(KnowledgeLedgerTest, LedgerHoldsOnlyDerivedTextAndEvidenceIds)
     affect::KnowledgeRunContext context = harness.reflection();
     const std::string original = "我们部门天天没活干被边缘化了真烦";
     context.material = {"[10:47] 阿青: " + original};
-    affect::KnowledgeChange derived = change("add", "habit", "venting", "有人抱怨工作时我只接一句", kGroup);
+    affect::KnowledgeChange derived = change("add", "habit", "venting", "当有人抱怨工作时，我只接一句");
     derived.why = "上次接了一句体谅的话，她接着说下去了";
-    affect::KnowledgeChange quoted = change("add", "habit", "quoted", "有人说" + original, kGroup);
-    affect::KnowledgeChange quotedSearch = change("add", "habit", "q2", "有人抱怨", kGroup);
+    affect::KnowledgeChange quoted = change("add", "habit", "quoted", "当有人说" + original + "时，我接一句");
+    affect::KnowledgeChange quotedSearch = change("add", "habit", "q2", "当有人抱怨时，我听着");
     quotedSearch.searchText = "部门天天没活干被边缘化";
     const auto result = harness.ledger.apply({derived, quoted, quotedSearch}, context);
     ASSERT_EQ(result.written.size(), 1U);
-    const std::string all = allLedgerText(harness.directory.path() + "/affect.db");
+    const std::string all = allLedgerText(ledgerPath(harness));
     EXPECT_EQ(all.find("没活干"), std::string::npos) << all;
     EXPECT_EQ(all.find("边缘化"), std::string::npos);
     EXPECT_NE(all.find("decision:dec_1"), std::string::npos) << "依据只存 id";
@@ -771,7 +871,7 @@ TEST(KnowledgeToolTest, AffectOffHidesThemAndLeavesTheLedgerUntouched)
     EXPECT_TRUE(registry.namesIn(ToolVenue::ManagerPrivate).empty());
     EXPECT_FALSE(registry.schemaFor("remember_guidance").has_value());
     // 工具循环按“未开放”拒绝；直接调用也不碰账本
-    EXPECT_EQ(call(remember, {{"text", "晚上少说话"}}), "功能未开启");
+    EXPECT_EQ(call(remember, {{"text", "当夜深了时，我少说话"}}), "功能未开启");
     EXPECT_EQ(call(review, nlohmann::json::object()), "功能未开启");
     EXPECT_EQ(call(forget, {{"id", 1}}), "功能未开启");
     EXPECT_FALSE(ledger.isOpen());
@@ -779,22 +879,22 @@ TEST(KnowledgeToolTest, AffectOffHidesThemAndLeavesTheLedgerUntouched)
 
     live.set(AffectOptions{true});
     EXPECT_EQ(registry.namesIn(ToolVenue::ManagerPrivate).size(), 3U);
-    EXPECT_EQ(call(remember, {{"text", "晚上少说话"}}), "记下了（#1｜全局）：晚上少说话");
+    EXPECT_EQ(call(remember, {{"text", "当夜深了时，我少说话"}}), "记下了（#1｜全局）：当夜深了时，我少说话");
     EXPECT_TRUE(ledger.isOpen());
 }
 
-// 记下：走教导路径（origin=teaching、强度 1.0、不衰减、回想改不了），三种范围与改写
 TEST(KnowledgeToolTest, RememberGoesThroughTeachingAndDoesNotFade)
 {
     LedgerHarness harness;
     RememberGuidanceAction remember(harness.ledger, affectOn());
 
-    EXPECT_EQ(call(remember, {{"text", "  别人倒苦水时只接一句体谅的话 "}}),
-              "记下了（#1｜全局）：别人倒苦水时只接一句体谅的话");
+    EXPECT_EQ(call(remember, {{"text", "  当别人倒苦水时，我只接一句体谅的话 "}, {"search_text", "倒苦水 抱怨 诉苦"}}),
+              "记下了（#1｜全局）：当别人倒苦水时，我只接一句体谅的话");
     const auto first = harness.ledger.find(1);
     ASSERT_TRUE(first);
     EXPECT_EQ(first->kind, "habit");
     EXPECT_EQ(first->scopeGroup, 0U);
+    EXPECT_EQ(first->searchText, "倒苦水 抱怨 诉苦");
     EXPECT_DOUBLE_EQ(first->strength, affect::KnowledgeRules::kTeachingStrength);
     EXPECT_EQ(harness.ledger.authorOf(1), "teaching");
     const auto rows = harness.ledger.history(1);
@@ -804,31 +904,40 @@ TEST(KnowledgeToolTest, RememberGoesThroughTeachingAndDoesNotFade)
     const nlohmann::json evidence = nlohmann::json::parse(rows[0].evidenceJson);
     EXPECT_EQ(evidence["by"], kManager);
     EXPECT_EQ(evidence["via"], "tool");
-    EXPECT_EQ(allLedgerText(harness.directory.path() + "/affect.db").find("原话不进账本"),
-              std::string::npos)
+    EXPECT_EQ(allLedgerText(ledgerPath(harness)).find("原话不进账本"), std::string::npos)
         << "只存她写下的那一句";
 
-    EXPECT_EQ(call(remember, {{"text", "别人倒苦水时只接一句体谅的话"}, {"scope", "global"}}),
-              "这句本来就记着，算再确认一次（#1｜全局）：别人倒苦水时只接一句体谅的话");
-    EXPECT_EQ(call(remember, {{"text", "这个群里晚上少说话"}, {"scope", "group:882926802"}}),
-              "记下了（#2｜群 882926802）：这个群里晚上少说话")
-        << "私聊里也能记某个群的";
-    EXPECT_EQ(harness.ledger.find(2)->kind, "habit");
-    EXPECT_EQ(call(remember, {{"text", "阿青说话直，不用绕弯"}, {"scope", "user：20002"}}),
-              "记下了（#3｜关于 20002）：阿青说话直，不用绕弯");
-    EXPECT_EQ(harness.ledger.find(3)->kind, "person");
-    EXPECT_EQ(harness.ledger.find(3)->scopeUser, kAqing);
+    EXPECT_EQ(call(remember, {{"text", "当别人倒苦水时，我只接一句体谅的话"}, {"scope", "global"}}),
+              "这句本来就记着，算再确认一次（#1｜全局）：当别人倒苦水时，我只接一句体谅的话");
+    // 新记的一律全局（ADR-035）：不收挂群、挂人的范围，也不悄悄当成全局记
+    EXPECT_EQ(call(remember, {{"text", "当夜深了时，我少说话"}, {"scope", "group:882926802"}}),
+              "新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
+    EXPECT_EQ(call(remember, {{"text", "当别人说话直时，我不用绕弯"}, {"scope", "user：20002"}}),
+              "新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
+    EXPECT_EQ(harness.ledger.query({}).size(), 1U);
+    // 没给检索词时用正文
+    EXPECT_EQ(call(remember, {{"text", "当夜深了时，我少说话"}}), "记下了（#2｜全局）：当夜深了时，我少说话");
+    EXPECT_EQ(harness.ledger.find(2)->searchText, "当夜深了时，我少说话");
+    // 带例子时默认检索词不含例子：最长的正文加例子也不会超过检索词的上限
+    const std::string longest = "当" + repeated("字", 75) + "时，我。例：" + repeated("例", 40);
+    EXPECT_EQ(call(remember, {{"text", longest}}).rfind("记下了（#3｜全局）", 0), 0U);
+    EXPECT_EQ(harness.ledger.find(3)->searchText, "当" + repeated("字", 75) + "时，我。");
 
+    // 旧条目（挂在群上）可以按编号改写成模板；范围保持它自己的
+    const std::int64_t legacy =
+        seedLegacyKnowledge(ledgerPath(harness), "habit", kGroup, 0, "t_old", "这个群里晚上少说话", harness.now, 1.0,
+                            "teaching");
     harness.now += 60;
-    EXPECT_EQ(call(remember, {{"text", "这个群晚上常斗图，插不上话就不出声"}, {"replaces", "#2"}}),
-              "改好了（#2｜群 882926802）：这个群晚上常斗图，插不上话就不出声");
-    EXPECT_EQ(harness.ledger.find(2)->version, 2);
+    EXPECT_EQ(call(remember, {{"text", "当大家晚上斗图时，我插不上话就不出声"}, {"replaces", "#" + std::to_string(legacy)}}),
+              "改好了（#" + std::to_string(legacy) + "｜群 882926802）：当大家晚上斗图时，我插不上话就不出声");
+    EXPECT_EQ(harness.ledger.find(legacy)->version, 2);
 
-    EXPECT_EQ(call(remember, {{"text", repeated("字", 81)}}), "没记下：正文超过 80 个字。");
-    EXPECT_EQ(call(remember, {{"text", "一句"}, {"scope", "群里"}}),
-              "scope 只能是 global、group:<群号> 或 user:<QQ号>。");
-    EXPECT_EQ(call(remember, {{"text", "一句"}, {"replaces", 99}}), "没记下：没有这一条。");
-    EXPECT_EQ(call(remember, {{"text", "一句"}, {"replaces", "第二条"}}), "replaces 要填条目编号。");
+    EXPECT_EQ(call(remember, {{"text", "别人倒苦水时只接一句"}}), "没记下：行为要写成“当…时，我…”。");
+    EXPECT_EQ(call(remember, {{"text", "当" + repeated("字", 80) + "时，我"}}), "没记下：正文超过 80 个字。");
+    EXPECT_EQ(call(remember, {{"text", "当有人问好时，我回一句"}, {"scope", "群里"}}),
+              "新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
+    EXPECT_EQ(call(remember, {{"text", "当有人问好时，我回一句"}, {"replaces", 99}}), "没记下：没有这一条。");
+    EXPECT_EQ(call(remember, {{"text", "当有人问好时，我回一句"}, {"replaces", "第二条"}}), "replaces 要填条目编号。");
 
     // 120 天后：仍有效、强度不变；回想也改不了
     harness.now += 120 * kDay;
@@ -839,7 +948,6 @@ TEST(KnowledgeToolTest, RememberGoesThroughTeachingAndDoesNotFade)
     EXPECT_TRUE(result.written.empty());
 }
 
-// 翻看：全部 / 某个范围 / 某一条（编号、范围、原文、强度、来源、最后确认时间）
 TEST(KnowledgeToolTest, ReviewListsEntriesWithScopeStrengthOriginAndTime)
 {
     LedgerHarness harness;
@@ -847,9 +955,11 @@ TEST(KnowledgeToolTest, ReviewListsEntriesWithScopeStrengthOriginAndTime)
     ReviewGuidanceAction review(harness.ledger, affectOn());
     EXPECT_EQ(call(review, nlohmann::json::object()), "认识账本里还没有条目。");
 
-    call(remember, {{"text", "阿青说话直"}, {"scope", "user:20002"}});
-    call(remember, {{"text", "这个群里晚上少说话"}, {"scope", "group:882926802"}});
-    call(remember, {{"text", "别人倒苦水时只接一句"}});
+    // 挂人、挂群的是旧条目（ADR-035 之前写下的），翻看照旧按范围列出
+    const std::string path = ledgerPath(harness);
+    seedLegacyKnowledge(path, "person", 0, kAqing, "t_a", "阿青说话直", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "habit", kGroup, 0, "t_b", "这个群里晚上少说话", harness.now, 1.0, "teaching");
+    call(remember, {{"text", "当别人倒苦水时，我只接一句"}});
     const std::string when = [&harness]
     {
         const std::tm local = localTimeOf(static_cast<std::time_t>(harness.now));
@@ -860,12 +970,12 @@ TEST(KnowledgeToolTest, ReviewListsEntriesWithScopeStrengthOriginAndTime)
 
     const std::string everything = call(review, nlohmann::json::object());
     EXPECT_EQ(everything, "认识账本（3 条）：\n"
-                          "#3｜全局｜别人倒苦水时只接一句｜强度 1.00｜教导｜最后确认 " + when + "\n"
+                          "#3｜全局｜当别人倒苦水时，我只接一句｜强度 1.00｜教导｜最后确认 " + when + "\n"
                           "#2｜群 882926802｜这个群里晚上少说话｜强度 1.00｜教导｜最后确认 " + when + "\n"
                           "#1｜关于 20002｜阿青说话直｜强度 1.00｜教导｜最后确认 " + when)
         << "全局在前，再按群、按人";
     EXPECT_EQ(call(review, {{"scope", "global"}}),
-              "全局（1 条）：\n#3｜全局｜别人倒苦水时只接一句｜强度 1.00｜教导｜最后确认 " + when);
+              "全局（1 条）：\n#3｜全局｜当别人倒苦水时，我只接一句｜强度 1.00｜教导｜最后确认 " + when);
     EXPECT_NE(call(review, {{"scope", "user:20002"}}).find("阿青说话直"), std::string::npos);
     EXPECT_EQ(call(review, {{"scope", "user:30003"}}), "关于 30003：没有条目。");
     const std::string one = call(review, {{"id", 2}});
@@ -874,18 +984,24 @@ TEST(KnowledgeToolTest, ReviewListsEntriesWithScopeStrengthOriginAndTime)
     EXPECT_EQ(call(review, {{"id", 99}}), "没有这一条。");
 }
 
-// 忘掉：按编号撤回（写历史，可查）；按人 / 按群连同历史删；全局只能按编号
 TEST(KnowledgeToolTest, ForgetWithdrawsWithHistoryOrClearsAWholeScope)
 {
     LedgerHarness harness;
     RememberGuidanceAction remember(harness.ledger, affectOn());
     ForgetGuidanceAction forget(harness.ledger, affectOn());
-    call(remember, {{"text", "晚上少说话"}});
-    call(remember, {{"text", "阿青说话直"}, {"scope", "user:20002"}});
-    call(remember, {{"text", "这个群爱斗图"}, {"scope", "group:882926802"}});
+    std::vector<std::uint64_t> erasedGroups;
+    forget.setGroupFactsEraser([&erasedGroups](std::uint64_t groupId)
+                               {
+                                   erasedGroups.push_back(groupId);
+                                   return std::size_t{2};
+                               });
+    call(remember, {{"text", "当夜深了时，我少说话"}});
+    const std::string path = ledgerPath(harness);
+    seedLegacyKnowledge(path, "person", 0, kAqing, "t_a", "阿青说话直", harness.now, 1.0, "teaching");
+    seedLegacyKnowledge(path, "habit", kGroup, 0, "t_b", "这个群爱斗图", harness.now, 1.0, "teaching");
 
     harness.now += 60;
-    EXPECT_EQ(call(forget, {{"id", 1}}), "#1 不作数了（变化记录还在）：晚上少说话");
+    EXPECT_EQ(call(forget, {{"id", 1}}), "#1 不作数了（变化记录还在）：当夜深了时，我少说话");
     EXPECT_EQ(harness.ledger.find(1)->status, "withdrawn");
     const auto rows = harness.ledger.history(1);
     ASSERT_EQ(rows.size(), 2U);
@@ -900,6 +1016,9 @@ TEST(KnowledgeToolTest, ForgetWithdrawsWithHistoryOrClearsAWholeScope)
     EXPECT_EQ(call(forget, {{"scope", "user:20002"}}), "关于 20002 的 1 条删了（连同变化记录）。");
     EXPECT_FALSE(harness.ledger.find(2));
     EXPECT_TRUE(harness.ledger.history(2).empty());
-    EXPECT_EQ(call(forget, {{"scope", "group:882926802"}}), "群 882926802 的 1 条删了（连同变化记录）。");
-    EXPECT_EQ(call(forget, {{"scope", "group:882926802"}}), "群 882926802 本来就没有条目。");
+    EXPECT_TRUE(erasedGroups.empty()) << "按人忘掉不动群卡";
+    // 按群忘掉时，那个群的群卡一起删（ADR-036）
+    EXPECT_EQ(call(forget, {{"scope", "group:882926802"}}),
+              "群 882926802 的 1 条删了（连同变化记录）。群卡 2 项也删了。");
+    EXPECT_EQ(erasedGroups, (std::vector<std::uint64_t>{kGroup}));
 }

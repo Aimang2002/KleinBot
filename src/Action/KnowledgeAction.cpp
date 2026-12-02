@@ -242,13 +242,14 @@ const ActionDescriptor &RememberGuidanceAction::descriptor() const
         "remember_guidance",
         "你的认识账本：一句一句关于你以后怎么做的认识。部署者在私聊里对你说的话，你觉得是在说你以后该怎么做的，"
         "可以用这个工具用自己的话记一句；记不记、记成什么由你判断。记下的条目算部署者的教导："
-        "你事后回想时改不了，只有部署者能让你忘掉。同一句再记一次算再确认；要改写已有的某一条，填 replaces。"
+        "你事后回想时改不了，只有部署者能让你忘掉。一条写成“当<一类情况>时，我<怎么做>。”，可以再接“例：<一句例子>”；"
+        "对哪里都算，不写哪个群、哪个人，不写群号、QQ 号。关于某个群、某个人的事实不记在这里（那些在群卡、人物卡上）。"
+        "同一句再记一次算再确认；要改写已有的某一条，填 replaces。"
         "返回记下的编号、范围和原文。记了之后用自己的话回复，不要复述格式。",
         {{"type", "object"},
          {"properties",
-          {{"text", stringProperty("用你自己的话写的一句，一行，至多 80 字")},
-           {"scope", stringProperty("适用范围：global（默认，到处都算）、group:<群号>（只在那个群）、"
-                                    "user:<QQ号>（关于那个人）")},
+          {{"text", stringProperty("“当…时，我…。”一行；“例：”之前至多 80 字，例子至多 40 字")},
+           {"search_text", stringProperty("这类情况的检索词：关键词和常见说法，空格分隔；不填就用正文（不含例子）")},
            {"replaces", integerProperty("要改写的条目编号；不填就是新记一条")}}},
          {"required", {"text"}}},
         true,
@@ -265,7 +266,9 @@ ActionResult RememberGuidanceAction::run(const nlohmann::json &arguments, const 
 
     affect::KnowledgeChange change;
     change.text = text;
-    change.searchText = text;
+    // 没给检索词时用正文里“例：”之前的部分（例子不是情况本身，带上它还可能超过检索词的长度上限）
+    const std::string searchText = stringArgument(arguments, "search_text");
+    change.searchText = searchText.empty() ? text.substr(0, text.find("例：")) : searchText;
     affect::KnowledgeRunContext run;
     run.origin = "teaching";
     run.note = {{"by", context.user_id}, {"message_id", context.user_message_id}, {"via", "tool"}};
@@ -277,30 +280,15 @@ ActionResult RememberGuidanceAction::run(const nlohmann::json &arguments, const 
     }
     else
     {
+        // 新记的一律是全局的习惯（ADR-035）：行为不挂群、不挂人。旧的 scope 参数（group: / user:）
+        // 不再收——不悄悄当成全局记，免得把只对某个群、某个人说的话记成到处都算
         const std::string scopeText = stringArgument(arguments, "scope");
-        const std::optional<GuidanceScope> scope =
-            scopeText.empty() ? std::optional<GuidanceScope>(GuidanceScope{}) : parseScope(scopeText);
-        if (!scope)
-            return textResult(kScopeUsage);
+        const std::optional<GuidanceScope> scope = scopeText.empty() ? std::nullopt : parseScope(scopeText);
+        if (!scopeText.empty() && (!scope || scope->kind != GuidanceScope::Kind::Global))
+            return textResult("新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
         change.op = "add";
         change.key = teachingKey(text);
-        switch (scope->kind)
-        {
-        case GuidanceScope::Kind::Global:
-            change.kind = "habit";
-            break;
-        case GuidanceScope::Kind::Group:
-            // 某个群里怎么做 = 那个群的习惯。账本的作用域规则按“本次所在的群”核对，
-            // 私聊里记某个群的就把这次运行算在那个群
-            change.kind = "habit";
-            change.scopeGroup = scope->id;
-            run.groupId = scope->id;
-            break;
-        case GuidanceScope::Kind::User:
-            change.kind = "person";
-            change.scopeUser = scope->id;
-            break;
-        }
+        change.kind = "habit";
     }
 
     const affect::KnowledgeRunResult result = ledger.apply({change}, run);
@@ -448,7 +436,8 @@ const ActionDescriptor &ForgetGuidanceAction::descriptor() const
     static const ActionDescriptor value{
         "forget_guidance",
         "让认识账本里的条目不再作数。给 id：撤回那一条，变化记录保留。给 scope（group:<群号> 或 "
-        "user:<QQ号>）：把那个群或那个人的全部条目连同变化记录一起删掉，不可恢复。id 和 scope 只给一个。"
+        "user:<QQ号>）：把那个群或那个人的全部条目连同变化记录一起删掉，不可恢复；按群删时那个群的群卡也一起删。"
+        "id 和 scope 只给一个。"
         "做完用自己的话回复，不要复述格式。",
         {{"type", "object"},
          {"properties",
@@ -493,8 +482,12 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
         return textResult("全局的只能按 id 一条一条撤回。");
     const bool person = scope->kind == GuidanceScope::Kind::User;
     const std::size_t removed = person ? ledger.forgetPerson(scope->id) : ledger.forgetGroup(scope->id);
+    // 群卡（ADR-036）：按群忘掉时一起删（连同历史）
+    const std::size_t cardItems = !person && groupFactsEraser ? groupFactsEraser(scope->id) : 0;
     const std::string who = (person ? "关于 " : "群 ") + std::to_string(scope->id);
+    const std::string card = cardItems == 0 ? std::string()
+                                            : "群卡 " + std::to_string(cardItems) + " 项也删了。";
     if (removed == 0)
-        return textResult(who + " 本来就没有条目。");
-    return textResult(who + " 的 " + std::to_string(removed) + " 条删了（连同变化记录）。");
+        return textResult(who + " 本来就没有条目。" + card);
+    return textResult(who + " 的 " + std::to_string(removed) + " 条删了（连同变化记录）。" + card);
 }

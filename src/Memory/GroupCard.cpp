@@ -1,0 +1,184 @@
+#include "GroupCard.h"
+
+#include "../utils/Utils.hpp"
+
+#include <algorithm>
+
+namespace
+{
+const char *const kPredicatePrefix = "card.";
+
+std::size_t codepointCount(const std::string &text)
+{
+    std::size_t count = 0;
+    for (const unsigned char byte : text)
+        if ((byte & 0xC0) != 0x80)
+            ++count;
+    return count;
+}
+
+bool singleLine(const std::string &text)
+{
+    return text.find('\n') == std::string::npos && text.find('\r') == std::string::npos;
+}
+
+bool hasIdentifierDigits(const std::string &text)
+{
+    std::size_t run = 0;
+    for (const char c : text)
+    {
+        run = (c >= '0' && c <= '9') ? run + 1 : 0;
+        if (run > GroupCardRules::kMaxDigitRun)
+            return true;
+    }
+    return false;
+}
+
+std::string subjectOf(std::uint64_t groupId)
+{
+    return "group:" + std::to_string(groupId);
+}
+
+SubjectSlotWrite slotWrite(std::uint64_t groupId, const std::string &attribute, const std::string &value)
+{
+    SubjectSlotWrite write;
+    write.subjectKey = subjectOf(groupId);
+    write.subjectType = "group";
+    write.subjectName = write.subjectKey; // 只进实体表，不渲染给她看
+    write.predicate = kPredicatePrefix + attribute;
+    // 属主 0 下所有群共用一个命名空间：memory_key 带上群号才唯一（清掉一项时按它找）
+    write.memoryKey = write.subjectKey + "|" + write.predicate;
+    write.value = value;
+    write.canonicalText = value.empty() ? std::string() : attribute + "：" + value;
+    write.sourceId = 0; // 群卡不随任何一个人的对话回滚
+    return write;
+}
+} // namespace
+
+GroupCards::GroupCards(GroupCardBackend backend) : backend(std::move(backend)) {}
+
+bool GroupCards::enabled() const
+{
+    return backend.enabled && backend.enabled() && backend.slots && backend.set;
+}
+
+std::vector<GroupCardItem> GroupCards::load(std::uint64_t groupId)
+{
+    if (groupId == 0 || !enabled())
+        return {};
+    const std::uint64_t generation = backend.generation ? backend.generation() : 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto it = cache.find(groupId);
+        if (it != cache.end() && it->second.generation == generation)
+            return it->second.card;
+    }
+    std::vector<GroupCardItem> card;
+    const std::string prefix = kPredicatePrefix;
+    for (const auto &[predicate, value] : backend.slots(subjectOf(groupId), prefix))
+    {
+        if (predicate.size() <= prefix.size() || value.empty())
+            continue;
+        card.push_back({predicate.substr(prefix.size()), value});
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    cache[groupId] = {generation, card};
+    return card;
+}
+
+GroupCards::WriteResult GroupCards::write(std::uint64_t groupId, const std::string &rawAttribute,
+                                          const std::string &rawValue)
+{
+    WriteResult result;
+    if (!enabled())
+    {
+        result.error = "功能未开启";
+        return result;
+    }
+    if (groupId == 0)
+    {
+        result.error = "这里不是群聊，没有群卡";
+        return result;
+    }
+    const std::string attribute = utils::trim(rawAttribute);
+    const std::string value = utils::trim(rawValue);
+    if (attribute.empty())
+    {
+        result.error = "要写是哪一项（attribute）";
+        return result;
+    }
+    if (!singleLine(attribute) || !singleLine(value))
+    {
+        result.error = "只能是一行";
+        return result;
+    }
+    if (codepointCount(attribute) > GroupCardRules::kMaxAttributeCodepoints)
+    {
+        result.error = "这一项的名字超过 12 个字";
+        return result;
+    }
+    if (codepointCount(value) > GroupCardRules::kMaxValueCodepoints)
+    {
+        result.error = "超过 40 个字";
+        return result;
+    }
+    if (hasIdentifierDigits(attribute) || hasIdentifierDigits(value))
+    {
+        result.error = "不能写群号或 QQ 号";
+        return result;
+    }
+    const std::vector<GroupCardItem> current = load(groupId);
+    const bool exists = std::any_of(current.begin(), current.end(),
+                                    [&attribute](const GroupCardItem &item) { return item.attribute == attribute; });
+    if (!value.empty() && !exists && current.size() >= GroupCardRules::kMaxItems)
+    {
+        result.error = "群卡已经有 8 项了，先清掉一项再加";
+        return result;
+    }
+    if (value.empty() && !exists)
+    {
+        // 清掉本来就没有的一项：什么都不写
+        result.ok = true;
+        result.card = current;
+        return result;
+    }
+    if (!backend.set(slotWrite(groupId, attribute, value)))
+    {
+        result.error = "群卡没写上";
+        return result;
+    }
+    {
+        // 代数通常已由后端推进；这里再丢掉这一群的缓存，保证写完立即可见
+        std::lock_guard<std::mutex> lock(mutex);
+        cache.erase(groupId);
+    }
+    result.ok = true;
+    result.card = load(groupId);
+    return result;
+}
+
+std::size_t GroupCards::clear(std::uint64_t groupId)
+{
+    if (groupId == 0 || !backend.clear || !(backend.enabled && backend.enabled()))
+        return 0;
+    const std::size_t removed = backend.clear(subjectOf(groupId));
+    std::lock_guard<std::mutex> lock(mutex);
+    cache.erase(groupId);
+    return removed;
+}
+
+std::string GroupCards::render(const std::vector<GroupCardItem> &card)
+{
+    std::string text;
+    for (const GroupCardItem &item : card)
+        text += (text.empty() ? "" : "\n") + item.attribute + "：" + item.value;
+    return text;
+}
+
+std::string GroupCards::section(std::uint64_t groupId)
+{
+    const std::string lines = render(load(groupId));
+    if (lines.empty())
+        return {};
+    return "[本群]（关于这个群的事实，你自己记下的；同一项以最新的为准）\n" + lines;
+}

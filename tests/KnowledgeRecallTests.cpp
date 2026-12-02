@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "LegacyKnowledgeSeed.h"
+
 #include "Affect/DecisionRecord.h"
 #include "Affect/JudgePolicy.h"
 #include "Affect/KnowledgeLedger.h"
@@ -174,14 +176,14 @@ TEST(KnowledgeRecallTest, TextStaysTheSameAsTimePassesAndChangesOnlyWithEvidence
 {
     LedgerHarness harness;
     ASSERT_TRUE(harness.ledger.open());
-    harness.ledger.apply({change("add", "habit", "a", "回想甲", kGroup)}, runOf("reflection", kGroup));
-    harness.ledger.apply({change("add", "habit", "taught", "教导的")}, runOf("teaching", 0));
+    harness.ledger.apply({change("add", "habit", "a", "当甲情况时，我做甲")}, runOf("reflection", kGroup));
+    harness.ledger.apply({change("add", "habit", "taught", "当被教时，我照做")}, runOf("teaching", 0));
     harness.now += 5 * kDay;
-    harness.ledger.apply({change("add", "habit", "b", "回想乙", kGroup)}, runOf("reflection", kGroup));
+    harness.ledger.apply({change("add", "habit", "b", "当乙情况时，我做乙")}, runOf("reflection", kGroup));
     const affect::KnowledgeScope scope{kGroup, {}};
 
     const affect::KnowledgeCard first = affect::knowledgeCardFor(true, &harness.ledger, scope);
-    EXPECT_EQ(first.replySection, "[你的认识]\n回想甲\n教导的\n回想乙");
+    EXPECT_EQ(first.replySection, "[你的认识]\n当甲情况时，我做甲\n当被教时，我照做\n当乙情况时，我做乙");
     EXPECT_EQ(first.judgeIds, first.replyIds);
 
     harness.now += 365 * kDay; // 一年过去
@@ -191,9 +193,9 @@ TEST(KnowledgeRecallTest, TextStaysTheSameAsTimePassesAndChangesOnlyWithEvidence
     EXPECT_EQ(later.judgeIds, first.judgeIds);
 
     for (int round = 0; round < 3; ++round) // 甲被减弱到阈值以下
-        harness.ledger.apply({change("weaken", "habit", "a", "", kGroup)}, runOf("reflection", kGroup));
+        harness.ledger.apply({change("weaken", "habit", "a", "")}, runOf("reflection", kGroup));
     const affect::KnowledgeCard weakened = affect::knowledgeCardFor(true, &harness.ledger, scope);
-    EXPECT_EQ(weakened.replySection, "[你的认识]\n教导的\n回想乙");
+    EXPECT_EQ(weakened.replySection, "[你的认识]\n当被教时，我照做\n当乙情况时，我做乙");
 }
 
 // 热路径只读：取用不写历史
@@ -202,10 +204,10 @@ TEST(KnowledgeRecallTest, RecallDoesNotWriteTheLedger)
     LedgerHarness harness;
     ASSERT_TRUE(harness.ledger.open());
     const affect::KnowledgeRunResult run =
-        harness.ledger.apply({change("add", "habit", "a", "回想甲", kGroup)}, runOf("reflection", kGroup));
+        harness.ledger.apply({change("add", "habit", "a", "当甲情况时，我做甲")}, runOf("reflection", kGroup));
     ASSERT_EQ(run.written.size(), 1U);
     harness.now += 120 * kDay;
-    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}).replySection, "[你的认识]\n回想甲");
+    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}).replySection, "[你的认识]\n当甲情况时，我做甲");
     EXPECT_EQ(harness.ledger.history(run.written.front()).size(), 1U);
     EXPECT_EQ(harness.ledger.find(run.written.front())->status, "active");
 }
@@ -225,7 +227,10 @@ TEST(KnowledgeRecallTest, CardIsEmptyWhenAffectOffUnwiredOrNothingMatches)
     const affect::KnowledgeCard empty = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {kAqing}});
     EXPECT_TRUE(empty.judgeSection.empty() && empty.replySection.empty() && empty.replyIds.empty());
 
-    harness.ledger.apply({change("add", "group", "g", "别的群认识", kOtherGroup)}, runOf("teaching", kOtherGroup));
+    // 别的群的旧条目（ADR-035 之前写下的）：不在本群的取用里
+    ASSERT_NE(seedLegacyKnowledge(harness.dbPath(), "group", kOtherGroup, 0, "g", "别的群认识", harness.now, 1.0,
+                                  "teaching"),
+              0);
     const affect::KnowledgeCard none = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {kAqing}});
     EXPECT_TRUE(none.judgeSection.empty() && none.replySection.empty());
 }
@@ -238,12 +243,12 @@ TEST(KnowledgeRecallTest, CardOpensTheLedgerAfterRestart)
     {
         affect::KnowledgeLedger writer(path, [] { return std::int64_t(1763600000); });
         ASSERT_TRUE(writer.open());
-        writer.apply({change("add", "habit", "taught", "教导的")}, runOf("teaching", 0));
+        writer.apply({change("add", "habit", "taught", "当被教时，我照做")}, runOf("teaching", 0));
     }
     affect::KnowledgeLedger restarted(path, [] { return std::int64_t(1763600000); });
     EXPECT_FALSE(restarted.isOpen());
     const affect::KnowledgeCard card = affect::knowledgeCardFor(true, &restarted, {kGroup, {}});
-    EXPECT_EQ(card.replySection, "[你的认识]\n教导的");
+    EXPECT_EQ(card.replySection, "[你的认识]\n当被教时，我照做");
     EXPECT_EQ(card.replyIds, (std::vector<std::int64_t>{1}));
 }
 
@@ -254,11 +259,13 @@ TEST(KnowledgeRecallTest, JudgeSeesUpToTenAndReplyUpToSix)
     ASSERT_TRUE(harness.ledger.open());
     std::vector<affect::KnowledgeChange> changes;
     for (int index = 0; index < 8; ++index)
-        changes.push_back(change("add", "habit", "k" + std::to_string(index), "第" + std::to_string(index) + "条"));
+        changes.push_back(change("add", "habit", "k" + std::to_string(index),
+                                  "当遇到第 " + std::to_string(index) + " 种情况时，我照做"));
     ASSERT_EQ(harness.ledger.apply(changes, runOf("teaching", 0)).written.size(), 8U);
     changes.clear();
     for (int index = 8; index < 12; ++index)
-        changes.push_back(change("add", "habit", "k" + std::to_string(index), "第" + std::to_string(index) + "条"));
+        changes.push_back(change("add", "habit", "k" + std::to_string(index),
+                                  "当遇到第 " + std::to_string(index) + " 种情况时，我照做"));
     ASSERT_EQ(harness.ledger.apply(changes, runOf("teaching", 0)).written.size(), 4U);
     const affect::KnowledgeCard card = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}});
     EXPECT_EQ(card.judgeIds.size(), affect::kJudgeKnowledgeMax);

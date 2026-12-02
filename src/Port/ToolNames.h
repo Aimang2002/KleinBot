@@ -23,6 +23,8 @@ inline constexpr const char *KleinGetCurrentModelToolName = "get_current_model";
 inline constexpr const char *KleinSendVoiceToolName = "send_voice";
 // 写人物卡（ADR-032）
 inline constexpr const char *KleinUpdatePersonCardToolName = "update_person_card";
+// 写群卡（ADR-036）：只在群里提供
+inline constexpr const char *KleinUpdateGroupCardToolName = "update_group_card";
 inline constexpr const char *KleinAdminControlToolName = "admin_control";
 
 // 离场（ADR-024）：两条群发言路径共用的同一个动作——话题会话轮的定案动词与被 @ 回复时的

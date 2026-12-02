@@ -9,7 +9,9 @@
  * 她现在的认识、她的人格与事实一起看一遍，用第一人称写两样东西：
  *   - 每次经历的读法（polarity 好 / 尴尬 / 坏 / 看不出），记成那次决策的反馈（source=self_reflection）；
  *     沉默、离场也是经历（2026-11-21 部署者定规：她的每个动作都该回想），一样写读法；
- *   - 认识的增改（add / modify / strengthen / weaken / withdraw），交给账本 apply。
+ *   - 认识的增改（add / modify / strengthen / weaken / withdraw），交给账本 apply；新写的一律是全局的
+ *     “当…时，我…”（ADR-035）；
+ *   - 这个群的群卡（ADR-036）：关于这个群的事实（属性 + 值），由装配方交给群卡写入（同样的护栏）。
  * 什么算好、什么算坏、哪次经历印象深到值得写成认识，由她判断；这里的提示只讲机制与学习观的规矩
  *（设计 §6.0：强信号才写、看别人的先低强度再靠后果验证、部署者的话分量重但不是命令、与人格事实冲突不写），
  * 不写她该怎么做人。隐私：读法与认识都是派生文本，照抄现场原文的由 KnowledgeGuard 挡掉。
@@ -40,6 +42,7 @@ struct ReflectionRules
     static constexpr long kTimeoutMs = 120000;                 // 模型调用超时：后台任务，可以等久一点（2026-11-22 真机 60 秒不够）
     static constexpr std::int64_t kLookbackSeconds = 24 * 3600; // 游标不早于这么久之前：群缓冲只留 24 小时，更早的经历没有现场可看，作废（记 WARNING）
     static constexpr std::int64_t kRetrySeconds = 30 * 60;     // 模型没返回后的退避：没有它会每分钟再来一次长调用（2026-11-22 真机）
+    static constexpr std::size_t kMaxGroupCardWrites = 4;      // 一次回想至多改群卡的几项（多的丢弃，ADR-036）
 };
 
 // 一条现场（已经格式化成一行的群聊材料，和它的原文——原文只用来挡照抄，不进 prompt 以外的地方）
@@ -97,6 +100,8 @@ struct ReflectionInput
     std::vector<ReflectionExperience> experiences;
     std::vector<ReflectionLine> bystander; // 她没参与的一段群聊
     std::vector<ReflectionKnowledge> knowledge;
+    // 这个群现在的群卡：属性 → 值（ADR-036；可空 = 还没有或群卡没接线）
+    std::vector<std::pair<std::string, std::string>> groupCard;
     std::vector<ReflectionPerson> people;
 };
 
@@ -109,10 +114,18 @@ struct ReflectionReading
     double confidence = 0.0;
 };
 
+// 模型输出：群卡的一项（value 为空 = 清掉这一项）
+struct ReflectionGroupFact
+{
+    std::string attribute;
+    std::string value;
+};
+
 struct ReflectionOutput
 {
     std::vector<ReflectionReading> readings;
     std::vector<KnowledgeChange> changes; // 已翻成账本的改动请求（key 为空时由装配方补）
+    std::vector<ReflectionGroupFact> groupCard; // 至多 kMaxGroupCardWrites 项，护栏在群卡写入时查
 };
 
 // 固定的回想提示（机制与学习观的规矩，不写她该怎么做人）

@@ -22,6 +22,7 @@
 #include "../Application/ShadowDecision.h"
 #include "../utils/LocalDate.h"
 #include "Message.h"
+#include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
 #include "../Application/NonTextLabels.h"
 #include <algorithm>
@@ -233,6 +234,15 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			: (burstNote.empty() ? facts.sceneNote : burstNote + "\n" + facts.sceneNote);
 		// 人物卡（ADR-032）：@ 她的人当场建卡；在场的人（触发句发送者 + 群背景里入选的群友）各一行，
 		// 接在现场事实之后、她的认识之前（本轮 user 侧，绝不进 system）；判定器看同一份
+		// 群卡（ADR-036）：关于这个群的事实，排在在场的人之前（本轮 user 侧，绝不进 system）；判定器看同一份
+		std::string groupCardLines;
+		if (isGroup && this->groupCards != nullptr && this->groupCards->enabled())
+		{
+			groupCardLines = GroupCards::render(this->groupCards->load(current_data.group_id));
+			const std::string section = this->groupCards->section(current_data.group_id);
+			if (!section.empty())
+				tailNote += (tailNote.empty() ? "" : "\n") + section;
+		}
 		std::string peopleLines;
 		if (isGroup && this->personCards != nullptr && this->personCards->enabled())
 		{
@@ -265,6 +275,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			card.knowledgeSection = knowledge.judgeSection;
 			card.knowledgeIds = knowledge.judgeIds;
 			card.peopleSection = peopleLines;
+			card.groupCardSection = groupCardLines;
 			return card;
 		};
 		const std::string judgeMaterial = policyDecides

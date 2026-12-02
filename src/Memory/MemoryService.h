@@ -51,6 +51,12 @@ public:
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
                      const std::string &canonicalText, int64_t sourceId);
     std::uint64_t cardGeneration() const { return cardGen.load(); }
+    // 某个主体的一组事实（人物卡与群卡共用，ADR-036；见 MemoryStore::subjectSlots）。写入与清除同样让
+    // 卡片代数前进，GroupCards 的缓存据此失效
+    std::vector<std::pair<std::string, std::string>> subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                                  const std::string &predicatePrefix);
+    bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
+    std::size_t clearSubject(uint64_t owner, const std::string &subjectKey);
 
 private:
     struct PendingBatch

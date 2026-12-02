@@ -37,6 +37,9 @@
 
 #include <sqlite3.h>
 
+#include "GroupCardFixture.h"
+#include "LegacyKnowledgeSeed.h"
+
 namespace
 {
 // 决策记录开着的 affect 配置：记录器每次读它的 enabled（配置实时生效 L2.c）
@@ -3388,24 +3391,26 @@ affect::KnowledgeChange taught(const std::string &kind, const std::string &key, 
     return value;
 }
 
-void teach(affect::KnowledgeLedger &ledger, const std::vector<affect::KnowledgeChange> &changes,
-           std::uint64_t groupId)
+// 挂群、挂人的是 ADR-035 之前的旧条目（账本不再收这样的新条目，线上仍有）：按旧代码写库的样子种进去，
+// 作者是教导、强度 1.0；取用照旧按作用域读它们
+void teach(affect::KnowledgeLedger &ledger, const std::string &path,
+           const std::vector<affect::KnowledgeChange> &changes)
 {
     ASSERT_TRUE(ledger.open());
-    affect::KnowledgeRunContext context;
-    context.origin = "teaching";
-    context.groupId = groupId;
-    ASSERT_EQ(ledger.apply(changes, context).written.size(), changes.size());
+    for (const affect::KnowledgeChange &change : changes)
+        ASSERT_NE(seedLegacyKnowledge(path, change.kind, change.scopeGroup, change.scopeUser, change.key,
+                                      change.text, 1'800'000'000, affect::KnowledgeRules::kTeachingStrength,
+                                      "teaching"),
+                  0);
 }
 
 // 全局习惯 #1、本群认识 #2、在场的小白（42）#3、不在场的人 #4、别的群的认识 #5
-void seedLedger(affect::KnowledgeLedger &ledger)
+void seedLedger(affect::KnowledgeLedger &ledger, const std::string &path)
 {
-    teach(ledger,
+    teach(ledger, path,
           {taught("habit", "g", "接话前先看清是谁在说"), taught("group", "here", "这个群晚上常斗图", 8823),
-           taught("person", "xb", "小白喜欢被接梗", 8823, 42), taught("person", "absent", "不在场的人", 0, 55555)},
-          8823);
-    teach(ledger, {taught("group", "there", "别的群的认识", 9999)}, 9999);
+           taught("person", "xb", "小白喜欢被接梗", 8823, 42), taught("person", "absent", "不在场的人", 0, 55555)});
+    teach(ledger, path, {taught("group", "there", "别的群的认识", 9999)});
 }
 
 const char *const kSeededSection = "[你的认识]\n接话前先看清是谁在说\n这个群晚上常斗图\n小白喜欢被接梗";
@@ -3423,7 +3428,7 @@ TEST(EngagementKnowledgeTest, KnowledgeGoesAfterSceneLineBeforeAskInUserTurnOnly
 
     Harness harness;
     affect::KnowledgeLedger ledger(harness.directory.path() + "/affect.db", [&harness] { return harness.now; });
-    seedLedger(ledger);
+    seedLedger(ledger, harness.directory.path() + "/affect.db");
     harness.service->setDeployerFacts(&file.facts);
     harness.service->setKnowledgeLedger(&ledger);
     enableAffect(harness);
@@ -3451,7 +3456,7 @@ TEST(EngagementKnowledgeTest, AffectOffOrEmptyLedgerKeepsRequestsByteIdentical)
 
     Harness off;
     affect::KnowledgeLedger seeded(off.directory.path() + "/affect.db", [&off] { return off.now; });
-    seedLedger(seeded);
+    seedLedger(seeded, off.directory.path() + "/affect.db");
     off.service->setKnowledgeLedger(&seeded);
     speakOnce(off);
 
@@ -3490,7 +3495,7 @@ TEST(EngagementKnowledgeTest, JudgeSeesKnowledgeBeforeMaterialAndRecordsIds)
         },
         "judge-model", [&harness] { return harness.now; });
     affect::KnowledgeLedger ledger(harness.directory.path() + "/affect.db", [&harness] { return harness.now; });
-    seedLedger(ledger);
+    seedLedger(ledger, harness.directory.path() + "/affect.db");
     harness.service->setDecisionRecorder(&recorder);
     harness.service->setPolicy(&judge);
     harness.service->setKnowledgeLedger(&ledger);
@@ -3522,8 +3527,9 @@ TEST(EngagementKnowledgeTest, PlannedTurnPutsKnowledgeBeforeNeutralAsk)
     EnforcedHarness enforced(plan);
     affect::KnowledgeLedger ledger(enforced.harness.directory.path() + "/affect.db",
                                    [&enforced] { return enforced.harness.now; });
-    seedLedger(ledger);
-    teach(ledger, {taught("person", "laoyu", "老余说话爱反着说", 0, 77)}, 8823);
+    seedLedger(ledger, enforced.harness.directory.path() + "/affect.db");
+    teach(ledger, enforced.harness.directory.path() + "/affect.db",
+          {taught("person", "laoyu", "老余说话爱反着说", 0, 77)});
     enforced.harness.service->setKnowledgeLedger(&ledger);
     enableAffect(enforced.harness);
     lullWithCandidate(enforced.harness, {sayResponse("是挺好听")});
@@ -3538,4 +3544,42 @@ TEST(EngagementKnowledgeTest, PlannedTurnPutsKnowledgeBeforeNeutralAsk)
               before.substr(0, askAt) + "[你的认识]\n接话前先看清是谁在说\n这个群晚上常斗图\n老余说话爱反着说" +
                   before.substr(askAt))
         << "小白（42）这一轮不在场；老余（77）是回复候选";
+}
+
+// 群卡（ADR-036）：会话轮的表达请求里，本群的群卡一段排在她的认识之前、现场事实之后（本轮 user 侧）；
+// system 与工具表逐字不变；别的群的群卡不带
+TEST(EngagementKnowledgeTest, GroupCardGoesBeforeKnowledgeInUserTurnOnly)
+{
+    FactsFile file(kFactsText);
+    Harness plain;
+    affect::KnowledgeLedger plainLedger(plain.directory.path() + "/affect.db", [&plain] { return plain.now; });
+    seedLedger(plainLedger, plain.directory.path() + "/affect.db");
+    plain.service->setDeployerFacts(&file.facts);
+    plain.service->setKnowledgeLedger(&plainLedger);
+    enableAffect(plain);
+    speakOnce(plain);
+
+    Harness harness;
+    GroupCardFixture facts(harness.directory.path() + "/memory.db");
+    ASSERT_TRUE(facts.cards.write(8823, "常玩的游戏", "原神").ok);
+    ASSERT_TRUE(facts.cards.write(9999, "常玩的游戏", "崩坏三").ok);
+    affect::KnowledgeLedger ledger(harness.directory.path() + "/affect.db", [&harness] { return harness.now; });
+    seedLedger(ledger, harness.directory.path() + "/affect.db");
+    harness.service->setDeployerFacts(&file.facts);
+    harness.service->setKnowledgeLedger(&ledger);
+    harness.service->setGroupCards(&facts.cards);
+    enableAffect(harness);
+    speakOnce(harness);
+
+    EXPECT_EQ(harness.agentContracts, plain.agentContracts) << "群卡不进 system";
+    EXPECT_EQ(harness.agentSchemas, plain.agentSchemas);
+    ASSERT_EQ(plain.agentHistories.size(), 1U);
+    ASSERT_EQ(harness.agentHistories.size(), 1U);
+    const std::string &before = plain.agentHistories.front().front().content;
+    const std::string &after = harness.agentHistories.front().front().content;
+    const std::size_t knowledgeAt = before.find("[你的认识]");
+    ASSERT_NE(knowledgeAt, std::string::npos);
+    EXPECT_EQ(after, before.substr(0, knowledgeAt) + "[本群]（关于这个群的事实，你自己记下的；同一项以最新的为准）\n常玩的游戏：原神\n" +
+                         before.substr(knowledgeAt));
+    EXPECT_EQ(after.find("崩坏三"), std::string::npos) << "别的群的群卡不带";
 }

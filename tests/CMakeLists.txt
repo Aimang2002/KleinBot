@@ -21,6 +21,7 @@ add_executable(kleinbot_tests
     FsUtilTests.cpp
     GlanceTests.cpp
     GroupAssetTests.cpp
+    GroupCardTests.cpp
     OpenAIImageParseTests.cpp
     GroupContextTests.cpp
     GroupLineFormatTests.cpp

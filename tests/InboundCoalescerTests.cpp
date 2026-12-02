@@ -1,4 +1,7 @@
 #include <gtest/gtest.h>
+
+#include "GroupCardFixture.h"
+#include "LegacyKnowledgeSeed.h"
 #include <sqlite3.h>
 
 #include "Affect/DecisionRecorder.h"
@@ -906,23 +909,17 @@ affect::KnowledgeChange taughtAt(const std::string &kind, const std::string &key
     return value;
 }
 
-// 全局习惯 #1、触发句发送者（7）在本群的认识 #2、不在场的人 #3、别的群 #4
-void seedAtLedger(affect::KnowledgeLedger &ledger)
+// 全局习惯 #1、触发句发送者（7）在本群的认识 #2、不在场的人 #3、别的群 #4。挂群、挂人的是 ADR-035 之前的
+// 旧条目（账本不再收这样的新条目，线上仍有）：按旧代码写库的样子种进去，作者是教导、强度 1.0
+void seedAtLedger(affect::KnowledgeLedger &ledger, const std::string &path)
 {
     ASSERT_TRUE(ledger.open());
-    affect::KnowledgeRunContext here;
-    here.origin = "teaching";
-    here.groupId = 8823;
-    ASSERT_EQ(ledger.apply({taughtAt("habit", "g", "接话前先看清是谁在说"),
-                            taughtAt("person", "seven", "七号爱开玩笑", 8823, 7),
-                            taughtAt("person", "absent", "不在场的人", 0, 99)},
-                           here)
-                  .written.size(),
-              3U);
-    affect::KnowledgeRunContext there;
-    there.origin = "teaching";
-    there.groupId = 9999;
-    ASSERT_EQ(ledger.apply({taughtAt("group", "there", "别的群的认识", 9999)}, there).written.size(), 1U);
+    for (const affect::KnowledgeChange &change :
+         {taughtAt("habit", "g", "接话前先看清是谁在说"), taughtAt("person", "seven", "七号爱开玩笑", 8823, 7),
+          taughtAt("person", "absent", "不在场的人", 0, 99), taughtAt("group", "there", "别的群的认识", 9999)})
+        ASSERT_NE(seedLegacyKnowledge(path, change.kind, change.scopeGroup, change.scopeUser, change.key, change.text,
+                                      1'800'000'000, affect::KnowledgeRules::kTeachingStrength, "teaching"),
+                  0);
 }
 
 const char *const kAtSection = "[你的认识]\n接话前先看清是谁在说\n七号爱开玩笑";
@@ -937,7 +934,7 @@ TEST(MessageKnowledgeTest, GroupAtReplyAppendsKnowledgeToTailNote)
 
     CoalesceTemporaryDirectory directory;
     affect::KnowledgeLedger ledger(directory.path() + "/affect.db");
-    seedAtLedger(ledger);
+    seedAtLedger(ledger, directory.path() + "/affect.db");
     PrivateMessageFixture withKnowledge(nullptr, nullptr, nullptr, &ledger);
     enableAffect(withKnowledge);
     withKnowledge.message.handleMessage(groupAt("今天几号"));
@@ -972,7 +969,7 @@ TEST(MessageKnowledgeTest, AffectOffPrivateAndEmptyLedgerStayByteIdentical)
 {
     CoalesceTemporaryDirectory directory;
     affect::KnowledgeLedger ledger(directory.path() + "/affect.db");
-    seedAtLedger(ledger);
+    seedAtLedger(ledger, directory.path() + "/affect.db");
     affect::KnowledgeLedger empty(directory.path() + "/empty.db");
 
     PrivateMessageFixture legacy;
@@ -1008,7 +1005,7 @@ TEST(MessageKnowledgeTest, AtJudgeSeesKnowledgeAndRecordsIds)
 {
     CoalesceTemporaryDirectory directory;
     affect::KnowledgeLedger ledger(directory.path() + "/knowledge.db");
-    seedAtLedger(ledger);
+    seedAtLedger(ledger, directory.path() + "/knowledge.db");
     affect::DecisionStore store(directory.path() + "/affect.db");
     affect::DecisionRecorder recorder(store, affectEnabled(), [] { return std::int64_t(1000); });
     std::vector<std::string> judgePrompts;
@@ -1037,4 +1034,33 @@ TEST(MessageKnowledgeTest, AtJudgeSeesKnowledgeAndRecordsIds)
     EXPECT_NE(planned.captured[0].history.back().content.find(std::string("[系统注] ") + kAtSection),
               std::string::npos)
         << planned.captured[0].history.back().content;
+}
+
+// 群卡（ADR-036）：群里被 @ 时，本群的群卡一段并入尾注（本轮 user 侧，不看 affect 开关）；system 与工具表
+// 逐字不变；私聊不带
+TEST(MessageKnowledgeTest, GroupAtReplyAppendsTheGroupCardToTailNote)
+{
+    PrivateMessageFixture legacy;
+    legacy.message.handleMessage(groupAt("今天几号"));
+    legacy.message.handleMessage(privateText(7, "今天几号"));
+
+    CoalesceTemporaryDirectory directory;
+    GroupCardFixture facts(directory.path() + "/memory.db");
+    ASSERT_TRUE(facts.cards.write(8823, "常玩的游戏", "原神").ok);
+    ASSERT_TRUE(facts.cards.write(9999, "常玩的游戏", "崩坏三").ok);
+    PrivateMessageFixture withCard;
+    withCard.message.setGroupCards(&facts.cards);
+    withCard.message.handleMessage(groupAt("今天几号"));
+    withCard.message.handleMessage(privateText(7, "今天几号"));
+
+    ASSERT_EQ(legacy.captured.size(), 2U);
+    ASSERT_EQ(withCard.captured.size(), 2U);
+    const ChatRequest &a = legacy.captured[0];
+    const ChatRequest &b = withCard.captured[0];
+    EXPECT_EQ(a.system_prompt, b.system_prompt) << "群卡不进 system";
+    EXPECT_EQ(a.tools, b.tools);
+    expectSameExceptLastUser(a, b);
+    EXPECT_EQ(b.history.back().content,
+              a.history.back().content + "\n[系统注] [本群]（关于这个群的事实，你自己记下的；同一项以最新的为准）\n常玩的游戏：原神");
+    EXPECT_EQ(legacy.captured[1].history.back().content, withCard.captured[1].history.back().content) << "私聊不带";
 }

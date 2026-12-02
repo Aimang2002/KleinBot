@@ -56,7 +56,78 @@ bool validKey(const std::string &key)
                         { return c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
                                  static_cast<unsigned char>(c) < 0x20; });
 }
+
+std::string trimmed(const std::string &text)
+{
+    const std::size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        return {};
+    const std::size_t last = text.find_last_not_of(" \t\r\n");
+    return text.substr(first, last - first + 1);
+}
+
+
+
+const char *const kExampleMarker = "例：";
+const char *const kTemplateHead = "当";
+const char *const kTemplateTurn = "时，我";
 } // namespace
+
+bool KnowledgeGuard::templateShaped(const std::string &text, std::string &reason)
+{
+    const std::size_t marker = text.find(kExampleMarker);
+    const std::string body = trimmed(marker == std::string::npos ? text : text.substr(0, marker));
+    if (body.rfind(kTemplateHead, 0) != 0 || body.find(kTemplateTurn) == std::string::npos)
+    {
+        reason = "行为要写成“当…时，我…”";
+        return false;
+    }
+    if (codepointsOf(body).size() > KnowledgeRules::kMaxTextCodepoints)
+    {
+        reason = "正文超过 80 个字";
+        return false;
+    }
+    if (marker != std::string::npos)
+    {
+        const std::string example = trimmed(text.substr(marker + std::string(kExampleMarker).size()));
+        if (example.empty())
+        {
+            reason = "“例：”后面要有例子";
+            return false;
+        }
+        if (codepointsOf(example).size() > KnowledgeRules::kMaxExampleCodepoints)
+        {
+            reason = "例子超过 40 个字";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool KnowledgeGuard::mentionsNickname(const std::string &text, const std::vector<std::string> &nicknames)
+{
+    for (const std::string &raw : nicknames)
+    {
+        const std::string nickname = trimmed(raw);
+        if (codepointsOf(nickname).size() < 2)
+            continue;
+        if (text.find(nickname) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+bool KnowledgeGuard::hasIdentifierDigits(const std::string &text)
+{
+    std::size_t run = 0;
+    for (const char c : text)
+    {
+        run = (c >= '0' && c <= '9') ? run + 1 : 0;
+        if (run > KnowledgeRules::kMaxDigitRun)
+            return true;
+    }
+    return false;
+}
 
 bool KnowledgeGuard::scopeLegal(const std::string &kind, std::uint64_t scopeGroup,
                                 std::uint64_t scopeUser, const KnowledgeRunContext &context,
@@ -146,6 +217,14 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
             reason = "key 不能为空、不能含空白、不超过 64 字节";
             return false;
         }
+        // 新条目一律是全局的习惯（ADR-035）：行为不挂群、不挂人；关于群和人的事实归群卡与人物卡。
+        // 按 kind/scope/key 找已有旧条目的其余操作照旧核对作用域
+        if (change.op == "add" &&
+            (change.kind != "habit" || change.scopeGroup != 0 || change.scopeUser != 0))
+        {
+            reason = "新的认识一律是全局的习惯，不挂群和人";
+            return false;
+        }
         if (!scopeLegal(change.kind, change.scopeGroup, change.scopeUser, context, reason))
             return false;
     }
@@ -168,16 +247,29 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
             reason = "正文只能是一行";
             return false;
         }
-        if (codepointsOf(change.text).size() > KnowledgeRules::kMaxTextCodepoints)
-        {
-            reason = "正文超过 80 个字";
+        if (!templateShaped(change.text, reason))
             return false;
-        }
+    }
+    if (change.op == "add" && blank(change.searchText))
+    {
+        reason = "新的认识要写检索词";
+        return false;
     }
     if (!singleLine(change.searchText) ||
         codepointsOf(change.searchText).size() > KnowledgeRules::kMaxSearchTextCodepoints)
     {
         reason = "检索词只能是一行、不超过 120 个字";
+        return false;
+    }
+    if (writesText && (hasIdentifierDigits(change.text) || hasIdentifierDigits(change.searchText)))
+    {
+        reason = "不能写群号或 QQ 号";
+        return false;
+    }
+    if (writesText && (KnowledgeGuard::mentionsNickname(change.text, context.presentNicknames) ||
+                       KnowledgeGuard::mentionsNickname(change.searchText, context.presentNicknames)))
+    {
+        reason = "不能写在场的人的昵称";
         return false;
     }
     if (!context.material.empty() &&

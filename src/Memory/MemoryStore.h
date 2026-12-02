@@ -3,11 +3,25 @@
 
 #include "MemoryItem.h"
 #include "StructuredFact.h"
+#include <cstddef>
 #include <mutex>
 #include <sqlite3.h>
 #include <string>
 #include <utility>
 #include <vector>
+
+// 某个主体的一项事实的写入（人物卡、群卡共用，ADR-032 / ADR-036）
+struct SubjectSlotWrite
+{
+    std::string subjectKey;  // user:self / group:<群号> …
+    std::string subjectType; // user / group …
+    std::string subjectName; // 进实体表的名字（不渲染给她看）
+    std::string predicate;   // 谓词（含保留前缀，如 card.）
+    std::string memoryKey;   // 属主下唯一：清掉这一项时按它找
+    std::string value;       // 空 = 清掉这一项（当前事实停用、历史关闭）
+    std::string canonicalText; // 给召回看的一句；空 = 用 value
+    int64_t sourceId = 0;      // 来源号：0 = 不随任何一轮对话回滚
+};
 
 class MemoryStore
 {
@@ -37,6 +51,16 @@ public:
     std::vector<std::pair<std::string, std::string>> cardSlots(uint64_t user_id);
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
                      const std::string &canonicalText, int64_t sourceId);
+
+    // 某个主体的一组事实（人物卡与群卡共用的机制，ADR-036）。属主 owner 是这些事实属于谁：人物卡是那个人，
+    // 群卡不属于任何一个人，记为 0（QQ 号与群号同是数字、可能重号，群号不放进属主）。
+    // subjectSlots：属主下主体 subjectKey 里谓词以 predicatePrefix 开头的当前事实（谓词 → 值，按谓词排序）；
+    // setSubjectSlot：写一项，同主体同谓词的新值取代旧值、旧值在历史里记 superseded；value 为空 = 清掉；
+    // clearSubject：删掉属主下这个主体的全部事实（当前、历史、实体行），返回删掉的当前事实条数
+    std::vector<std::pair<std::string, std::string>> subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                                  const std::string &predicatePrefix);
+    bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
+    std::size_t clearSubject(uint64_t owner, const std::string &subjectKey);
 
 private:
     void upsertStructuredFact(const MemoryItem &item, int64_t now);

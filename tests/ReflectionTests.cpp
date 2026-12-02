@@ -11,6 +11,8 @@
 #include "Perception/ReflectionService.h"
 #include "utils/LocalDate.h"
 
+#include "GroupCardFixture.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -55,6 +57,7 @@ private:
 struct Harness
 {
     TemporaryDirectory directory;
+    GroupCardFixture groupFacts{directory.path() + "/memory.db"}; // 群卡（ADR-036）：默认不接，测试按需 setGroupCards
     Live<AffectOptions> affect{AffectOptions{true, "judge", false, ""}};
     Live<BotIdentity> identity{BotIdentity{kBot, kManager, "Klein"}};
     // 当天 10:00 起（本地日历日内，当日帽不跨零点）
@@ -201,10 +204,7 @@ std::string okOutput(const std::string &decisionId)
            {"confidence", 0.8}}}},
         {"changes",
          {{{"op", "add"},
-           {"kind", "habit"},
-           {"scope_group", 0},
-           {"scope_user", 0},
-           {"text", "别人说加班累的时候，我先接一句体谅，不急着出主意"},
+           {"text", "当别人说加班累时，我先接一句体谅，不急着出主意"},
            {"search_text", "加班 累 体谅"},
            {"evidence", {"decision:" + decisionId}},
            {"why", "两次都接住了"}}}}}
@@ -215,7 +215,7 @@ std::string okOutput(const std::string &decisionId)
 TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
 {
     Harness harness;
-    const std::int64_t taught = harness.teach("群里别聊政治");
+    const std::int64_t taught = harness.teach("当有人聊政治时，我不接话");
     const std::string id = harness.typicalExperience();
     harness.say(kManager, "阿芒", "克莱茵今天状态不错", harness.now - 30 * kMinute);
     harness.reply = okOutput(id);
@@ -232,7 +232,9 @@ TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
     EXPECT_NE(prompt.find("群号：" + std::to_string(kGroup)), std::string::npos);
     EXPECT_NE(prompt.find("部署者在这个群里的昵称是“阿芒”"), std::string::npos);
     // 她的认识带编号与“教导”标记
-    EXPECT_NE(prompt.find("#" + std::to_string(taught) + "｜到处都算｜教导：群里别聊政治"), std::string::npos);
+    EXPECT_NE(prompt.find("#" + std::to_string(taught) + "｜到处都算｜教导：当有人聊政治时，我不接话"), std::string::npos);
+    // 没接群卡：那一段写“还没有”
+    EXPECT_NE(prompt.find("这个群的群卡（关于这个群的事实；说同一件事沿用已有的项）：\n（还没有）\n"), std::string::npos);
     // 经历：编号、场合、做法、她的话、之后的现场、已有读法
     EXPECT_NE(prompt.find("经历 decision:" + id), std::string::npos);
     EXPECT_NE(prompt.find("当时的场合：大家在聊加班"), std::string::npos);
@@ -250,8 +252,12 @@ TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
     // 她没参与的群聊：经历现场之后的那句
     EXPECT_NE(prompt.find("她没参与的一段群聊：\n"), std::string::npos);
     EXPECT_NE(prompt.find("阿芒（部署者）: 克莱茵今天状态不错"), std::string::npos);
-    // system 只讲机制
-    EXPECT_NE(harness.systems.front().find("只输出一个 JSON 对象"), std::string::npos);
+    // system 只讲机制：新写的认识写成模板、不挂群和人，关于群的事实写进群卡（ADR-035 / ADR-036）
+    const std::string &system = harness.systems.front();
+    EXPECT_NE(system.find("只输出一个 JSON 对象"), std::string::npos);
+    EXPECT_NE(system.find("“当<一类情况>时，我<怎么做>。”"), std::string::npos);
+    EXPECT_NE(system.find("\"group_card\":[{\"attribute\""), std::string::npos);
+    EXPECT_EQ(system.find("\"kind\":\"habit|group|person\""), std::string::npos) << "不再让她选作用域";
 }
 
 TEST(ReflectionTest, WritesReadingsAsFeedbackAndChangesIntoLedgerThenAdvancesCursor)
@@ -313,22 +319,28 @@ TEST(ReflectionTest, DropsInvalidReadingsAndChangesButKeepsTheRest)
           {{"decision_id", id}, {"reading", "老余说加班狗抱团取暖才是正经事，我"}, {"polarity", "good"}}, // 照抄原文
           {{"decision_id", id}, {"reading", "这次接住了"}, {"polarity", "good"}, {"confidence", 2.0}}}},
         {"changes",
-         {{{"op", "add"}, {"kind", "person"}, {"scope_user", 99999}, {"text", "这个人不在材料里"}},
-          {{"op", "add"}, {"kind", "group"}, {"scope_group", 1}, {"text", "别的群的认识"}},
-          {{"op", "add"}, {"kind", "person"}, {"scope_user", kLaoyu}, {"text", "老余爱接梗，接他的话不会冷场"}}}}}
+         {{{"op", "add"}, {"kind", "person"}, {"scope_user", kLaoyu}, {"text", "当老余接梗时，我接他的话"},
+           {"search_text", "接梗"}},                                                              // 挂人
+          {{"op", "add"}, {"text", "别的群的认识"}, {"search_text", "别的群"}},                       // 不是模板
+          {{"op", "add"}, {"text", "当阿青说累了时，我先接一句体谅"}, {"search_text", "累 体谅"}},    // 写了在场的人
+          {{"op", "add"}, {"text", "当有人说加班累时，我先接一句体谅"}},                             // 没写检索词
+          {{"op", "add"}, {"text", "当有人爱接梗时，我接他的话"}, {"search_text", "接梗 玩笑"}}}}} // 合格
         .dump();
 
     const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
     EXPECT_EQ(report.readings, 1u);
     EXPECT_EQ(report.written, 1u);
-    EXPECT_EQ(report.rejected, 5u);
+    EXPECT_EQ(report.rejected, 7u);
     const std::vector<affect::FeedbackRecord> feedback = harness.store.feedbackFor(id);
     ASSERT_EQ(feedback.size(), 2u);
     EXPECT_DOUBLE_EQ(feedback.back().confidence, 1.0); // 夹到 0–1
     const std::vector<affect::KnowledgeEntry> entries = harness.ledger.query({});
     ASSERT_EQ(entries.size(), 1u);
-    EXPECT_EQ(entries.front().kind, "person");
-    EXPECT_EQ(entries.front().scopeUser, kLaoyu);
+    EXPECT_EQ(entries.front().kind, "habit");
+    EXPECT_EQ(entries.front().scopeGroup, 0u);
+    EXPECT_EQ(entries.front().scopeUser, 0u);
+    EXPECT_EQ(entries.front().text, "当有人爱接梗时，我接他的话");
+    EXPECT_EQ(entries.front().searchText, "接梗 玩笑");
     // 没写依据的改动按这次的经历算
     const std::vector<affect::KnowledgeHistoryRow> history = harness.ledger.history(entries.front().id);
     ASSERT_EQ(history.size(), 1u);
@@ -342,13 +354,13 @@ TEST(ReflectionTest, DropsInvalidReadingsAndChangesButKeepsTheRest)
 TEST(ReflectionTest, TeachingIsNotTouchedByReflection)
 {
     Harness harness;
-    const std::int64_t taught = harness.teach("群里别聊政治");
+    const std::int64_t taught = harness.teach("当有人聊政治时，我不接话");
     const std::string id = harness.typicalExperience();
     harness.reply = nlohmann::json{
         {"readings", nlohmann::json::array()},
         {"changes",
          {{{"op", "withdraw"}, {"id", taught}, {"evidence", {"decision:" + id}}},
-          {{"op", "modify"}, {"id", taught}, {"text", "群里可以聊政治"}, {"evidence", {"decision:" + id}}}}}}
+          {{"op", "modify"}, {"id", taught}, {"text", "当有人聊政治时，我也聊"}, {"evidence", {"decision:" + id}}}}}}
         .dump();
     const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
     EXPECT_EQ(report.written, 0u);
@@ -356,7 +368,69 @@ TEST(ReflectionTest, TeachingIsNotTouchedByReflection)
     const std::optional<affect::KnowledgeEntry> entry = harness.ledger.find(taught);
     ASSERT_TRUE(entry.has_value());
     EXPECT_EQ(entry->status, "active");
-    EXPECT_EQ(entry->text, "群里别聊政治");
+    EXPECT_EQ(entry->text, "当有人聊政治时，我不接话");
+}
+
+// 群卡（ADR-036）：回想时看这个群现在的群卡，关于群的事实写进群卡——同一项新的值取代旧的；
+// 形状护栏（数字、长度、项数）在群卡里，回想这边多挡照抄现场与写了在场的人
+TEST(ReflectionTest, GroupCardIsShownAndWrittenThroughTheSameGuards)
+{
+    Harness harness;
+    harness.service.setGroupCards(&harness.groupFacts.cards);
+    ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "常玩的游戏", "原神").ok);
+    const std::string id = harness.typicalExperience();
+    harness.reply = nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"changes", nlohmann::json::array()},
+        {"group_card",
+         {{{"attribute", "常玩的游戏"}, {"value", "崩坏：星穹铁道"}},             // 取代原神
+          {{"attribute", "常聊的话题"}, {"value", "加班"}},                       // 新的一项
+          {{"attribute", "阿青的口头禅"}, {"value", "热的都凉了"}},              // 写了在场的人
+          {{"attribute", "名言"}, {"value", "加班狗抱团取暖才是正经事"}},         // 照抄现场
+          {{"attribute", "群号"}, {"value", std::to_string(kGroup)}}}}}          // 第 5 项：超过一次 4 项，丢弃
+        .dump();
+
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    ASSERT_TRUE(report.ran);
+    EXPECT_EQ(report.cardWritten, 2u);
+    EXPECT_EQ(report.rejected, 2u);
+    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)),
+              "常玩的游戏：崩坏：星穹铁道\n常聊的话题：加班");
+
+    // 她看到的是回想之前的群卡
+    ASSERT_EQ(harness.users.size(), 1u);
+    EXPECT_NE(harness.users.front().find("这个群的群卡（关于这个群的事实；说同一件事沿用已有的项）：\n常玩的游戏：原神\n"),
+              std::string::npos);
+    (void)id;
+}
+
+// 没接群卡：模型给了 group_card 也不写，不算挡掉；读法与认识照常
+TEST(ReflectionTest, GroupCardIsIgnoredWhenNotWired)
+{
+    Harness harness;
+    const std::string id = harness.typicalExperience();
+    nlohmann::json output = nlohmann::json::parse(okOutput(id));
+    output["group_card"] = {{{"attribute", "常玩的游戏"}, {"value", "原神"}}};
+    harness.reply = output.dump();
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    EXPECT_EQ(report.written, 1u);
+    EXPECT_EQ(report.cardWritten, 0u);
+    EXPECT_EQ(report.rejected, 0u);
+    EXPECT_TRUE(harness.groupFacts.cards.load(kGroup).empty());
+
+    // 接了群卡但长期记忆关着：同样不写、不算挡掉
+    Harness off;
+    off.groupFacts.on = false;
+    off.service.setGroupCards(&off.groupFacts.cards);
+    const std::string offId = off.typicalExperience();
+    nlohmann::json offOutput = nlohmann::json::parse(okOutput(offId));
+    offOutput["group_card"] = {{{"attribute", "常玩的游戏"}, {"value", "原神"}}};
+    off.reply = offOutput.dump();
+    const affect::ReflectionReport offReport = off.service.runNow(kGroup, true);
+    EXPECT_EQ(offReport.cardWritten, 0u);
+    EXPECT_EQ(offReport.rejected, 0u);
+    off.groupFacts.on = true;
+    EXPECT_TRUE(off.groupFacts.cards.load(kGroup).empty());
 }
 
 TEST(ReflectionTest, ModelSilenceLeavesCursorAloneAndGarbageAdvancesIt)

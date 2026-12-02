@@ -8,6 +8,7 @@
 #include "../Affect/KnowledgeGuard.h"
 #include "../Affect/KnowledgeLedger.h"
 #include "../Log/Log.h"
+#include "../Memory/GroupCard.h"
 #include "../utils/LocalDate.h"
 #include "../utils/UniqueId.h"
 
@@ -436,6 +437,12 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
         input.knowledge.push_back({item.entry.id, item.entry.kind, item.entry.scopeGroup,
                                    item.entry.scopeUser, item.entry.text, item.teaching});
     }
+    if (groupCards != nullptr)
+        for (const GroupCardItem &item : groupCards->load(groupId))
+            input.groupCard.emplace_back(item.attribute, item.value);
+    std::vector<std::string> nicknames; // 行为与群卡里都不写在场的人（ADR-035 / ADR-036）
+    for (const auto &[userId, nickname] : people)
+        nicknames.push_back(nickname);
     std::vector<std::string> decisionIds;
     for (const ReflectionExperience &experience : experiences)
         decisionIds.push_back(experience.decisionId);
@@ -531,6 +538,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
         context.groupId = groupId;
         context.presentUsers = presentUsers;
         context.material = material;
+        context.presentNicknames = nicknames;
         context.evidenceExists = evidenceCheckerFor(store);
         context.runId = report.runId;
         context.note = {{"by", "reflection"}, {"model", report.modelLabel}};
@@ -539,6 +547,32 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
             LOG_WARNING("回想：群 " + std::to_string(groupId) + " 账本写入失败：" + result.error);
         report.written = result.written.size();
         report.rejected += result.rejected.size();
+    }
+
+    // ---- 群卡（ADR-036）：关于这个群的事实；形状护栏在 GroupCards::write，这里多挡照抄与点名。
+    // 没接群卡或长期记忆关着：模型给了也不写、不算挡掉 ----
+    if (groupCards != nullptr && groupCards->enabled())
+    {
+        for (const ReflectionGroupFact &fact : output->groupCard)
+        {
+            std::string reason;
+            if (KnowledgeGuard::quotesMaterial(fact.attribute + fact.value, material))
+                reason = "照抄了群聊原文";
+            else if (KnowledgeGuard::mentionsNickname(fact.attribute + fact.value, nicknames))
+                reason = "写了在场的人";
+            if (reason.empty())
+            {
+                const GroupCards::WriteResult written = groupCards->write(groupId, fact.attribute, fact.value);
+                if (written.ok)
+                {
+                    ++report.cardWritten;
+                    continue;
+                }
+                reason = written.error;
+            }
+            ++report.rejected;
+            LOG_INFO("回想：群 " + std::to_string(groupId) + " 群卡一项没收（" + reason + "）");
+        }
     }
 
     // ---- 进度 ----
@@ -553,7 +587,8 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
              (manual ? "手动" : "自动") + "，" + report.modelLabel + "，" + std::to_string(report.latencyMs) +
              " ms）：经历 " + std::to_string(report.experiences) + " 次，读法 " +
              std::to_string(report.readings) + " 条，账本写入 " + std::to_string(report.written) +
-             " 条，挡掉 " + std::to_string(report.rejected) + " 条");
+             " 条，群卡写入 " + std::to_string(report.cardWritten) + " 项，挡掉 " +
+             std::to_string(report.rejected) + " 条");
     return report;
 }
 } // namespace affect

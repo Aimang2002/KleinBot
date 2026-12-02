@@ -71,9 +71,9 @@ inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.e
 
 `ToolContext{user_id, user_message_id, user_text}`：调用期数据走参数而非构造注入——工具实例是全用户共享的。
 
-**适用场合（ADR-024，2026-11-16）**：`ToolContext.h` 定义 `enum class ToolVenue` 与 `venueOf`（`shared_scope_id` 非 0 即群聊，与 ADR-019 同一判据）；`Tool` 新增虚函数 `offeredIn(ToolVenue)`（默认真，与 `available()` 正交：`available` 看配置开关，场合看这次对话发生在哪），`ToolRegistry::namesIn(venue)` 给出当前可用且适用于该场合的名字。`ChatService::reply` 按 `venueOf(sharedScopeId, user_id, managerId)` 取工具表，`ChatService::toolNames()` 改为 `toolNamesIn(ToolVenue)`。`leave_topic` 覆写为只在群聊开放。经历层 E2（ADR-028）起场合有三种：`ToolVenue { Private, Group, ManagerPrivate }`，群聊之外、对方是 `bot.manager_id` 时 `venueOf` 给 `ManagerPrivate`；`Action` 新增虚函数 `managerPrivateOnly()`（默认假），`ActionTool::offeredIn` 对它为真的 Action 只在 `ManagerPrivate` 开放（认识账本三工具与 `reflect_now`，§6.15、§6.16）。
+**适用场合（ADR-024，2026-11-16）**：`ToolContext.h` 定义 `enum class ToolVenue` 与 `venueOf`（`shared_scope_id` 非 0 即群聊，与 ADR-019 同一判据）；`Tool` 新增虚函数 `offeredIn(ToolVenue)`（默认真，与 `available()` 正交：`available` 看配置开关，场合看这次对话发生在哪），`ToolRegistry::namesIn(venue)` 给出当前可用且适用于该场合的名字。`ChatService::reply` 按 `venueOf(sharedScopeId, user_id, managerId)` 取工具表，`ChatService::toolNames()` 改为 `toolNamesIn(ToolVenue)`。`leave_topic` 覆写为只在群聊开放；`update_group_card`（ADR-036，§6.18）同样只在群聊开放。经历层 E2（ADR-028）起场合有三种：`ToolVenue { Private, Group, ManagerPrivate }`，群聊之外、对方是 `bot.manager_id` 时 `venueOf` 给 `ManagerPrivate`；`Action` 新增虚函数 `managerPrivateOnly()`（默认假），`ActionTool::offeredIn` 对它为真的 Action 只在 `ManagerPrivate` 开放（认识账本三工具与 `reflect_now`，§6.15、§6.16）。
 
-**工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`update_person_card` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
+**工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`update_person_card`、`update_group_card` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
 
 ## 4. ActionTool 适配器（ActionTool.h，全文 40 行）
 
@@ -111,7 +111,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 ## 6. 全部 14 个模型工具详解
 
-> 本节标题里的个数是数到 6.14 为止的；6.15–6.17 是经历层加的工具（ADR-028、ADR-030、ADR-032）。
+> 本节标题里的个数是数到 6.14 为止的；6.15–6.18 是经历层加的工具（ADR-028、ADR-030、ADR-032、ADR-036）。
 
 ### 6.1 GetTimeTool `get_time`
 
@@ -206,9 +206,9 @@ ToolResult{
 
 - 开放：`managerPrivateOnly()` 为真，只在管理员私聊（`ToolVenue::ManagerPrivate`）出现；`requires_admin` 也为真，工具循环再按调用者核对一道；`affect.enabled` 当前为假时 `available()` 为假，工具表里没有它们、账本不打开。没有使用规则。
 - 每次调用先打开账本（幂等）。账本没有遗忘（ADR-034），调用前不再跑任何维护。
-- `remember_guidance {text, scope?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）；`scope` 为 `global`（默认）/ `group:<群号>` / `user:<QQ号>`；`replaces` 填编号即改写那一条，同一句再记一次算再确认。记下的算教导：回想改不了、只有部署者能让她忘掉。
+- `remember_guidance {text, search_text?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）。行为模板化（ADR-035）：`text` 是一行“当<一类情况>时，我<怎么做>。”，可再接“例：<一句例子>”（“例：”之前至多 80 字、例子至多 40 字），不写哪个群、哪个人，不写群号、QQ 号；新记的一律是全局的习惯（`kind=habit`，不挂群和人）。`search_text` 是这类情况的检索词（关键词与常见说法，空格分隔），不填就用正文里“例：”之前的部分。旧的 `scope` 参数已从 schema 去掉：仍给 `global` 照常记；给了 `group:<群号>` / `user:<QQ号>`（或写不对）不记，回一句“新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。”，不悄悄当成全局记。`replaces` 填编号即改写那一条（改写同样要写成模板，条目保留它原来的范围），同一句再记一次算再确认。记下的算教导：回想改不了、只有部署者能让她忘掉。
 - `review_guidance {scope?, id?}`：不给参数列出全部范围的条目（至多 30 条，`kMaxListedEntries`），给 `scope` 只看那个范围，给 `id` 看那一条和它最近的变化（至多 10 行，`kMaxHistoryRows`）；每条有编号、范围、原文、强度、来源、最后确认时间。
-- `forget_guidance {id | scope}`：给 `id` 撤回那一条，变化记录保留；给 `scope`（`group:<群号>` 或 `user:<QQ号>`）把那个群或那个人的全部条目连同变化记录删掉（`forgetGroup` / `forgetPerson`），不可恢复。两者只给一个。
+- `forget_guidance {id | scope}`：给 `id` 撤回那一条，变化记录保留；给 `scope`（`group:<群号>` 或 `user:<QQ号>`）把那个群或那个人的全部条目连同变化记录删掉（`forgetGroup` / `forgetPerson`），不可恢复；按群删时，组合根经 `setGroupFactsEraser` 接上的回调把那个群的群卡也连同历史删掉（ADR-036），回复里另说“群卡 N 项也删了。”。两者只给一个。
 - 回滚（`rollbackTo` / `rollbackBefore`）不对外。回复是给模型看的短文本（`terminal=false`），由她用自己的话说；日志里没有认识正文。
 
 ### 6.16 ReflectAction `reflect_now`（经历层 E3，ADR-030）
@@ -229,6 +229,15 @@ ToolResult{
 - 执行：`PersonCards::write` 当场写库并清掉这个人的缓存，下一次请求里的卡片就是新的；来源号：写的是说话人自己的卡时取这一轮的 `user_message_id`（删掉这一轮时一起撤回），写别人的卡时为 0（那个人删自己的对话不撤它），见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)；成功回“改好了，卡片现在是——<这个人在群聊里的那一行>”，失败回“没改：<原因>。”；`terminal=false`。护栏与上限见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)。
 - 没有使用规则：记不记、怎么叫由她定，描述只讲机制。
 
+### 6.18 UpdateGroupCardTool `update_group_card`（ADR-036）
+
+`src/Tool/UpdateGroupCardTool.h`（仅头文件，原生 Tool），名字常量 `KleinUpdateGroupCardToolName`。参数 `{attribute, value}` 都必填：`attribute` 是哪一项（几个字，至多 12 字）；`value` 是这一项现在的情况（一行，至多 40 字），留空 = 清掉这一项。描述只讲机制：群卡是关于这个群的几项事实，她在这个群里说话时都会看到；同一项写新的值就取代旧的；说的是已有的某一项就沿用它的名字；至多 8 项；只写群里多数人都知道的事，不写群号、QQ 号，不写针对某一个人的事（那些记在人物卡上）。
+
+- 接线：工具层不认识群卡模块，组合根在 `GroupCards` 构造后调 `bind(write, enabled)`（同 `leave_topic` 的接法）：`write` 调 `GroupCards::write`，成功时把改完之后的整张卡渲染成每项一行，失败时给一句原因；`enabled` 是 `GroupCards::enabled()`。
+- 开放：只在群聊开放（`offeredIn` 只认 `ToolVenue::Group`），不要求管理员；`available()` = 已 `bind` 且群卡可用（记忆库可用且 `memory.enabled` 为真），否则工具表里没有它。组合根也把它放进话题会话轮的注册表工具名单。
+- 执行：写的是当前这个群——群号取 `ToolContext.shared_scope_id`，不由模型填；私聊里被调（模型臆造）回“这里是私聊，没有群卡。”。成功回“改好了，群卡现在是——<整张卡>”（清空后回“改好了，群卡现在是空的。”），失败回“没改：<原因>。”；参数解析失败回“错误：参数无效：…”。`terminal=false`：结果回灌后她照常写回复。护栏与上限见[卷14 附](14-长期记忆系统.md#附群卡关于一个群的事实adr-036)。
+- 没有使用规则（`usageGuidance` 为空）：记不记由她判断。
+
 ## 7. 工具 Schema 汇总表（发给模型的能力清单）
 
 | 工具名 | 参数要点 | terminal 默认 | 权限 |
@@ -247,11 +256,12 @@ ToolResult{
 | list_reminders | 无 | false | 所有人 |
 | cancel_reminder | id | false | 所有人 |
 | leave_topic | reason + step_back:bool | false | 所有人；只在群聊开放（ADR-024） |
-| remember_guidance | text + scope + replaces | false | 仅管理员；只在管理员私聊开放、affect 开着时（ADR-028） |
+| remember_guidance | text + search_text + replaces | false | 仅管理员；只在管理员私聊开放、affect 开着时（ADR-028）；新记的一律全局（ADR-035） |
 | review_guidance | scope / id | false | 同上 |
 | forget_guidance | id / scope | false | 同上 |
 | reflect_now | group | false | 同上（ADR-030）；回想服务已接线 |
 | update_person_card | slot + value + user + index | false | 所有人；长期记忆开着时开放，会话轮也开放（ADR-032） |
+| update_group_card | attribute + value | false | 所有人；只在群聊开放、长期记忆开着时，会话轮也开放（ADR-036） |
 
 ## 附：ToolContext.shared_scope_id（ADR-019，2026-10-28）
 
@@ -272,6 +282,7 @@ ToolResult{
 | `src/Action/KnowledgeAction.h/.cpp` | 认识账本三工具（ADR-028） |
 | `src/Action/ReflectAction.h/.cpp` | `reflect_now`：手动回想（ADR-030） |
 | `src/Action/PersonCardAction.h/.cpp` | `update_person_card`：写人物卡（ADR-032） |
+| `src/Tool/UpdateGroupCardTool.h` | `update_group_card`：写群卡（只在群聊开放，ADR-036） |
 | `src/Port/UsageGuidance.h` | GuidanceScene / GuidanceContext |
 | `src/Tool/ImageToolGuidance.h` / `src/Action/WebToolGuidance.h` | 图片三工具、联网两工具的共用规则文本 |
 | `src/Application/ToolGuidance.h/.cpp` | composeToolGuidance（固定顺序组装） |

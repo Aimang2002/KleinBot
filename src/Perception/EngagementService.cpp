@@ -22,6 +22,7 @@
 #include "../Memory/TextRecall.h"
 #include "../Tool/ToolArgumentParser.h"
 #include "../Tool/ToolContext.h"
+#include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
 #include "../Tool/ToolRegistry.h"
 #include "../utils/TextTokenize.h"
@@ -913,7 +914,13 @@ void EngagementService::runTurn(std::uint64_t groupId)
             people.push_back({id, nicknames[id]});
         peopleLines = personCards->groupLines(people);
     }
-    std::string turnExtras = PersonCards::groupSection(peopleLines);
+    // 群卡（ADR-036）：关于这个群的事实，排在在场的人之前，同在本轮 user 侧；没接线或卡是空的时为空
+    const std::string groupCardLines =
+        groupCards != nullptr ? GroupCards::render(groupCards->load(groupId)) : std::string();
+    std::string turnExtras = groupCards != nullptr ? groupCards->section(groupId) : std::string();
+    const std::string peopleSection = PersonCards::groupSection(peopleLines);
+    if (!peopleSection.empty())
+        turnExtras += (turnExtras.empty() ? "" : "\n") + peopleSection;
     if (!knowledge.replySection.empty())
         turnExtras += (turnExtras.empty() ? "" : "\n") + knowledge.replySection;
     const std::string knowledgeLines =
@@ -984,6 +991,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         card.knowledgeSection = knowledge.judgeSection;
         card.knowledgeIds = knowledge.judgeIds;
         card.peopleSection = peopleLines;
+        card.groupCardSection = groupCardLines;
         candidates = replyCandidatesOf(records);
         planned = activePolicy->decideFor(card, context.material, candidates);
     }

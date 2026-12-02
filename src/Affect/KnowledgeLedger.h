@@ -38,11 +38,14 @@ namespace affect
 {
 // 账本的规则常量：资源预算与安全护栏（设计 §6.2 / §6.3），不是配置。
 // 认识是永久的（ADR-034）：强度不随时间变，只在有证据时变（回想加强、减弱，教导写入）；没有遗忘。
-// 每作用域至多 200 条 active，满了拒绝新增，不自动淡掉旧的
+// 每作用域至多 200 条 active，满了拒绝新增，不自动淡掉旧的。
+// 行为模板化（ADR-035）：新写的一律是全局的习惯，正文写成“当…时，我…。”，可选再接“例：…”
 struct KnowledgeRules
 {
-    static constexpr std::size_t kMaxTextCodepoints = 80;        // 认识正文
+    static constexpr std::size_t kMaxTextCodepoints = 80;        // 认识正文（“例：”之前的部分）
+    static constexpr std::size_t kMaxExampleCodepoints = 40;     // 正文后可选的“例：…”（ADR-035）
     static constexpr std::size_t kMaxSearchTextCodepoints = 120; // 检索词
+    static constexpr std::size_t kMaxDigitRun = 4; // 正文与检索词里至多连续几个数字：再长就像群号或 QQ 号（ADR-035）
     static constexpr std::size_t kMaxKeyBytes = 64;
     static constexpr std::size_t kMaxChangesPerRun = 8;
     static constexpr std::size_t kMaxActivePerScope = 200;
@@ -121,6 +124,8 @@ struct KnowledgeRunContext
     std::set<std::uint64_t> presentUsers;
     // 本次材料的原文（只在内存里，用来挡照抄）；教导为空
     std::vector<std::string> material;
+    // 本次材料里出现过的人的昵称（回想由装配方给；教导为空）：行为不挂人，写正文、检索词时不得出现（ADR-035）
+    std::vector<std::string> presentNicknames;
     // 依据 id 是否存在（回想接 evidenceCheckerFor(DecisionStore)）；空 = 没有核对器，带依据的改动一律不收。
     // apply 在取账本锁、开写事务之前调用它，核对器里可以放心读决策库
     std::function<bool(const std::string &)> evidenceExists;
