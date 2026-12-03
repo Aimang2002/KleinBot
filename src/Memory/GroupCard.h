@@ -64,6 +64,8 @@ struct GroupCardBackend
     std::function<std::size_t(const std::string &subjectKey)> clear;
     // 记忆库里卡片可能变了的代数（与人物卡共用）；缓存据此失效
     std::function<std::uint64_t()> generation;
+    // 所有群的群卡用过的项名（谓词，带前缀），按用过的群数从多到少（S3c）；可空 = 不列别的群的项名
+    std::function<std::vector<std::string>(const std::string &prefix)> namesInUse;
 };
 
 class GroupCards
@@ -89,6 +91,9 @@ public:
 
     // 群聊里带上的一段：标题行 + 每项一行；卡是空的、未启用返回空串
     std::string section(std::uint64_t groupId);
+    // 别的群的群卡用过、这个群还没有的项名（至多 kMaxItems 个，按用过的群数从多到少；只有名字、没有内容）。
+    // 回想写群卡时列给她，说的是同一类事就用这个名字（S3c，ADR-038）
+    std::vector<std::string> namesElsewhere(std::uint64_t groupId);
     // 每项一行“属性：值”
     static std::string render(const std::vector<GroupCardItem> &card);
 

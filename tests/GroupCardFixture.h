@@ -38,6 +38,8 @@ struct GroupCardFixture
             return store.clearSubject(kGroupCardOwner, subject);
         };
         value.generation = [this] { return generation; };
+        value.namesInUse = [this](const std::string &prefix)
+        { return store.predicatesInUse(kGroupCardOwner, "group:", prefix); };
         return value;
     }
 };

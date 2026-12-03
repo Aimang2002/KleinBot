@@ -63,6 +63,9 @@ public:
                                                                   const std::string &predicatePrefix);
     bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
     std::size_t clearSubject(uint64_t owner, const std::string &subjectKey);
+    // 见 MemoryStore::predicatesInUse（群卡的跨群项名，S3c）；记忆库不可用时为空
+    std::vector<std::string> predicatesInUse(uint64_t owner, const std::string &subjectPrefix,
+                                             const std::string &predicatePrefix);
 
 private:
     struct PendingBatch

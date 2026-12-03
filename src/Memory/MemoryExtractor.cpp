@@ -46,7 +46,8 @@ ExtractionOutcome MemoryExtractor::extract(uint64_t user_id, const std::vector<M
     return send(user_id, buildRequest(user_id, turns), chain);
 }
 
-ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vector<MemoryTurn> &turns) const
+ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vector<MemoryTurn> &turns,
+                                                const ExtractionContext &known) const
 {
     nlohmann::json conversation = nlohmann::json::array();
     int64_t sourceStartId = 0;
@@ -75,10 +76,30 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
         "predicate 使用稳定的 snake_case 属性名；value_text 保存开放文本值，不要限制为枚举。"
         "复杂事件、长经历或无法稳定拆成实体属性的记忆可以省略这些结构化字段。"
         "若用户明确撤销或要求遗忘某项事实，action 使用 delete，否则使用 upsert。"
+        "关于用户本人的事实 subject_key 一律用 user:self，关于助手（你自己）的一律用 assistant:self。"
+        "用户消息里会先列出这个人已有的主体和与这段对话相关的已有记忆：写同一个主体就沿用它的 subject_key，"
+        "它的新叫法写进 subject_aliases；说的是同一件事就沿用已有的 memory_key 与 predicate，值变了直接写新值"
+        "（旧值会自动进历史），不要为同一件事另起新的 key 或 predicate。"
         "只输出 JSON，不要输出 Markdown。格式："
         R"({"memories":[{"action":"upsert","memory_key":"...","memory_type":"preference","canonical_text":"...","search_text":"...","subject_key":"user:self","subject_type":"user","subject_name":"用户本人","subject_aliases":["我","用户"],"predicate":"favorite_game","value_text":"塞尔达传说","importance":0.0,"confidence":0.0}]})";
-    request.userPrompt = "用户ID仅用于隔离，不要写入记忆：" + std::to_string(user_id) + "\n待分析对话：" +
-                         conversation.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    request.userPrompt = "用户ID仅用于隔离，不要写入记忆：" + std::to_string(user_id) + "\n";
+    // 写之前先查（S3c，ADR-038）：已有的主体与相关的已有记忆列在对话之前
+    if (!known.subjects.empty())
+    {
+        request.userPrompt += "这个人已有的主体（写同一个主体时沿用这里的 subject_key，新的叫法写进 subject_aliases）：\n";
+        for (const KnownSubject &subject : known.subjects)
+            request.userPrompt += "- " + subject.key + "｜" + subject.name +
+                                  (subject.aliases.empty() ? std::string() : "｜别名：" + subject.aliases) + "\n";
+    }
+    if (!known.related.empty())
+    {
+        request.userPrompt +=
+            "和这段对话相关的已有记忆（说的是同一件事就沿用这里的 memory_key 或 subject_key · predicate，值变了写新值）：\n";
+        for (const KnownMemory &memory : known.related)
+            request.userPrompt += "- " + memory.label + "：" + memory.text + "\n";
+    }
+    request.userPrompt +=
+        "待分析对话：" + conversation.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     return request;
 }
 

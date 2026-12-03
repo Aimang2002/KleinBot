@@ -487,7 +487,9 @@ int main(int argc, char **argv)
 		{ return memoryService.setSubjectSlot(kGroupCardOwner, write); },
 		[&memoryService](const std::string &subjectKey)
 		{ return memoryService.clearSubject(kGroupCardOwner, subjectKey); },
-		[&memoryService] { return memoryService.cardGeneration(); }});
+		[&memoryService] { return memoryService.cardGeneration(); },
+		[&memoryService](const std::string &prefix)
+		{ return memoryService.predicatesInUse(kGroupCardOwner, "group:", prefix); }});
 	userSession.setImageAssetStore(&imageAssetStore);
 	if (settings.bot.managerId != 0)
 		userSession.ensureUserExists(settings.bot.managerId);

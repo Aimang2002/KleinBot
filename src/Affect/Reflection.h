@@ -102,6 +102,8 @@ struct ReflectionInput
     std::vector<ReflectionKnowledge> knowledge;
     // 这个群现在的群卡：属性 → 值（ADR-036；可空 = 还没有或群卡没接线）
     std::vector<std::pair<std::string, std::string>> groupCard;
+    // 别的群的群卡用过、这个群还没有的项名（S3c，ADR-038；可空）：说的是同一类事就用这个名字
+    std::vector<std::string> groupCardNamesElsewhere;
     std::vector<ReflectionPerson> people;
 };
 

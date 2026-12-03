@@ -1,6 +1,7 @@
 #ifndef MEMORY_ITEM_H
 #define MEMORY_ITEM_H
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -41,6 +42,36 @@ struct MemoryMutation
 {
     std::string action;
     MemoryItem item;
+};
+
+// 写之前先查（S3c，ADR-038）：提取一批对话前列给提取模型的、这个人已有的主体与已有记忆。只读，代码不判断语义
+struct KnownSubject
+{
+    std::string key;     // subject_key
+    std::string name;    // 规范名
+    std::string aliases; // 别名，空格分隔
+};
+
+struct KnownMemory
+{
+    std::string label; // memory_key，或“subject_key · predicate”
+    std::string text;
+};
+
+struct ExtractionContext
+{
+    std::vector<KnownSubject> subjects;
+    std::vector<KnownMemory> related;
+};
+
+// 写入质量的规则常量（S3c，ADR-038）
+struct MemoryWriteQualityRules
+{
+    static constexpr std::size_t kMaxSubjects = 30;        // 列给提取模型的主体至多几个（这段对话提到的排前面）
+    static constexpr std::size_t kMaxRelatedFacts = 12;    // 相关的已有事实至多几条
+    static constexpr std::size_t kMaxRelatedMemories = 12; // 相关的已有记忆至多几条
+    static constexpr std::size_t kMaxAliases = 16;         // 一个主体至多记几个别名（多了留最近的）
+    static constexpr std::size_t kMaxAliasExpansions = 8;  // 召回时一次至多补几个别名
 };
 
 #endif // MEMORY_ITEM_H

@@ -687,6 +687,22 @@ TEST(ReflectionTest, BacklogWaitsForRecoveryAfterThreeRetries)
     EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).empty());
 }
 
+// 群卡跨群项名（S3c，ADR-038）：回想时在这个群的群卡后面列出别的群用过的项名，说的是同一类事就用这个名字
+TEST(ReflectionTest, GroupCardSectionOffersNamesOtherGroupsUse)
+{
+    Harness harness;
+    harness.service.setGroupCards(&harness.groupFacts.cards);
+    ASSERT_TRUE(harness.groupFacts.cards.write(kGroup + 1, "常玩的游戏", "原神").ok);
+    const std::string id = harness.typicalExperience();
+    harness.reply = okOutput(id);
+    ASSERT_TRUE(harness.service.runNow(kGroup, true).ran);
+    ASSERT_EQ(harness.users.size(), 1u);
+    EXPECT_NE(harness.users.front().find("这个群的群卡（关于这个群的事实；说同一件事沿用已有的项）：\n（还没有）\n"
+                                         "别的群的群卡用过的项名（说的是同一类事就用这个名字）：常玩的游戏\n"),
+              std::string::npos)
+        << harness.users.front();
+}
+
 TEST(ReflectionTest, AffectOffOrNoWorkerDoesNothing)
 {
     Harness harness;

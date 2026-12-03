@@ -123,13 +123,18 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
     std::vector<MemoryItem> memories;
     std::vector<StructuredFactResult> facts;
     // 长期记忆关着时只查原始对话（与启动时关闭的行为相同）
+    // 别名展开（S3c，ADR-038）：查询提到某个主体的名字或别名时，补上它的其他叫法一起查（记忆与原始对话）
+    std::vector<std::string> expanded = queries;
     if (storeOpen && options.enabled)
     {
+        const std::vector<std::string> extra =
+            store.aliasExpansions(user_id, queries, MemoryWriteQualityRules::kMaxAliasExpansions);
+        expanded.insert(expanded.end(), extra.begin(), extra.end());
         facts = store.searchFacts(user_id, factQueries, candidateLimit);
-        memories = store.search(user_id, queries, candidateLimit);
+        memories = store.search(user_id, expanded, candidateLimit);
     }
     auto rawMessages = conversationStore.searchMany(
-        user_id, queries, candidateLimit, excludeConversationId);
+        user_id, expanded, candidateLimit, excludeConversationId);
 
     std::vector<RankedRecall> ranked;
     ranked.reserve(facts.size() + memories.size() + rawMessages.size());
@@ -350,7 +355,13 @@ void MemoryService::workerLoop()
 
 void MemoryService::processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName)
 {
-    const ExtractionRequest request = extractor.buildRequest(user_id, batch.turns);
+    // 写之前先查（S3c，ADR-038）：把这个人已有的主体与和这批对话相关的已有记忆列给提取模型，同一件事沿用
+    // 已有的名字，值变了才能正确取代旧值；代码不判断语义
+    std::string batchText;
+    for (const MemoryTurn &turn : batch.turns)
+        batchText += turn.user_text + "\n" + turn.assistant_text + "\n";
+    const ExtractionContext known = storeOpen ? store.extractionContext(user_id, batchText) : ExtractionContext{};
+    const ExtractionRequest request = extractor.buildRequest(user_id, batch.turns, known);
     const ExtractionOutcome outcome = send(user_id, request, modelName);
     if (outcome.status == ExtractionOutcome::Status::Cancelled)
         return;
@@ -495,6 +506,14 @@ bool MemoryService::setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write
     const bool ok = store.setSubjectSlot(owner, write);
     ++cardGen;
     return ok;
+}
+
+std::vector<std::string> MemoryService::predicatesInUse(uint64_t owner, const std::string &subjectPrefix,
+                                                        const std::string &predicatePrefix)
+{
+    if (!storeOpen)
+        return {};
+    return store.predicatesInUse(owner, subjectPrefix, predicatePrefix);
 }
 
 std::size_t MemoryService::clearSubject(uint64_t owner, const std::string &subjectKey)

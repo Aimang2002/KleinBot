@@ -169,6 +169,13 @@ std::string reflectionUserPrompt(const ReflectionInput &input)
         prompt += "（还没有）\n";
     for (const auto &[attribute, value] : input.groupCard)
         prompt += attribute + "：" + value + "\n";
+    if (!input.groupCardNamesElsewhere.empty())
+    {
+        prompt += "别的群的群卡用过的项名（说的是同一类事就用这个名字）：";
+        for (std::size_t index = 0; index < input.groupCardNamesElsewhere.size(); ++index)
+            prompt += (index == 0 ? std::string() : std::string("、")) + input.groupCardNamesElsewhere[index];
+        prompt += "\n";
+    }
     prompt += "\n在场的人（只供你认人；认识里不写他们的昵称）：\n";
     if (input.people.empty())
         prompt += "（没有）\n";

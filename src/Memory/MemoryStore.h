@@ -61,6 +61,17 @@ public:
                                                                   const std::string &predicatePrefix);
     bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
     std::size_t clearSubject(uint64_t owner, const std::string &subjectKey);
+    // 属主下主体以 subjectPrefix 开头、谓词以 predicatePrefix 开头的当前事实用过的谓词，按用过的主体数从多到少
+    //（群卡的跨群项名用，S3c）
+    std::vector<std::string> predicatesInUse(uint64_t owner, const std::string &subjectPrefix,
+                                             const std::string &predicatePrefix);
+
+    // 写之前先查（S3c，ADR-038）：这个人名下的主体（text 里提到名字或别名的排前面，其余按最近更新）与和 text
+    // 相关的已有事实、记忆（与聊天召回同一套打分）；人物卡的槽位不列。只读，代码不判断语义
+    ExtractionContext extractionContext(uint64_t user_id, const std::string &text);
+    // 别名展开（S3c）：queries 里提到某个主体的名字或别名时，补上它的其他叫法（至多 limit 个，已在查询里的不补）
+    std::vector<std::string> aliasExpansions(uint64_t user_id, const std::vector<std::string> &queries,
+                                             std::size_t limit);
 
 private:
     void upsertStructuredFact(const MemoryItem &item, int64_t now);

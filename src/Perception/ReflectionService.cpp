@@ -478,8 +478,11 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
                                    item.entry.scopeUser, item.entry.text, item.teaching});
     }
     if (groupCards != nullptr)
+    {
         for (const GroupCardItem &item : groupCards->load(groupId))
             input.groupCard.emplace_back(item.attribute, item.value);
+        input.groupCardNamesElsewhere = groupCards->namesElsewhere(groupId); // S3c：跨群统一项名
+    }
     std::vector<std::string> nicknames; // 行为与群卡里都不写在场的人（ADR-035 / ADR-036）
     for (const auto &[userId, nickname] : people)
         nicknames.push_back(nickname);

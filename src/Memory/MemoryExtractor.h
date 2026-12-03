@@ -50,8 +50,10 @@ public:
     MemoryExtractor(Requester requester, const ModelRegistry &models)
         : requester(std::move(requester)), models(models) {}
 
-    // 把一批对话写成发给模型的请求（不调模型）
-    ExtractionRequest buildRequest(uint64_t user_id, const std::vector<MemoryTurn> &turns) const;
+    // 把一批对话写成发给模型的请求（不调模型）。known（S3c，ADR-038）：这个人已有的主体与相关的已有记忆，
+    // 列在对话之前，让模型沿用已有的名字；空 = 不列
+    ExtractionRequest buildRequest(uint64_t user_id, const std::vector<MemoryTurn> &turns,
+                                   const ExtractionContext &known = {}) const;
     // 按顺序换模型（ADR-037）发一次请求并解析：chain 依次试，首选没成或超时就改用下一个；都没成或 chain 为空算没成
     ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const EndpointChain &chain);
     // 只有一个模型名时的顺序：注册了就是它自己；没注册记 ERROR、返回空

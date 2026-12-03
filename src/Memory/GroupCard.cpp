@@ -3,6 +3,7 @@
 #include "../utils/Utils.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace
 {
@@ -181,4 +182,27 @@ std::string GroupCards::section(std::uint64_t groupId)
     if (lines.empty())
         return {};
     return "[本群]（关于这个群的事实，你自己记下的；同一项以最新的为准）\n" + lines;
+}
+
+std::vector<std::string> GroupCards::namesElsewhere(std::uint64_t groupId)
+{
+    std::vector<std::string> names;
+    if (groupId == 0 || !enabled() || !backend.namesInUse)
+        return names;
+    std::set<std::string> own;
+    for (const GroupCardItem &item : load(groupId))
+        own.insert(item.attribute);
+    const std::string prefix = kPredicatePrefix;
+    for (const std::string &predicate : backend.namesInUse(prefix))
+    {
+        if (predicate.size() <= prefix.size() || predicate.compare(0, prefix.size(), prefix) != 0)
+            continue;
+        const std::string name = predicate.substr(prefix.size());
+        if (own.count(name) != 0)
+            continue;
+        names.push_back(name);
+        if (names.size() >= GroupCardRules::kMaxItems)
+            break;
+    }
+    return names;
 }

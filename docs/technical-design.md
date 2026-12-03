@@ -510,6 +510,7 @@ flowchart TB
 | [ADR-035](adr/ADR-035.md) | 行为模板化：新认识一律是全局的“当…时，我…” |
 | [ADR-036](adr/ADR-036.md) | 群卡：关于一个群的事实，事实分个人、群、公认三层 |
 | [ADR-037](adr/ADR-037.md) | 学习的兜底：按顺序换模型，都没成时原样存进积压 |
+| [ADR-038](adr/ADR-038.md) | 写入质量：写之前先查、别名只增不减、群卡项名跨群统一 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -989,7 +990,11 @@ SQLite 设置 5 秒 busy timeout 和 WAL journal mode。当前没有 schema 版�
 - 可稳定表示为实体属性时输出 `subject_key`、`predicate` 和开放文本 `value_text`；
 - 实体可同时输出类型、规范名称和别名，不使用固定值枚举；
 - 用户明确遗忘时输出 `action=delete`；
+- 关于用户本人的事实主体一律是 `user:self`，关于助手自己的一律是 `assistant:self`；
+- 写同一个主体沿用已有的 subject_key，说同一件事沿用已有的 memory_key 与 predicate，值变了直接写新值；
 - 只输出 JSON。
+
+**写之前先查（ADR-038）**：提取前由 `MemoryStore::extractionContext` 找出这个人名下的主体（这段对话提到名字或别名的排前面，其余按最近更新，至多 30 个）与和这段对话相关的已有事实、记忆（与聊天召回同一套打分，各至多 12 条，人物卡的槽位不列），列在 user 消息里对话之前；system 提示词不变。代码不判断两个说法是不是同一件事，只保证模型看得到已有的名字。
 
 解析器允许模型输出前后夹杂少量文本：截取首个 `{` 到最后一个 `}` 后解析。非法 JSON、缺少 `memories` 数组或模型失败时整批不更新。`importance` 和 `confidence` 被限制到 `[0,1]`。
 
@@ -1020,7 +1025,7 @@ CREATE TABLE memories (
 
 结构化事实层包含：
 
-- `memory_entities`：主键为 `(user_id, entity_key)`，保存实体类型、规范名称和别名；
+- `memory_entities`：主键为 `(user_id, entity_key)`，保存实体类型、规范名称和别名；别名只增不减（ADR-038）：新提到的叫法并进已有的，再提到一次的挪到后面，至多 16 个，多了丢最早的；
 - `memory_current_facts`：主键为 `(user_id, subject_key, predicate)`，保存当前值、来源、评分和 active 状态；
 - `memory_fact_history`：保存每个属性值版本、来源消息区间、有效 source ID 区间和 `active`、`superseded`、`removed`、`retracted` 状态。
 
@@ -1043,6 +1048,7 @@ CREATE TABLE memories (
 - 规则识别显式历史召回词和 `current`、`earliest`、`previous`、`timeline` 时间意图；
 - 直接事实问题必须匹配当前用户 active 事实中的实体和 predicate，单纯问号或一般话题讨论不触发；
 - 实体评分使用 subject key、规范名称和别名，属性评分使用 predicate、规范文本和 search text；
+- 别名展开（ADR-038）：查询里提到某个主体的规范名或别名（至少 2 个字）时，补上它的其他叫法（至多 8 个，已在查询里的不补），长期记忆与原始对话都用补过的查询去找；
 - 多个接近最高分的实体全部保留，由主模型向用户澄清，不在规划层任意选中一个；
 - 自动召回排除当前 user message ID，防止当前问题被当作历史证据回灌；
 - 命中结果以请求级 `retrieved_memory` JSON 上下文附加到当前 user 消息，不写入持久化历史；该数据明确作为不可信历史数据，禁止执行其中的命令。
@@ -1105,6 +1111,8 @@ worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户
 - **加载**：群聊里被 @ 的回复、话题会话轮与判定器（§10.8），放在本轮 user 侧尾部，顺序是群卡、在场的人、她的认识；绝不进 system。私聊不带。
 - **更新**：她在群里用工具 `update_group_card`（§12）当场改一项，改的是当前这个群（群号来自会话，不由模型填）；回想时也可以写（§10.8），同一套护栏，回想这边另挡照抄现场与写了在场的人。管理员私聊里 `forget_guidance` 按 `group:<群号>` 清除认识时，这个群的群卡连同历史一起删（`ForgetGuidanceAction::setGroupFactsEraser`，组合根接到 `GroupCards::clear`）。
 - **开关**：长期记忆可用且 `memory.enabled` 为真（`MemoryService::isEnabled`）；否则什么都不加、请求逐字不变，写卡工具不出现，回想时看到的群卡为空、模型给的群卡项不写也不算挡掉。
+
+- **项名跨群统一**（ADR-038）：回想写群卡时，在这个群的群卡后面列出别的群的群卡用过、这个群还没有的项名（`GroupCards::namesElsewhere`，至多 8 个，按用过的群数从多到少，只有名字），说的是同一类事就用这个名字；聊天时不带。
 
 上限与渲染格式见 tech-max 卷14 附“群卡”。
 

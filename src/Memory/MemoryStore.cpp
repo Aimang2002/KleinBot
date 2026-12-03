@@ -11,6 +11,53 @@
 
 namespace
 {
+// 写入质量（S3c）用的小工具
+std::size_t codepointCount(const std::string &text)
+{
+    std::size_t count = 0;
+    for (const unsigned char character : text)
+        if ((character & 0xC0) != 0x80)
+            ++count;
+    return count;
+}
+
+std::string asciiLower(std::string text)
+{
+    for (char &character : text)
+        if (character >= 'A' && character <= 'Z')
+            character = static_cast<char>(character - 'A' + 'a');
+    return text;
+}
+
+std::vector<std::string> splitAliases(const std::string &aliases)
+{
+    std::vector<std::string> result;
+    std::string current;
+    for (const char character : aliases)
+    {
+        if (character == ' ')
+        {
+            if (!current.empty())
+                result.push_back(current);
+            current.clear();
+            continue;
+        }
+        current.push_back(character);
+    }
+    if (!current.empty())
+        result.push_back(current);
+    return result;
+}
+
+// 能拿来认主体的名字：至少 2 个字、不是 subject_key 那样的标识（“我”“user:self”不算）
+bool usableName(const std::string &name)
+{
+    return codepointCount(name) >= 2 && name.find(':') == std::string::npos;
+}
+} // namespace
+
+namespace
+{
 std::string escapeLikePattern(const std::string &value)
 {
     std::string escaped;
@@ -207,7 +254,34 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
         subjectType = separator == std::string::npos ? "entity" : item.subject_key.substr(0, separator);
     }
     const std::string subjectName = item.subject_name.empty() ? item.subject_key : item.subject_name;
-    const std::string aliases = joinAliases(item.subject_aliases);
+    // 别名只增不减（S3c，ADR-038）：后来提到的叫法并进已有的别名，不覆盖；太多时留最近的
+    std::vector<std::string> mergedAliases;
+    {
+        sqlite3_stmt *aliasStmt = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT aliases FROM memory_entities WHERE user_id=? AND entity_key=?;", -1,
+                               &aliasStmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_int64(aliasStmt, 1, static_cast<sqlite3_int64>(item.user_id));
+            sqlite3_bind_text(aliasStmt, 2, item.subject_key.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(aliasStmt) == SQLITE_ROW && sqlite3_column_text(aliasStmt, 0) != nullptr)
+                mergedAliases = splitAliases(reinterpret_cast<const char *>(sqlite3_column_text(aliasStmt, 0)));
+        }
+        sqlite3_finalize(aliasStmt);
+    }
+    for (const std::string &alias : item.subject_aliases)
+    {
+        if (alias.empty())
+            continue;
+        const auto existing = std::find(mergedAliases.begin(), mergedAliases.end(), alias);
+        if (existing != mergedAliases.end())
+            mergedAliases.erase(existing); // 再提到一次 = 最近用过，挪到后面
+        mergedAliases.push_back(alias);
+    }
+    if (mergedAliases.size() > MemoryWriteQualityRules::kMaxAliases)
+        mergedAliases.erase(mergedAliases.begin(),
+                            mergedAliases.begin() + static_cast<std::ptrdiff_t>(mergedAliases.size() -
+                                                                                MemoryWriteQualityRules::kMaxAliases));
+    const std::string aliases = joinAliases(mergedAliases);
 
     const char *entitySql =
         "INSERT INTO memory_entities "
@@ -998,4 +1072,154 @@ std::size_t MemoryStore::clearSubject(uint64_t owner, const std::string &subject
         sqlite3_finalize(stmt);
     }
     return removed;
+}
+
+std::vector<std::string> MemoryStore::predicatesInUse(uint64_t owner, const std::string &subjectPrefix,
+                                                      const std::string &predicatePrefix)
+{
+    std::lock_guard<std::mutex> lock(dbMutex);
+    std::vector<std::string> predicates;
+    if (db == nullptr)
+        return predicates;
+    // 前缀按字面比较（不用 LIKE：前缀里的 _ 与 % 不该当通配符）
+    const char *sql = "SELECT predicate, COUNT(DISTINCT subject_key) AS used FROM memory_current_facts "
+                      "WHERE user_id=?1 AND active=1 AND substr(subject_key, 1, length(?2))=?2 "
+                      "AND substr(predicate, 1, length(?3))=?3 GROUP BY predicate ORDER BY used DESC, predicate;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        sqlite3_finalize(stmt);
+        return predicates;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(owner));
+    sqlite3_bind_text(stmt, 2, subjectPrefix.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, predicatePrefix.c_str(), -1, SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        predicates.emplace_back(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)));
+    sqlite3_finalize(stmt);
+    return predicates;
+}
+
+ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::string &text)
+{
+    ExtractionContext context;
+    if (user_id == 0 || text.empty())
+        return context;
+    {
+        std::lock_guard<std::mutex> lock(dbMutex);
+        if (db == nullptr)
+            return context;
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(db,
+                               "SELECT entity_key, canonical_name, aliases FROM memory_entities "
+                               "WHERE user_id=? ORDER BY updated_at DESC, entity_key;",
+                               -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+            const std::string haystack = asciiLower(text);
+            std::vector<KnownSubject> mentioned;
+            std::vector<KnownSubject> others;
+            while (sqlite3_step(stmt) == SQLITE_ROW)
+            {
+                KnownSubject subject;
+                subject.key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+                subject.name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+                subject.aliases = sqlite3_column_text(stmt, 2) != nullptr
+                                      ? reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))
+                                      : "";
+                std::vector<std::string> names = splitAliases(subject.aliases);
+                names.push_back(subject.name);
+                bool hit = false;
+                for (const std::string &name : names)
+                    if (usableName(name) && haystack.find(asciiLower(name)) != std::string::npos)
+                    {
+                        hit = true;
+                        break;
+                    }
+                (hit ? mentioned : others).push_back(std::move(subject));
+            }
+            for (std::vector<KnownSubject> *group : {&mentioned, &others})
+                for (KnownSubject &subject : *group)
+                    if (context.subjects.size() < MemoryWriteQualityRules::kMaxSubjects)
+                        context.subjects.push_back(std::move(subject));
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 相关的已有事实与记忆：与聊天召回同一套打分；人物卡的槽位不列（批量提取不碰）；同一段话只列一次
+    std::set<std::string> seen;
+    for (const StructuredFactResult &fact :
+         searchFacts(user_id, {StructuredFactQuery{"", text, "current"}}, MemoryWriteQualityRules::kMaxRelatedFacts * 2))
+    {
+        if (context.related.size() >= MemoryWriteQualityRules::kMaxRelatedFacts)
+            break;
+        if (fact.predicate.rfind("card.", 0) == 0 || !seen.insert(fact.canonical_text).second)
+            continue;
+        context.related.push_back({fact.subject_key + " · " + fact.predicate, fact.value_text});
+    }
+    const std::size_t facts = context.related.size();
+    for (const MemoryItem &memory : search(user_id, {text}, MemoryWriteQualityRules::kMaxRelatedMemories * 2))
+    {
+        if (context.related.size() - facts >= MemoryWriteQualityRules::kMaxRelatedMemories)
+            break;
+        if (!seen.insert(memory.canonical_text).second)
+            continue;
+        context.related.push_back({memory.memory_key, memory.canonical_text});
+    }
+    return context;
+}
+
+std::vector<std::string> MemoryStore::aliasExpansions(uint64_t user_id, const std::vector<std::string> &queries,
+                                                      std::size_t limit)
+{
+    std::vector<std::string> extra;
+    if (user_id == 0 || limit == 0 || queries.empty())
+        return extra;
+    std::string haystack;
+    for (const std::string &query : queries)
+        haystack += asciiLower(query) + "\n";
+    std::lock_guard<std::mutex> lock(dbMutex);
+    if (db == nullptr)
+        return extra;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT canonical_name, aliases FROM memory_entities WHERE user_id=? "
+                               "ORDER BY updated_at DESC, entity_key;",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        sqlite3_finalize(stmt);
+        return extra;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+    std::set<std::string> added;
+    while (extra.size() < limit && sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        std::vector<std::string> names;
+        const std::string canonical = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+        if (usableName(canonical))
+            names.push_back(canonical);
+        if (sqlite3_column_text(stmt, 1) != nullptr)
+            for (const std::string &alias : splitAliases(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1))))
+                if (usableName(alias))
+                    names.push_back(alias);
+        bool hit = false;
+        for (const std::string &name : names)
+            if (haystack.find(asciiLower(name)) != std::string::npos)
+            {
+                hit = true;
+                break;
+            }
+        if (!hit)
+            continue;
+        for (const std::string &name : names)
+        {
+            if (extra.size() >= limit)
+                break;
+            const std::string lowered = asciiLower(name);
+            if (haystack.find(lowered) != std::string::npos || !added.insert(lowered).second)
+                continue;
+            extra.push_back(name);
+        }
+    }
+    sqlite3_finalize(stmt);
+    return extra;
 }
