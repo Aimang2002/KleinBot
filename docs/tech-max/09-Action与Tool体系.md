@@ -59,6 +59,7 @@ struct ToolResult {
     bool terminal = false;                   // 终止本轮工具循环
     bool cancelled = false;                  // 进程停止，ChatService 立即放弃
     bool suppress_text_reply = false;        // 终态时不把 model_content 发给用户
+    RecallTrace recalled;                    // 召回类工具报出返回了哪些条目（ADR-039）；循环合并后写进执行记录
 };
 inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.empty(); }
 ```
@@ -160,7 +161,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 ### 6.7 RecallConversationTool `recall_conversation`
 
-参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。解析失败/queries 空 → 错误文本。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回memoryservicecpp99219)）。
+参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。解析失败/queries 空 → 错误文本。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回memoryservicecpp99219)），返回的事实、记忆与原始对话编号同时放进 `ToolResult::recalled`（ADR-039）。
 
 ### 6.8 GenerateImageTool `generate_image`
 

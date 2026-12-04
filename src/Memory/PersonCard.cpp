@@ -291,7 +291,8 @@ std::string PersonCards::privateSection(std::uint64_t userId, const std::string 
     return renderPrivateCard(ensure(userId, now), userId, isDeployer(userId), nickname);
 }
 
-std::string PersonCards::groupLines(const std::vector<PersonPresent> &people)
+std::string PersonCards::groupLines(const std::vector<PersonPresent> &people,
+                                    std::vector<std::uint64_t> *shown)
 {
     if (!enabled())
         return {};
@@ -319,6 +320,8 @@ std::string PersonCards::groupLines(const std::vector<PersonPresent> &people)
             continue;
         lines += (lines.empty() ? "" : "\n") + line;
         ++count;
+        if (shown != nullptr)
+            shown->push_back(person.userId);
     }
     return lines;
 }

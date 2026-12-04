@@ -511,6 +511,7 @@ flowchart TB
 | [ADR-036](adr/ADR-036.md) | 群卡：关于一个群的事实，事实分个人、群、公认三层 |
 | [ADR-037](adr/ADR-037.md) | 学习的兜底：按顺序换模型，都没成时原样存进积压 |
 | [ADR-038](adr/ADR-038.md) | 写入质量：写之前先查、别名只增不减、群卡项名跨群统一 |
+| [ADR-039](adr/ADR-039.md) | 可追溯与召回测试题：每次回应记下拿到了哪些条目，召回有固定的测试题 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -1049,6 +1050,7 @@ CREATE TABLE memories (
 - 直接事实问题必须匹配当前用户 active 事实中的实体和 predicate，单纯问号或一般话题讨论不触发；
 - 实体评分使用 subject key、规范名称和别名，属性评分使用 predicate、规范文本和 search text；
 - 别名展开（ADR-038）：查询里提到某个主体的规范名或别名（至少 2 个字）时，补上它的其他叫法（至多 8 个，已在查询里的不补），长期记忆与原始对话都用补过的查询去找；
+- 召回报出它返回了哪些条目（ADR-039）：事实记 `主人|subject_key|predicate`，记忆记 `memories.id`，原始对话记 `conversations.id`，写进执行记录的 `recall_json`；召回规则的回归由 `tests/data/recall_cases.json` 的召回测试题守着，加题只改这个文件；
 - 多个接近最高分的实体全部保留，由主模型向用户澄清，不在规划层任意选中一个；
 - 自动召回排除当前 user message ID，防止当前问题被当作历史证据回灌；
 - 命中结果以请求级 `retrieved_memory` JSON 上下文附加到当前 user 消息，不写入持久化历史；该数据明确作为不可信历史数据，禁止执行其中的命令。
@@ -1983,6 +1985,8 @@ Memory worker 的重要规则：
 **经历层（2026-11-16 设计）**：取代重规划中 R4“部署者写群手册”与 R5“提案默认人审”——每轮先定、再说、后核，事实卡，她从经历中整理认识并记在可回滚的账本里，见 经历层设计（内部笔记）。E0 事实卡与回复关系（ADR-026）、E1 先定再说后核（ADR-027）、E2 账本、当场察觉与教导（ADR-028）、E3 回想（ADR-030）已实施，E4 的取用一半（ADR-029）先于 E3 实施，同期实施的还有去闸（ADR-031）与人物卡（ADR-032）；此后行为模板化（ADR-035）把新写的认识限定为不挂群、不挂人的“当…时，我…”，关于群的事实改由群卡（ADR-036）承担。现状见 §10.8、§11.8、§11.9；后续阶段见经历层设计（内部笔记）。
 
 **M1 影子合同实况（2026-10-25）**：`src/Affect/` 已落地 `BehaviorPlan`（`schema_version`、`action`、`speech_act`、`tone`、`max_codepoints`、`tool_policy`、`allowed_tools`）、统一的决策/执行/反馈记录类型、`DecisionRecorder` 与 `DecisionStore`。配置 `affect.enabled` 默认 false；开启后普通聊天回复（群 @ / 私聊，`Message`）和 `EngagementService` 主动轮共用同一记录器，各产生一条 decision 和一条 execution，`queued` 只表示已交给出站队列；**2026-10-28 R0.2 起**传输层回执把它推进为 `sent`（含协议端返回的 `outbound_message_id`）/ `failed` / `unknown`（超时、断连），B2 关闭。群自消息也经同一关联键回填真实 `message_id`，`EngagementService::replyToSelf` 由此可用。M1 只记录，不改变实际回应、不接策略/状态/训练；`affect.enabled=false` 时完全保持 v2.4.1 行为。2026-11-15（ADR-023 L2.c）起 `affect.enabled`、`affect.policy`、`affect.judge_model` 重载即生效：记录器与决策库始终构造，决策库在第一次需要记录且开关为真时才打开建表（没启用过就没有这三张表，打开失败只试一次、之后降级为不记录），策略外壳 `SwitchingPolicy` 每次决策按当前配置选基线或 judge。三张表为 `affect_decisions`/`affect_executions`/`affect_feedback`，与其余 Store 共用主 SQLite 文件。`affect_feedback` 的人工反馈来自 R0.3（2026-10-28）的 `#好`/`#坏` 命令，`source` 按标注人分 `manual_admin`（confidence 1.0）/ `manual_user`（0.6）；这两个命令已随经历层 E2 移除（ADR-028），旧行照旧可读，现在的反馈来自当场察觉与回想（§10.8）。
+
+**可追溯（ADR-039）**：每条执行记录带 `recall_json`，记下这次回应拿到了哪些条目，只有编号：`before` 是回复前放进请求的（她的认识、人物卡、群卡、自动召回到的事实 / 记忆 / 原始对话），`tools` 是她在工具里查到的（`recall_conversation`、会话轮的 `recall_context`）；什么也没拿到时是 `{}`。回应不如预期时据此分清是没记、记错还是没召回到。各组件只报自己返回了什么（`RecallTrace`：`MemoryService::recall` / `recallForMessage` 的可空参数、`ToolResult::recalled`、`ToolLoopResult::recalled`、`ChatReply::recalled` / `toolRecalled`），调用方在写执行记录时合并。判定器看到的认识编号照旧在决策记录的 `knowledge_ids`。
 
 **认识账本与当场察觉（经历层 E2，ADR-028，2026-11-20）**：`src/Affect/KnowledgeLedger` 在决策库同一个 SQLite 文件里另开连接，多两张表 `affect_knowledge`（当前值）与 `affect_knowledge_history`（每次变化一行，只增不删；按人 / 按群清除是唯一会删历史的操作），同样延迟打开：只在 `affect.enabled` 为真时，由管理员私聊里的账本工具（`remember_guidance`、`review_guidance`、`forget_guidance`，2026-11-20 晚取代原来的五个 `#` 命令）、取用（ADR-029）或回想（ADR-030）第一次用到时建表，没启用过 affect 的库里没有这两张表。写入只经 `apply`（`KnowledgeGuard` 代码校验 + 教导不可被回想改写 + 每次 ≤ 8 条，一个事务一个运行号），回滚只追加 `rollback` 行。行为模板化（ADR-035）起，新写的条目（回想与教导都一样）一律是 kind 为 habit、`scope_group`、`scope_user` 都为 0 的全局条目，必须带检索词；写正文时（新增与改写）正文是一行“当<一类情况>时，我<怎么做>。”，可再接“例：<一句例子>”，“例：”之前 ≤ 80 码点、例子 ≤ 40 码点（`KnowledgeRules::kMaxTextCodepoints` / `kMaxExampleCodepoints`）；正文与检索词不得有连续 5 个以上的数字（`kMaxDigitRun`，像群号、QQ 号），不得含本次材料里在场的人的昵称（`KnowledgeRunContext.presentNicknames`，回想由装配方给；去空白后不足 2 个码点的昵称不算）。挂群、挂人的旧条目不迁移：按编号改写（同样要写成模板，范围保持它自己的）、按人按群清除、取用、翻看与回想时列出都照旧处理它们。认识是永久的（ADR-034，取代原来的 30 天半衰期遗忘）：强度不随时间变，只在回想加强、减弱或教导写入时变，被减弱到 0.15 以下记 faded、不再取用；每作用域至多 200 条 active，满了拒绝新增，不自动淡掉旧的。`affect_feedback.source` 新增 `in_the_moment`（会话轮下一轮判定写的 `reaction_to_last`，挂到她上一句的决策上，不加调用）、`self_reflection`（回想写，E3）与 `teaching`（预留，目前没有写入方），表结构不变。E2 里账本不进判定器与表达请求；取用（ADR-029）起经只读的 `recallPool` 进入（§10.8），`candidatesFor(群, 在场的人)` 留给测试与排障。
 

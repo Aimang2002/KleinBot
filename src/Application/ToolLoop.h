@@ -49,6 +49,7 @@ struct ToolLoopResult
     std::string terminal_content;                   // Terminal 时该工具的 model_content
     bool suppress_text_reply = false;               // Terminal 时该工具的 suppress_text_reply
     int rounds = 0;                                 // 实际执行过的工具轮数
+    RecallTrace recalled;                           // 全部工具结果的 recalled 合并（S3d，ADR-039）
 };
 
 // "<toolLabel>X 完成，回灌 N 字符<doneSuffix>"日志的时机：保持两个调用方原有日志

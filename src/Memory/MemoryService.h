@@ -7,6 +7,7 @@
 #include "../Persistence/ConversationStore.h"
 #include "MemoryOptions.h"
 #include "../utils/Live.h"
+#include "../Port/RecallTrace.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -39,12 +40,13 @@ public:
     void enqueueTurn(uint64_t user_id, const std::string &userText,
                      const std::string &assistantText, int64_t sourceStartId,
                      int64_t sourceEndId);
+    // trace（S3d 可追溯，ADR-039）：非空时把返回的条目（事实、记忆、原始对话）按返回的顺序接在后面
     std::string recall(uint64_t user_id, const std::vector<std::string> &queries,
                        std::size_t limit,
                        const std::vector<StructuredFactQuery> &factQueries = {},
-                       int64_t excludeConversationId = 0);
+                       int64_t excludeConversationId = 0, RecallTrace *trace = nullptr);
     std::string recallForMessage(uint64_t user_id, const std::string &text,
-                                 int64_t currentMessageId = 0);
+                                 int64_t currentMessageId = 0, RecallTrace *trace = nullptr);
     void clearUser(uint64_t user_id);
     void removeBySourceFrom(uint64_t user_id, int64_t firstSourceId);
     void shutdown();
@@ -78,7 +80,7 @@ private:
     std::string recallWith(const MemoryOptions &options, uint64_t user_id,
                            const std::vector<std::string> &queries, std::size_t limit,
                            const std::vector<StructuredFactQuery> &factQueries,
-                           int64_t excludeConversationId);
+                           int64_t excludeConversationId, RecallTrace *trace);
     void workerLoop();
     void processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName);
     // 按顺序换模型发一次（组合根的顺序，没给就只用 memory.model）

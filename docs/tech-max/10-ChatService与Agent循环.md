@@ -81,7 +81,7 @@ flowchart TD
 
 ## 5. 自动召回注入（110–116 行 + RecallContextInjection）
 
-`recallForMessage(user, text, userMessageId)`（[卷14 §7](14-长期记忆系统.md#7-recallformessage自动入口221242-行)）：规则识别"以前/还记得/上一版…"或事实型问题（"是什么/最喜欢…"）才有动作；命中后 `attachRecallContext`：
+`recallForMessage(user, text, userMessageId, &trace)`（[卷14 §7](14-长期记忆系统.md#7-recallformessage自动入口221242-行)）：规则识别"以前/还记得/上一版…"或事实型问题（"是什么/最喜欢…"）才有动作；命中后 `attachRecallContext`：
 
 ```
 在最后一条 user 消息 content 前插：
@@ -96,7 +96,7 @@ flowchart TD
 
 ## 6. 工具循环（Application/ToolLoop，与话题会话轮共用）逐步语义
 
-循环本体是 `runToolLoop`（`src/Application/ToolLoop.h/.cpp`，ADR-022），对话路径与话题会话轮（[卷23](23-观察通道与话题会话.md)）共用同一实现；ChatService 只填 `ToolLoopHooks`：`maxRounds=max_tool_rounds`、`permitted`（requiresAdmin 校验）、`onRoundLimit`（收尾注 + 再请求），其余取默认（只在 `finish_reason=="tool_calls"` 时执行、原样参数、terminal/出站消息结束循环、"完成"日志在工具正常返回时输出）。返回的 `ToolLoopStop` 由 ChatService 解读为取消/超时/终态/正常作答，日志文本与请求 history 与抽取前一致（`tests/ToolLoopTests.cpp`）。
+循环本体是 `runToolLoop`（`src/Application/ToolLoop.h/.cpp`，ADR-022），对话路径与话题会话轮（[卷23](23-观察通道与话题会话.md)）共用同一实现；ChatService 只填 `ToolLoopHooks`：`maxRounds=max_tool_rounds`、`permitted`（requiresAdmin 校验）、`onRoundLimit`（收尾注 + 再请求），其余取默认（只在 `finish_reason=="tool_calls"` 时执行、原样参数、terminal/出站消息结束循环、"完成"日志在工具正常返回时输出）。各次工具结果报出的召回条目由循环合并成 `ToolLoopResult::recalled`，ChatService 放进 `ChatReply::toolRecalled`（ADR-039）。返回的 `ToolLoopStop` 由 ChatService 解读为取消/超时/终态/正常作答，日志文本与请求 history 与抽取前一致（`tests/ToolLoopTests.cpp`）。
 
 ### 6.1 回灌 assistant 工具调用（4a）
 
@@ -150,10 +150,13 @@ struct ChatReply {
     std::string text;                          // 发给用户的文本（可被 suppress 置空）
     std::vector<OutboundMessage> outbound_messages;  // 工具直接产生的媒体
     int64_t user_message_id = 0;               // 本轮 user 行的 SQLite id（图片关联用）
+    std::string checkDeviation;                // 结构核对的偏差（经历层 E1）
+    RecallTrace recalled;                      // 自动召回真放进请求的条目（ADR-039）
+    RecallTrace toolRecalled;                  // 她在工具里查到的条目（ADR-039）
 };
 ```
 
-Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage总入口逐段messagecpp35121)）：先发 outbound，再按语音/文本处理 text。
+Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage总入口逐段messagecpp35121)）：先发 outbound，再按语音/文本处理 text；`recalled` 与 `toolRecalled` 连同回复前放进请求的认识、人物卡、群卡，写进执行记录的 `recall_json`（ADR-039）。
 
 ## 9. 并发与生命周期注意
 

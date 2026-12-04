@@ -28,6 +28,7 @@
 #include "../utils/TextTokenize.h"
 #include "../utils/UniqueId.h"
 #include "../utils/Utils.hpp"
+#include "../Port/RecallTrace.h"
 
 #include <algorithm>
 #include <ctime>
@@ -721,7 +722,8 @@ void EngagementService::setTools(const ToolRegistry *tools, std::vector<std::str
 
 std::string EngagementService::runContextRecall(const BotIdentity &bot, const nlohmann::json &arguments,
                                                 std::uint64_t groupId,
-                                                const std::vector<std::int64_t> &shownSeqs) const
+                                                const std::vector<std::int64_t> &shownSeqs,
+                                                std::vector<std::int64_t> *chosenSeqs) const
 {
     // 关键词由主模型给出（语义），词面匹配由 TextRecall 干（不加依赖）；
     // 只在当前材料之外检索（材料内的消息模型已看得到）
@@ -771,7 +773,11 @@ std::string EngagementService::runContextRecall(const BotIdentity &bot, const nl
               [](const GroupMessageRecord *left, const GroupMessageRecord *right)
               { return left->timestamp < right->timestamp; });
     for (const GroupMessageRecord *record : chosen)
+    {
         result += formatGroupLine(bot, *record, replies) + "\n";
+        if (chosenSeqs != nullptr)
+            chosenSeqs->push_back(record->seq);
+    }
     return result;
 }
 
@@ -902,6 +908,8 @@ void EngagementService::runTurn(std::uint64_t groupId)
         affect::knowledgeCardFor(affectNow->enabled, knowledgeLedger, {groupId, presentPeople});
     // 人物卡（ADR-032）：在场的人（与取用同一批）各一行——谁是部署者、她自己记下的称呼。长期记忆关着、
     // 没接线或没人有内容时为空，请求逐字不变。放在她的认识之前，同在本轮 user 侧
+    // 可追溯（S3d，ADR-039）：这一轮放进请求的条目；工具里查到的另记，都写进执行记录
+    RecallTrace recallBefore;
     std::string peopleLines;
     if (personCards != nullptr && personCards->enabled())
     {
@@ -912,17 +920,22 @@ void EngagementService::runTurn(std::uint64_t groupId)
         std::vector<PersonPresent> people;
         for (const std::uint64_t id : presentPeople)
             people.push_back({id, nicknames[id]});
-        peopleLines = personCards->groupLines(people);
+        peopleLines = personCards->groupLines(people, &recallBefore.personCards);
     }
     // 群卡（ADR-036）：关于这个群的事实，排在在场的人之前，同在本轮 user 侧；没接线或卡是空的时为空
     const std::string groupCardLines =
         groupCards != nullptr ? GroupCards::render(groupCards->load(groupId)) : std::string();
     std::string turnExtras = groupCards != nullptr ? groupCards->section(groupId) : std::string();
+    if (!turnExtras.empty())
+        recallBefore.groupCards.push_back(groupId);
     const std::string peopleSection = PersonCards::groupSection(peopleLines);
     if (!peopleSection.empty())
         turnExtras += (turnExtras.empty() ? "" : "\n") + peopleSection;
     if (!knowledge.replySection.empty())
+    {
         turnExtras += (turnExtras.empty() ? "" : "\n") + knowledge.replySection;
+        recallBefore.knowledge = knowledge.replyIds;
+    }
     const std::string knowledgeLines =
         turnExtras.empty() ? std::string()
                            : (sceneLine.empty() ? std::string() : std::string("\n")) + turnExtras;
@@ -1086,7 +1099,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         else
         {
             result.model_content = runContextRecall(*bot, parseToolArguments(call.arguments),
-                                                    groupId, shownSeqs);
+                                                    groupId, shownSeqs, &result.recalled.groupMessages);
             LOG_INFO("上下文召回执行：群 " + std::to_string(groupId) + "，回灌 " +
                      std::to_string(result.model_content.size()) + " 字符");
         }
@@ -1138,6 +1151,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
 
     EngagementTurn turn; // 默认 Pass：计划沉默兑现时不调主模型，按今天的 Pass 分支收尾
     std::string checkDeviation; // 结构核对的偏差（经历层 E1），并入执行记录的 deviation_reason
+    RecallTrace recallTools;    // 她在工具里查到的（S3d），重说那一趟的也算
     if (plannedSilence)
     {
         LOG_INFO("决策层：本轮按计划不开口，未请求主模型：群 " + std::to_string(groupId));
@@ -1146,6 +1160,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
     {
         ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas), tools,
                                           ToolContext{0, 0, std::string(), groupId}, hooks);
+        recallTools.merge(loop.recalled);
         if (loop.stop == ToolLoopStop::ToolCancelled)
             return;
         if (loop.stop == ToolLoopStop::RoundLimit)
@@ -1187,6 +1202,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
                 ToolLoopResult again =
                     runToolLoop(retryHistory, agent(contract, retryHistory, schemas), tools,
                                 ToolContext{0, 0, std::string(), groupId}, hooks);
+                recallTools.merge(again.recalled);
                 if (again.stop == ToolLoopStop::ToolCancelled)
                     return;
                 const bool retried = again.stop != ToolLoopStop::RoundLimit &&
@@ -1342,6 +1358,9 @@ void EngagementService::runTurn(std::uint64_t groupId)
         execution.decisionId = decisionId;
         execution.status = deliverPending && sender != nullptr ? "queued" : "skipped";
         execution.actualText = hasText ? turn.text : std::string();
+        // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
+        if (!plannedSilence)
+            execution.recallJson = recallJson(recallBefore, recallTools);
         // 影子期：计划只记录、未约束她，实际动作与计划之差留给导出分析；
         // 生效期：她（L2）与计划不符时记下她实际做了什么
         if (policyDecides && !enforce)

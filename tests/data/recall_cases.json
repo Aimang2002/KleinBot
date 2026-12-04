@@ -1,0 +1,148 @@
+{
+  "format": {
+    "about": "召回测试题（S3d，ADR-039），由 tests/RecallBenchTests.cpp 逐题运行；数据都是假的，不调模型",
+    "id": "测试名，只用英文字母、数字、下划线",
+    "owner": "提问的人，默认 10；记忆与对话可各自写 owner 放到别人名下",
+    "memories": "要建的记忆：label、text、search（检索词，默认同 text）、key（memory_key，默认 case.<label>）；写了 subject 与 predicate 的同时建结构化事实（name、aliases、value）",
+    "conversations": "要建的原始对话：label、role、text",
+    "rollback_from": "可选：从这个 label 起的记忆回滚掉",
+    "ask": "queries（检索词）+ facts（subject、predicate、temporal）+ limit 走 recall_conversation；或 message 走自动召回",
+    "expect": "必须召回到的 label",
+    "reject": "不能召回到的 label",
+    "expect_text": "召回文本里必须有的字样",
+    "reject_text": "召回文本里不能有的字样"
+  },
+  "cases": [
+    {
+      "id": "alias_colloquial_finds_formal_name",
+      "about": "用口语叫法问，能找到用正式名字记下的",
+      "memories": [
+        {"label": "hsr", "key": "preference.current_game", "text": "用户每天都玩崩坏：星穹铁道", "search": "崩坏：星穹铁道 每天 玩",
+         "subject": "game:hsr", "name": "崩坏：星穹铁道", "aliases": ["星铁"], "predicate": "play_status", "value": "每天都玩"}
+      ],
+      "ask": {"queries": ["星铁"]},
+      "expect": ["hsr"]
+    },
+    {
+      "id": "formal_name_finds_alias",
+      "about": "用正式名字问，能找到用简称记下的",
+      "memories": [
+        {"label": "genre", "text": "崩坏：星穹铁道是回合制游戏", "search": "崩坏：星穹铁道 回合制",
+         "subject": "game:hsr", "name": "崩坏：星穹铁道", "aliases": ["星铁"], "predicate": "genre", "value": "回合制"},
+        {"label": "chara", "text": "用户说星铁的新角色很好看", "search": "星铁 新角色 好看"}
+      ],
+      "ask": {"queries": ["崩坏：星穹铁道"]},
+      "expect": ["genre", "chara"]
+    },
+    {
+      "id": "replaced_value_current_is_newest",
+      "about": "同一个属性先后记了两个值，问现在的只给新值",
+      "memories": [
+        {"label": "old", "key": "user:self.favorite_game", "text": "用户最喜欢的游戏是原神", "search": "最喜欢 游戏 原神",
+         "subject": "user:self", "name": "用户", "predicate": "favorite_game", "value": "原神"},
+        {"label": "new", "key": "user:self.favorite_game", "text": "用户最喜欢的游戏是崩坏：星穹铁道", "search": "最喜欢 游戏 崩坏：星穹铁道",
+         "subject": "user:self", "name": "用户", "predicate": "favorite_game", "value": "崩坏：星穹铁道"}
+      ],
+      "ask": {"queries": ["最喜欢的游戏"], "facts": [{"subject": "user:self", "predicate": "favorite_game", "temporal": "current"}]},
+      "expect": ["new"],
+      "expect_text": ["favorite_game = 崩坏：星穹铁道"],
+      "reject_text": ["favorite_game = 原神"]
+    },
+    {
+      "id": "replaced_value_previous_is_kept",
+      "about": "值变了，旧值进历史，问以前的能查到",
+      "memories": [
+        {"label": "old", "key": "user:self.favorite_game", "text": "用户最喜欢的游戏是原神", "search": "最喜欢 游戏 原神",
+         "subject": "user:self", "name": "用户", "predicate": "favorite_game", "value": "原神"},
+        {"label": "new", "key": "user:self.favorite_game", "text": "用户最喜欢的游戏是崩坏：星穹铁道", "search": "最喜欢 游戏 崩坏：星穹铁道",
+         "subject": "user:self", "name": "用户", "predicate": "favorite_game", "value": "崩坏：星穹铁道"}
+      ],
+      "ask": {"queries": ["以前最喜欢的游戏"], "facts": [{"subject": "user:self", "predicate": "favorite_game", "temporal": "previous"}]},
+      "expect": ["old"],
+      "expect_text": ["favorite_game = 原神"]
+    },
+    {
+      "id": "search_text_covers_colloquial_words",
+      "about": "检索词里写了口语说法，用口语问能找到",
+      "memories": [
+        {"label": "sleep", "text": "用户最近失眠，晚上很难入睡", "search": "失眠 睡不着 入睡困难 睡眠问题"}
+      ],
+      "ask": {"queries": ["睡不着"]},
+      "expect": ["sleep"]
+    },
+    {
+      "id": "raw_conversation_when_nothing_was_remembered",
+      "about": "没记成记忆的，原始对话里有也能找到",
+      "conversations": [
+        {"label": "trip", "role": "user", "text": "我下周三要去成都出差"}
+      ],
+      "ask": {"queries": ["成都出差"]},
+      "expect": ["trip"]
+    },
+    {
+      "id": "other_people_are_not_recalled",
+      "about": "别人名下的记忆和对话不召回",
+      "memories": [
+        {"label": "others_cat", "owner": 20, "text": "用户养了一只叫团子的猫", "search": "团子 猫 宠物"}
+      ],
+      "conversations": [
+        {"label": "others_line", "owner": 20, "role": "user", "text": "团子今天又把杯子推下桌了"}
+      ],
+      "ask": {"queries": ["团子"]},
+      "reject": ["others_cat", "others_line"]
+    },
+    {
+      "id": "unrelated_question_recalls_nothing",
+      "about": "问的事和记过的都无关时，什么也不给",
+      "memories": [
+        {"label": "cat", "text": "用户养了一只叫团子的猫", "search": "团子 猫 宠物"},
+        {"label": "city", "text": "用户住在杭州", "search": "杭州 住 城市"}
+      ],
+      "ask": {"queries": ["量子力学"]},
+      "reject": ["cat", "city"],
+      "expect_text": ["没有找到"]
+    },
+    {
+      "id": "rolled_back_memories_are_gone",
+      "about": "回滚掉的那段记忆不再召回，之前的还在",
+      "memories": [
+        {"label": "guitar", "text": "用户在学吉他", "search": "吉他 乐器 学"},
+        {"label": "japanese", "text": "用户在学日语", "search": "日语 外语 学"}
+      ],
+      "rollback_from": "japanese",
+      "ask": {"queries": ["吉他", "日语"]},
+      "expect": ["guitar"],
+      "reject": ["japanese"]
+    },
+    {
+      "id": "specific_match_ranks_first",
+      "about": "只取一条时，说得最具体的那条排第一",
+      "memories": [
+        {"label": "general", "text": "用户喜欢猫", "search": "猫 喜欢"},
+        {"label": "tuanzi", "text": "用户养了一只叫团子的橘猫，三岁了", "search": "团子 橘猫 猫 宠物"}
+      ],
+      "ask": {"queries": ["团子", "橘猫"], "limit": 1},
+      "expect": ["tuanzi"],
+      "reject": ["general"]
+    },
+    {
+      "id": "message_asking_about_the_past_recalls",
+      "about": "自动召回：问以前说过的事时，回复前就把相关的记忆放进请求",
+      "memories": [
+        {"label": "game", "key": "user:self.favorite_game", "text": "用户最喜欢的游戏是崩坏：星穹铁道", "search": "最喜欢 游戏 崩坏：星穹铁道",
+         "subject": "user:self", "name": "用户", "predicate": "favorite_game", "value": "崩坏：星穹铁道"}
+      ],
+      "ask": {"message": "我之前说我最喜欢什么游戏来着"},
+      "expect": ["game"]
+    },
+    {
+      "id": "message_without_recall_intent_recalls_nothing",
+      "about": "自动召回：闲聊不触发召回",
+      "memories": [
+        {"label": "weather", "text": "用户喜欢下雨天", "search": "下雨 天气 喜欢"}
+      ],
+      "ask": {"message": "今天天气不错"},
+      "reject": ["weather"]
+    }
+  ]
+}

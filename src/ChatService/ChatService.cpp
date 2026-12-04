@@ -108,11 +108,14 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     if (constraints != nullptr && !constraints->taskNote.empty())
         appendContextNote(bundle.request, constraints->taskNote);
 
+    RecallTrace automaticTrace;
     const std::string automaticRecall = this->memoryService.recallForMessage(
-        user_id, text, userMessageId);
+        user_id, text, userMessageId, &automaticTrace);
     if (!automaticRecall.empty())
     {
-        if (!attachRecallContext(bundle.request, automaticRecall))
+        if (attachRecallContext(bundle.request, automaticRecall))
+            resultReply.recalled = automaticTrace; // 真放进请求了才算她拿到（S3d）
+        else
             LOG_WARNING("自动召回证据注入失败：请求中没有 user 消息");
     }
     // 早前对话摘要与召回证据同一注入点，后注入以位于召回块之前；只改请求副本
@@ -169,6 +172,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     ToolLoopResult loop = runToolLoop(bundle.request.history, std::move(response), &this->tools,
                                       ToolContext{user_id, userMessageId, text, sharedScopeId}, hooks);
     resultReply.outbound_messages = std::move(loop.outbound_messages);
+    resultReply.toolRecalled = loop.recalled;
     if (loop.stop == ToolLoopStop::Cancelled || loop.stop == ToolLoopStop::ToolCancelled)
         return resultReply;
     if (loop.stop == ToolLoopStop::RoundLimit)

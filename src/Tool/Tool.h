@@ -5,6 +5,7 @@
 #include <vector>
 #include "ToolContext.h"
 #include "../Port/OutboundMessage.h"
+#include "../Port/RecallTrace.h"
 #include "../Port/UsageGuidance.h"
 
 struct ToolResult
@@ -15,6 +16,8 @@ struct ToolResult
     bool terminal = false;
     bool cancelled = false;
     bool suppress_text_reply = false;
+    // 这次调用召回到的条目（S3d 可追溯，ADR-039）；不召回的工具留空
+    RecallTrace recalled;
 };
 
 inline bool terminatesToolRound(const ToolResult &result)

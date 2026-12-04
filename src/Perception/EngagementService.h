@@ -267,9 +267,11 @@ private:
                                    const std::string &digest,
                                    std::int64_t compressedUpToTs,
                                    const std::string &moodLine) const;
+    // chosenSeqs（S3d 可追溯）：非空时接上召回到的消息的 seq
     std::string runContextRecall(const BotIdentity &bot, const nlohmann::json &arguments,
                                  std::uint64_t groupId,
-                                 const std::vector<std::int64_t> &shownSeqs) const;
+                                 const std::vector<std::int64_t> &shownSeqs,
+                                 std::vector<std::int64_t> *chosenSeqs = nullptr) const;
     // 冷启动每群状态（纯内存，重启即失）
     struct ColdState
     {

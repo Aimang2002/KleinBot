@@ -215,6 +215,7 @@ ToolLoopResult runToolLoop(std::vector<ChatMessage> &history, ChatResponse first
             history.push_back(std::move(toolMsg));
             if (!toolResult.context_content.empty())
                 result.context_annotations.push_back(toolResult.context_content);
+            result.recalled.merge(toolResult.recalled);
 
             if (hooks.honourTerminal)
             {

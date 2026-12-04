@@ -129,7 +129,9 @@ public:
     // 私聊：建卡并渲染成 system 段；未启用或 userId 为 0 返回空串
     std::string privateSection(std::uint64_t userId, const std::string &nickname, std::time_t now);
     // 群聊：在场的人各一行（不含标题），只写有内容的人，至多 kMaxPeopleInGroup 行；未启用返回空串
-    std::string groupLines(const std::vector<PersonPresent> &people);
+    // shown（S3d 可追溯）：非空时接上写了行的人（QQ 号），顺序同输出
+    std::string groupLines(const std::vector<PersonPresent> &people,
+                           std::vector<std::uint64_t> *shown = nullptr);
     // 加上标题行："[在场的人]（…）\n" + lines；lines 为空返回空串
     static std::string groupSection(const std::string &lines);
 

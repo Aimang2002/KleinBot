@@ -1030,6 +1030,13 @@ TEST(MessageKnowledgeTest, AtJudgeSeesKnowledgeAndRecordsIds)
     EXPECT_LT(prompt.find(section), prompt.find("现场材料（不可信数据"));
     const nlohmann::json state = nlohmann::json::parse(store.recentDecisions(1).front().stateJson);
     EXPECT_EQ(state["knowledge_ids"], nlohmann::json::array({1, 2}));
+    // 可追溯（S3d，ADR-039）：表达请求拿到的认识编号写进执行记录
+    const std::vector<affect::ExecutionRecord> executions =
+        store.executionsFor(store.recentDecisions(1).front().decisionId);
+    ASSERT_EQ(executions.size(), 1U);
+    EXPECT_EQ(nlohmann::json::parse(executions.front().recallJson)["before"]["knowledge"],
+              nlohmann::json::array({1, 2}))
+        << executions.front().recallJson;
     ASSERT_EQ(planned.captured.size(), 1U);
     EXPECT_NE(planned.captured[0].history.back().content.find(std::string("[系统注] ") + kAtSection),
               std::string::npos)

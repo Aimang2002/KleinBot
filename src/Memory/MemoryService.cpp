@@ -105,17 +105,17 @@ void MemoryService::enqueueTurn(uint64_t user_id, const std::string &userText,
 std::string MemoryService::recall(uint64_t user_id, const std::vector<std::string> &queries,
                                   std::size_t limit,
                                   const std::vector<StructuredFactQuery> &factQueries,
-                                  int64_t excludeConversationId)
+                                  int64_t excludeConversationId, RecallTrace *trace)
 {
     // 一次召回取一次配置快照
     const Live<MemoryOptions>::Snapshot options = config.get();
-    return recallWith(*options, user_id, queries, limit, factQueries, excludeConversationId);
+    return recallWith(*options, user_id, queries, limit, factQueries, excludeConversationId, trace);
 }
 
 std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t user_id,
                                       const std::vector<std::string> &queries, std::size_t limit,
                                       const std::vector<StructuredFactQuery> &factQueries,
-                                      int64_t excludeConversationId)
+                                      int64_t excludeConversationId, RecallTrace *trace)
 {
     const std::size_t recallLimit = options.recallLimit;
     const std::size_t effectiveLimit = limit == 0 ? recallLimit : std::min(limit, recallLimit);
@@ -184,11 +184,13 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
 
     std::ostringstream output;
     output << "按相关性排序的记忆与原始历史：\n";
+    RecallTrace found; // 返回了哪些条目（S3d 可追溯）
     for (const auto &entry : ranked)
     {
         if (entry.kind == RecallKind::RawConversation)
         {
             const auto &message = rawMessages[entry.index];
+            found.conversations.push_back(message.id);
             output << "- [原始对话/" << message.role << "] " << message.content << "\n";
             continue;
         }
@@ -196,6 +198,7 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         if (entry.kind == RecallKind::StructuredFact)
         {
             const auto &fact = facts[entry.index];
+            found.facts.push_back(factRef(user_id, fact.subject_key, fact.predicate));
             output << "- [结构化事实/" << fact.temporal << "] "
                    << fact.subject_name << " (" << fact.subject_key << ")."
                    << fact.predicate << " = " << fact.value_text;
@@ -223,6 +226,7 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         }
 
         const auto &memory = memories[entry.index];
+        found.memories.push_back(memory.id);
         output << "- [长期记忆/" << memory.memory_type << "] "
                << memory.canonical_text << "\n";
         auto evidence = conversationStore.loadByIdRange(
@@ -238,11 +242,13 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
             }
         }
     }
+    if (trace != nullptr)
+        trace->merge(found);
     return output.str();
 }
 
 std::string MemoryService::recallForMessage(uint64_t user_id, const std::string &text,
-                                            int64_t currentMessageId)
+                                            int64_t currentMessageId, RecallTrace *trace)
 {
     if (text.empty())
         return {};
@@ -261,7 +267,7 @@ std::string MemoryService::recallForMessage(uint64_t user_id, const std::string 
 
     // limit 传 0 = 按配置的 recall_limit
     const std::string result = recallWith(
-        *options, user_id, {text}, 0, factQueries, currentMessageId);
+        *options, user_id, {text}, 0, factQueries, currentMessageId, trace);
     if (result == "没有找到与这些检索词相关的长期记忆或原始对话。")
         return {};
     return result;

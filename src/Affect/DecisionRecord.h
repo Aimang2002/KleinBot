@@ -37,6 +37,9 @@ struct ExecutionRecord
     std::string actualText; // Klein 产生的文本；不复制群聊原文
     std::string outboundMessageId;
     std::string deviationReason;
+    // 可追溯（S3d，ADR-039）：这次回应拿到的条目编号，{"before":{…},"tools":{…}}（Port/RecallTrace.h）；
+    // 什么也没拿到、或没请求表达模型时为 "{}"
+    std::string recallJson = "{}";
 };
 
 // 反馈记录在 M3 生成；M1 先落合同与表。status 允许 known / unknown / pending。

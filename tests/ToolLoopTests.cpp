@@ -492,6 +492,32 @@ TEST_F(ToolLoopTest, LocalToolRunsThroughHookWithoutRegistry)
     EXPECT_EQ(history[2].content, "召回结果");
 }
 
+// 可追溯（S3d，ADR-039）：每个工具结果报出的召回条目合并进循环结果，跨趟去重
+TEST_F(ToolLoopTest, CollectsWhatToolsRecalledAcrossRounds)
+{
+    ScriptedModel model({toolResponse({call("2", "recall_context")}), textResponse("好")});
+    ToolLoopHooks hooks;
+    hooks.request = model.fn();
+    hooks.maxRounds = 3;
+    hooks.localToolNames = {"recall_context"};
+    int calls = 0;
+    hooks.runLocalTool = [&](const ResponseToolCall &)
+    {
+        ToolResult result = textResult("召回结果");
+        result.recalled.groupMessages =
+            calls++ == 0 ? std::vector<std::int64_t>{5, 6} : std::vector<std::int64_t>{6, 9};
+        return result;
+    };
+
+    std::vector<ChatMessage> history = freshHistory();
+    const ToolLoopResult result =
+        runToolLoop(history, toolResponse({call("1", "recall_context")}), nullptr, context, hooks);
+
+    EXPECT_EQ(result.stop, ToolLoopStop::Completed);
+    EXPECT_EQ(calls, 2);
+    EXPECT_EQ(result.recalled.groupMessages, (std::vector<std::int64_t>{5, 6, 9}));
+}
+
 TEST_F(ToolLoopTest, OfferedFilterAndNoKnownToolStop)
 {
     FakeTool *openTool = addTool("open", [](const std::string &, const ToolContext &)

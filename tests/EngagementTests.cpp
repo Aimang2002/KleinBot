@@ -3514,6 +3514,13 @@ TEST(EngagementKnowledgeTest, JudgeSeesKnowledgeBeforeMaterialAndRecordsIds)
 
     const nlohmann::json state = nlohmann::json::parse(store.recentDecisions(1).front().stateJson);
     EXPECT_EQ(state["knowledge_ids"], nlohmann::json::array({1, 2, 3}));
+    // 可追溯（S3d，ADR-039）：表达请求拿到的认识编号写进这一轮的执行记录
+    const std::vector<affect::ExecutionRecord> executions =
+        store.executionsFor(store.recentDecisions(1).front().decisionId);
+    ASSERT_EQ(executions.size(), 1U);
+    const nlohmann::json recalled = nlohmann::json::parse(executions.front().recallJson);
+    EXPECT_EQ(recalled["before"]["knowledge"], nlohmann::json::array({1, 2, 3})) << executions.front().recallJson;
+    EXPECT_FALSE(recalled.contains("tools")) << "这一轮没调召回工具";
 }
 
 // 计划 v2 生效：认识段在中性提问语与任务句之前；回复候选的发言者算在场，其余不在场的人不取

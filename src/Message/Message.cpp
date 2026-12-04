@@ -25,6 +25,7 @@
 #include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
 #include "../Application/NonTextLabels.h"
+#include "../Port/RecallTrace.h"
 #include <algorithm>
 #include <ctime>
 #include <iomanip>
@@ -190,9 +191,16 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		}
 		// 人物卡（ADR-032）：私聊里对方的卡片——QQ 号、昵称、是不是部署者由程序给出，其余是她自己记下的。
 		// 稳定文本，进 system（卡片改了才变一次）；长期记忆关着或没接线时不加，请求逐字不变
+		// 可追溯（S3d，ADR-039）：回复前放进请求的条目；回复后并上自动召回与工具召回，写进执行记录
+		RecallTrace recallBefore;
 		if (current_data.message_type != "group" && this->personCards != nullptr)
-			situationNote += this->personCards->privateSection(current_data.user_id,
+		{
+			const std::string privateCard = this->personCards->privateSection(current_data.user_id,
 				current_data.nickname, std::time(nullptr));
+			if (!privateCard.empty())
+				recallBefore.personCards.push_back(current_data.user_id);
+			situationNote += privateCard;
+		}
 		// 群聊收敛契约（T7b）：行为约束归 system（D13 分工）；静态常量保证
 		// 管理员群聊请求的 system 前缀逐字稳定，不影响供应商缓存命中
 		if (current_data.message_type == "group")
@@ -241,7 +249,10 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			groupCardLines = GroupCards::render(this->groupCards->load(current_data.group_id));
 			const std::string section = this->groupCards->section(current_data.group_id);
 			if (!section.empty())
+			{
 				tailNote += (tailNote.empty() ? "" : "\n") + section;
+				recallBefore.groupCards.push_back(current_data.group_id);
+			}
 		}
 		std::string peopleLines;
 		if (isGroup && this->personCards != nullptr && this->personCards->enabled())
@@ -254,13 +265,16 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 				for (const auto &[id, nickname] :
 					 this->groupContext->nicknamesOf(current_data.group_id, presentPeople))
 					people.push_back({id, nickname});
-			peopleLines = this->personCards->groupLines(people);
+			peopleLines = this->personCards->groupLines(people, &recallBefore.personCards);
 			const std::string section = PersonCards::groupSection(peopleLines);
 			if (!section.empty())
 				tailNote += (tailNote.empty() ? "" : "\n") + section;
 		}
 		if (!knowledge.replySection.empty())
+		{
 			tailNote += (tailNote.empty() ? "" : "\n") + knowledge.replySection;
+			recallBefore.knowledge = knowledge.replyIds;
+		}
 		const std::string triggerMessageId = !current_data.message_id_raw.empty()
 			? current_data.message_id_raw
 			: std::to_string(current_data.message_id);
@@ -368,6 +382,10 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			execution.status = (!textWillSend && chatReply.outbound_messages.empty())
 				? "skipped" : "queued";
 			execution.actualText = planInEffect ? llm_text : chatReply.text;
+			// 可追溯（S3d，ADR-039）：回复前放进请求的（含自动召回）与她在工具里查到的
+			RecallTrace given = recallBefore;
+			given.merge(chatReply.recalled);
+			execution.recallJson = recallJson(given, chatReply.toolRecalled);
 			// 生效期：她没有开口（[不回应] 或空回复）即与 reply 计划不符
 			const char *const actualAction =
 				(textWillSend || !chatReply.outbound_messages.empty()) ? "reply" : "no_reply";

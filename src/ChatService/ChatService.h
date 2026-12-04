@@ -11,6 +11,7 @@
 #include "../Port/ChatRequest.h"
 #include "../Application/ContextDigest.h"
 #include "../utils/Live.h"
+#include "../Port/RecallTrace.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,6 +27,9 @@ struct ChatReply
     // 结构核对（经历层 E1，constraints->lengthTier 非空时）的偏差："reply_check:…"；空 = 无偏差。
     // 核对不发时 text 为空、这里写原因
     std::string checkDeviation;
+    // 可追溯（S3d，ADR-039）：回复前自动召回放进请求的条目，与她在工具里查到的条目；调用方并进执行记录
+    RecallTrace recalled;
+    RecallTrace toolRecalled;
 };
 
 class ChatService

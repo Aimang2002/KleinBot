@@ -70,6 +70,25 @@ DecisionStore::DecisionStore(std::string dbPath) : path(std::move(dbPath))
 {
 }
 
+namespace
+{
+bool hasColumn(sqlite3 *db, const char *table, const char *column)
+{
+    const std::string sql = std::string("PRAGMA table_info(") + table + ");";
+    sqlite3_stmt *statement = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
+        return false;
+    bool found = false;
+    while (!found && sqlite3_step(statement) == SQLITE_ROW)
+    {
+        const unsigned char *name = sqlite3_column_text(statement, 1);
+        found = name != nullptr && std::string(reinterpret_cast<const char *>(name)) == column;
+    }
+    sqlite3_finalize(statement);
+    return found;
+}
+} // namespace
+
 bool DecisionStore::open()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -114,7 +133,8 @@ bool DecisionStore::open()
         " status TEXT NOT NULL,"
         " actual_text TEXT NOT NULL DEFAULT '',"
         " outbound_message_id TEXT NOT NULL DEFAULT '',"
-        " deviation_reason TEXT NOT NULL DEFAULT '');"
+        " deviation_reason TEXT NOT NULL DEFAULT '',"
+        " recall_json TEXT NOT NULL DEFAULT '{}');"
         "CREATE INDEX IF NOT EXISTS idx_affect_executions_decision"
         " ON affect_executions(decision_id);"
         "CREATE TABLE IF NOT EXISTS affect_feedback ("
@@ -131,6 +151,19 @@ bool DecisionStore::open()
     if (sqlite3_exec(db, ddl, nullptr, nullptr, &error) != SQLITE_OK)
     {
         LOG_ERROR("决策记录建表失败：" + std::string(error ? error : "?"));
+        sqlite3_free(error);
+        sqlite3_close(db);
+        db = nullptr;
+        return false;
+    }
+    // 可追溯（S3d，ADR-039）：之前建的执行表没有 recall_json，补上这一列（旧行是 '{}'）
+    error = nullptr;
+    if (!hasColumn(db, "affect_executions", "recall_json") &&
+        sqlite3_exec(db,
+                     "ALTER TABLE affect_executions ADD COLUMN recall_json TEXT NOT NULL DEFAULT '{}';",
+                     nullptr, nullptr, &error) != SQLITE_OK)
+    {
+        LOG_ERROR("决策记录补列失败：" + std::string(error ? error : "?"));
         sqlite3_free(error);
         sqlite3_close(db);
         db = nullptr;
@@ -221,8 +254,8 @@ bool DecisionStore::appendExecution(const ExecutionRecord &record, std::string *
     const char *sql =
         "INSERT OR IGNORE INTO affect_executions"
         " (execution_id, decision_id, created_at, status, actual_text,"
-        "  outbound_message_id, deviation_reason)"
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);";
+        "  outbound_message_id, deviation_reason, recall_json)"
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);";
     sqlite3_stmt *statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)
     {
@@ -236,7 +269,8 @@ bool DecisionStore::appendExecution(const ExecutionRecord &record, std::string *
               bindText(statement, 4, record.status) &&
               bindText(statement, 5, record.actualText) &&
               bindText(statement, 6, record.outboundMessageId) &&
-              bindText(statement, 7, record.deviationReason);
+              bindText(statement, 7, record.deviationReason) &&
+              bindText(statement, 8, record.recallJson.empty() ? std::string("{}") : record.recallJson);
     if (!ok || sqlite3_step(statement) != SQLITE_DONE)
     {
         setError(error, std::string("执行写入失败：") + sqlite3_errmsg(db));
@@ -365,6 +399,7 @@ ExecutionRecord readExecution(sqlite3_stmt *statement)
     record.actualText = columnText(statement, 4);
     record.outboundMessageId = columnText(statement, 5);
     record.deviationReason = columnText(statement, 6);
+    record.recallJson = columnText(statement, 7);
     return record;
 }
 } // namespace
@@ -377,7 +412,7 @@ std::optional<ExecutionRecord> DecisionStore::findExecution(const std::string &e
     std::lock_guard<std::mutex> lock(mutex);
     const char *sql =
         "SELECT execution_id, decision_id, created_at, status, actual_text,"
-        " outbound_message_id, deviation_reason"
+        " outbound_message_id, deviation_reason, recall_json"
         " FROM affect_executions WHERE execution_id=?1 LIMIT 1;";
     sqlite3_stmt *statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)
@@ -444,7 +479,7 @@ std::optional<ExecutionRecord> DecisionStore::findExecutionByOutboundMessageId(
     // outbound_message_id 可能是逗号列表（分段投递），任一段命中即可
     const char *sql =
         "SELECT execution_id, decision_id, created_at, status, actual_text,"
-        " outbound_message_id, deviation_reason"
+        " outbound_message_id, deviation_reason, recall_json"
         " FROM affect_executions"
         " WHERE instr(','||outbound_message_id||',', ','||?1||',')>0"
         " ORDER BY created_at DESC, execution_id DESC LIMIT 1;";
@@ -470,7 +505,7 @@ std::optional<ExecutionRecord> DecisionStore::latestExecution(std::uint64_t grou
     // 群：按群匹配（@ 回复与主动轮的 user_id 不同，只看群）；私聊：group_id=0 且本人
     const char *sql =
         "SELECT e.execution_id, e.decision_id, e.created_at, e.status, e.actual_text,"
-        " e.outbound_message_id, e.deviation_reason"
+        " e.outbound_message_id, e.deviation_reason, e.recall_json"
         " FROM affect_executions e JOIN affect_decisions d ON d.decision_id=e.decision_id"
         " WHERE e.created_at>=?3 AND e.status<>'skipped'"
         " AND ((?1<>0 AND d.group_id=?1) OR (?1=0 AND d.group_id=0 AND d.user_id=?2))"
@@ -691,7 +726,7 @@ std::vector<ExecutionRecord> DecisionStore::executionsFor(const std::string &dec
     std::lock_guard<std::mutex> lock(mutex);
     const char *sql =
         "SELECT execution_id, decision_id, created_at, status, actual_text,"
-        " outbound_message_id, deviation_reason"
+        " outbound_message_id, deviation_reason, recall_json"
         " FROM affect_executions WHERE decision_id=?1 ORDER BY created_at ASC, execution_id ASC;";
     sqlite3_stmt *statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)
