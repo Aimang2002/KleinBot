@@ -50,6 +50,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <optional>
 #include <mutex>
 #include <set>
 #include <string>
@@ -103,26 +104,47 @@ struct ReflectionReport
     std::int64_t backlogId = 0; // 没成时存进学习积压的编号，或这次补上的那一条（ADR-037）
 };
 
-// 一次整理的结果（ADR-041；日志与测试用，没有正文）
+// 出方案或执行方案的结果（ADR-041；日志、工具回复与测试用，没有正文）
 struct ConsolidationReport
 {
-    bool ran = false;         // 调过模型
-    std::string skipped;      // 没整理成的原因（空 = 整理了）
-    std::string runId;        // 账本里这次整理的运行号（按它可以整体回滚）
+    bool ran = false;         // 调过模型（只有出方案会调）
+    std::string skipped;      // 没成的原因（空 = 出了方案 / 执行了）
+    std::string runId;        // 执行时：账本里这次整理的运行号（按它可以单独撤回）
     std::string modelLabel;
-    std::size_t entries = 0;  // 交给她看的条目
-    std::size_t merged = 0;   // 合并、改写出来的新条目
+    std::size_t entries = 0;  // 出方案时交给她看的条目
+    std::size_t merged = 0;   // 合并、改写出来的新条目（出方案时是方案里的，执行时是写成的）
     std::size_t retired = 0;  // 放下的旧条目（并进新条目的 + 她直接放下的）
     std::size_t rejected = 0; // 没收的合并与放下
     long latencyMs = 0;
 };
 
-// 一次手动整理请求的结果（tidy_guidance 的回复用）
+// 一次出方案请求的结果（tidy_guidance 的回复用）
 struct ConsolidationRequest
 {
     bool scheduled = false;   // 这次排上了
     bool busy = false;        // 已经有一次排着或正在进行（这次没再排）
     bool unavailable = false; // affect 关着、账本打不开、工作线程没起或服务已停
+};
+
+// 现在的方案（给部署者看的）
+struct ProposalView
+{
+    enum class State
+    {
+        None,    // 没有方案
+        Running, // 正在出（排着队或模型还没回）
+        Ready,   // 有一份，text 是排好版的方案
+        Failed   // 上一次没出成，text 是原因
+    };
+    State state = State::None;
+    std::string text;
+};
+
+// 撤回上一次整理的结果
+struct ConsolidationUndo
+{
+    bool found = false;      // 有可撤回的整理（执行过、还没撤过）
+    std::size_t changed = 0; // 恢复 / 撤回的条目数
 };
 
 class ReflectionService
@@ -185,12 +207,26 @@ public:
 
     // 整理（经历层 S5，ADR-041）：把在用的、不是教导的做法（全局的与早先挂在某个群上的 habit）连同检验记录
     // 交给她理一遍，合并、改写成全局模板或放下；关于群、关于人的旧条目与教导的不动。没有自动调度，只由部署者
-    // 经 tidy_guidance 触发；和回想共用工作线程，一次只排一个。模型没成或输出不可用时什么都不改、不进积压
+    // 经 tidy_guidance 触发。分两步，中间隔着部署者：
+    //   1. 出方案（requestConsolidation 排队 → 工作线程 proposeNow）：调模型、核对形状，方案只存在内存里，
+    //      账本不动。模型没成或输出不可用时没有方案、不进积压；
+    //   2. 执行（applyProposal）：只有方案给部署者看过（showProposal）、而且是在更晚的一轮对话里才执行——
+    //      护栏在代码里，不靠她自觉。执行不调模型，直接把方案写进账本（一个事务、一个运行号）。
+    // 执行过的那一次可以撤回（undoLastConsolidation），只撤最近一次、只能撤一次。
     ConsolidationRequest requestConsolidation();
-    // 同步执行一次整理（工作线程调用；测试直接调）
-    ConsolidationReport consolidateNow();
-    // 上次整理成的时刻与运行号存在 perception_meta 的这个键下（JSON：last_run、run_id）
+    // 同步出一份方案（工作线程调用；测试直接调）。新方案取代旧的
+    ConsolidationReport proposeNow();
+    // 现在的方案；Ready 时记下“在哪一轮给部署者看的”（messageId = 那一轮用户消息的编号，0 = 认不出）
+    ProposalView showProposal(std::int64_t messageId);
+    // 执行方案：没有方案 / 没给部署者看过 / 就是给他看的那一轮（或认不出是哪一轮）时不执行，skipped 写原因
+    ConsolidationReport applyProposal(std::int64_t messageId);
+    // 作废方案；返回有没有方案可作废
+    bool discardProposal();
+    ConsolidationUndo undoLastConsolidation();
+    // 上次执行的时刻与运行号存在 perception_meta 的这个键下（JSON：last_run、run_id；撤回后 run_id 清空）
     static constexpr const char *kConsolidationMetaKey = "affect.consolidation";
+    // 方案放这么久没执行就作废：账本可能早就变了
+    static constexpr std::int64_t kProposalTtlSeconds = 24 * 3600;
 
     // 此刻该自动回想的群（测试观测；pump 用它）
     std::vector<std::uint64_t> dueGroups(std::int64_t now);
@@ -268,7 +304,23 @@ private:
     std::deque<Job> queue;
     std::set<std::uint64_t> queued;
     bool replayQueued = false; // 已排了一次补积压（还没跑完）
-    bool consolidateQueued = false; // 已排了一次整理（还没跑完）
+    bool consolidateQueued = false; // 已排了一次出方案（还没跑完）
+
+    // 整理的方案（只在内存里，重启就没了）：账本的改动 + 给部署者看的文字
+    struct Proposal
+    {
+        std::int64_t createdAt = 0;
+        std::string modelLabel;
+        std::vector<KnowledgeChange> changes;
+        std::vector<std::size_t> sources; // 与 changes 一一对应：这处成了的话放下几条旧的
+        std::string text;
+        bool shown = false;
+        std::int64_t shownInMessage = 0;
+    };
+    std::vector<std::string> bufferNicknames() const; // 各个有过决策的群的缓冲里出现过的昵称（挡正文写人）
+    mutable std::mutex proposalMutex;
+    std::optional<Proposal> proposal;
+    std::string proposalFailure; // 上一次没出成方案的原因（出成了或作废后清空）
     std::thread worker;
     bool started = false;
     bool stopping = false;

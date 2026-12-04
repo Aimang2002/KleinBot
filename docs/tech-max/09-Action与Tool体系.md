@@ -220,7 +220,13 @@ ToolResult{
 - 没指定：“安排了 N 个群的回想，在后台进行。”，有群已在回想或排队时接一句“另有 M 个群已经在回想或排着队，不用再安排。”（一个也没新排上时开头是“没有新安排的群。”）；什么都没有时“眼下没有待回想的经历。”；
 - affect 关着、账本打不开或回想服务已停止：“回想眼下用不了，这次没安排。”。
 
-**ConsolidateAction `tidy_guidance`（经历层 S5，ADR-041）**：`src/Action/ConsolidateAction.h/.cpp`，没有参数。开放规则、`bind` 的要求与 `reflect_now` 相同。执行只调 `ReflectionService::requestConsolidation` 往回想队列里排一次整理（[卷23 附：整理](23-观察通道与话题会话.md#附整理经历层-s5adr-041)），和回想共用工作线程，一次只排一个；整理没有自动调度，这个工具是唯一的入口。回复：排上时“安排了一次整理，在后台进行；结果之后用 review_guidance 翻看。”；已经有一次排着或正在进行时“已经有一次整理排着或正在进行，不用再安排；结果之后用 review_guidance 翻看。”；affect 关着、账本打不开、工作线程没起或服务已停止时“整理眼下用不了，这次没安排。”。
+**ConsolidateAction `tidy_guidance`（经历层 S5，ADR-041）**：`src/Action/ConsolidateAction.h/.cpp`。参数 `{step?}` ∈ propose / show / apply / discard / undo，不填 = propose；别的值回“step 只能是 propose / show / apply / discard / undo。”。开放规则、`bind` 的要求与 `reflect_now` 相同。整理没有自动调度，这个工具是唯一的入口；各步对应 `ReflectionService` 的一个方法（[卷23 附：整理](23-观察通道与话题会话.md#附整理经历层-s5adr-041)）：
+
+- `propose`（`requestConsolidation`）：排上时“安排了一次整理，正在后台出方案，账本没有动；出来之后用 show 给部署者看。”；已经有一次在出时“已经有一次整理在出方案，不用再安排；出来之后用 show 给部署者看。”；affect 关着、账本打不开、工作线程没起或服务已停止时“整理眼下用不了，这次没安排。”。
+- `show`（`showProposal(这一轮用户消息的编号)`）：有方案时把排好版的方案作为这一轮的回复**原样发出**（`terminal=true`，这是本工具唯一结束工具轮的一步），并记下是在哪一轮给部署者看的；还在出时“方案还在出，等一会儿再看。”；上一次没出成时“上一次没出成方案：<原因>。可以再出一次。”；没有时“现在没有整理方案。”。
+- `apply`（`applyProposal(这一轮用户消息的编号)`）：成了回“执行了：合并或改写出 N 条，放下旧的 M 条，没收 K 处。”；没有方案、方案没给部署者看过、或就是给他看的那一轮时不执行并说明原因。
+- `discard`（`discardProposal`）：“方案作废了，账本没有动。”或“现在没有整理方案。”。
+- `undo`（`undoLastConsolidation`）：“上一次整理撤回了，N 条恢复成整理之前的样子。”或“没有可以撤回的整理。”。
 
 `terminal=false`，回复由她自己说；结果之后用 `review_guidance` 翻看。没有使用规则。
 
@@ -263,7 +269,7 @@ ToolResult{
 | review_guidance | scope / id | false | 同上 |
 | forget_guidance | id / scope | false | 同上 |
 | reflect_now | group | false | 同上（ADR-030）；回想服务已接线 |
-| tidy_guidance | （无） | false | 同上（ADR-041）；回想服务已接线 |
+| tidy_guidance | step | 只有 show 出方案时为 true | 同上（ADR-041）；回想服务已接线 |
 | update_person_card | slot + value + user + index | false | 所有人；长期记忆开着时开放，会话轮也开放（ADR-032） |
 | update_group_card | attribute + value | false | 所有人；只在群聊开放、长期记忆开着时，会话轮也开放（ADR-036） |
 

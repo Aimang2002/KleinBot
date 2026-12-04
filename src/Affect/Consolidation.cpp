@@ -68,6 +68,39 @@ std::int64_t idOf(const nlohmann::json &value)
 }
 } // namespace
 
+std::string consolidationProposalText(const std::vector<ProposalItem> &items)
+{
+    std::size_t merges = 0;
+    std::size_t rewrites = 0;
+    std::size_t retires = 0;
+    for (const ProposalItem &item : items)
+        ++(item.retire ? retires : item.sources.size() > 1 ? merges : rewrites);
+    std::string text = "整理方案，共 " + std::to_string(items.size()) + " 处（合并 " + std::to_string(merges) +
+                       "、改写 " + std::to_string(rewrites) + "、放下 " + std::to_string(retires) +
+                       "）。还没有执行，账本没有动。\n";
+    std::size_t number = 0;
+    for (const ProposalItem &item : items)
+    {
+        text += "\n" + std::to_string(++number) + ". ";
+        if (item.retire)
+        {
+            for (const auto &[id, source] : item.sources)
+                text += "放下 #" + std::to_string(id) + "：" + source;
+            if (!item.why.empty())
+                text += "（" + item.why + "）";
+            continue;
+        }
+        text += item.sources.size() > 1 ? "合并" : "改写";
+        for (const auto &source : item.sources)
+            text += " #" + std::to_string(source.first);
+        text += " → " + item.text;
+        for (const auto &[id, source] : item.sources)
+            text += "\n   #" + std::to_string(id) + "：" + source;
+    }
+    text += "\n\n要执行就告诉我执行；不要就告诉我作废。执行之后觉得不对，还可以把这一次整理撤回。";
+    return text;
+}
+
 std::string consolidationSystemPrompt()
 {
     return kSystemPrompt;

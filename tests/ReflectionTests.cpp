@@ -635,9 +635,9 @@ TEST(ReflectionTest, ReplayedBacklogKeepsWhichKnowledgeWasInUse)
 
 // ---------- 整理（S5，ADR-041）----------
 
-// 把做法类的条目（全局的与挂在某个群上的 habit）连同检验记录交给她，合并、改写成全局模板或放下；
-// 关于群、关于人的条目和教导的不交给她动
-TEST(ConsolidationTest, MergesRewritesAndRetiresHabitsButLeavesFactsAndTeachingAlone)
+// 先出方案：把做法类的条目（全局的与挂在某个群上的 habit）连同检验记录交给她，她给出合并、改写与放下；
+// 方案只存着，账本不动。部署者看过、隔了一轮之后才能执行；执行完还能把这一次整理撤回
+TEST(ConsolidationTest, ProposesFirstAndAppliesOnlyAfterTheDeployerHasSeenIt)
 {
     Harness harness;
     const std::string path = harness.directory.path() + "/conversation.db";
@@ -661,13 +661,17 @@ TEST(ConsolidationTest, MergesRewritesAndRetiresHabitsButLeavesFactsAndTeachingA
         {"retires", {{{"id", d}, {"why", "说不清"}}, {{"id", taught}}}}} // 教导的放不下
         .dump();
 
-    const affect::ConsolidationReport report = harness.service.consolidateNow();
-    ASSERT_TRUE(report.ran) << report.skipped;
-    EXPECT_EQ(report.entries, 5u) << "a b c d 与 fine；关于群、人的和教导的不在待整理的里面";
-    EXPECT_EQ(report.merged, 2u);
-    EXPECT_EQ(report.retired, 4u) << "a b c 并入了新的，d 放下";
-    EXPECT_EQ(report.rejected, 3u);
-    EXPECT_FALSE(report.runId.empty());
+    EXPECT_EQ(harness.service.showProposal(1).state, affect::ProposalView::State::None);
+    const affect::ConsolidationReport proposed = harness.service.proposeNow();
+    ASSERT_TRUE(proposed.ran) << proposed.skipped;
+    EXPECT_EQ(proposed.entries, 5u) << "a b c d 与 fine；关于群、人的和教导的不在待整理的里面";
+    EXPECT_EQ(proposed.merged, 2u);
+    EXPECT_EQ(proposed.retired, 4u) << "a b c 并入新的，d 放下";
+    EXPECT_EQ(proposed.rejected, 3u);
+    // 账本一条都没动
+    for (const std::int64_t id : {a, b, c, d, fine})
+        EXPECT_EQ(harness.ledger.find(id)->status, "active");
+    EXPECT_EQ(harness.ledger.recallPool(kGroup).size(), 8u);
 
     // prompt：待整理的带编号、范围与检验记录；教导的单列、只供对照；关于群和人的不出现
     const std::string &prompt = harness.users.back();
@@ -678,7 +682,31 @@ TEST(ConsolidationTest, MergesRewritesAndRetiresHabitsButLeavesFactsAndTeachingA
     EXPECT_EQ(prompt.find("阿青说话直"), std::string::npos);
     EXPECT_NE(harness.systems.back().find("\"merges\":[{\"from\":[0]"), std::string::npos);
 
-    // 账本：两条新的全局模板，旧的放下并记下去向；没收的原样留着
+    // 没给部署者看过：不能执行
+    EXPECT_EQ(harness.service.applyProposal(7).skipped, "方案还没给部署者看过");
+    // 给他看：原样的方案（编号、原文、新的正文），由代码排版
+    const affect::ProposalView view = harness.service.showProposal(7);
+    ASSERT_EQ(view.state, affect::ProposalView::State::Ready);
+    EXPECT_NE(view.text.find("共 3 处（合并 1、改写 1、放下 1）"), std::string::npos);
+    EXPECT_NE(view.text.find("合并 #" + std::to_string(a) + " #" + std::to_string(b) + " → 当我想发长段分析时，我先说短的一句"),
+              std::string::npos);
+    EXPECT_NE(view.text.find("#" + std::to_string(a) + "：我在群里发长段分析时多半没人接"), std::string::npos);
+    EXPECT_NE(view.text.find("改写 #" + std::to_string(c) + " → 当我要离场时，我安静走开"), std::string::npos);
+    EXPECT_NE(view.text.find("放下 #" + std::to_string(d) + "：这条说不清是什么做法（说不清）"), std::string::npos);
+    EXPECT_EQ(view.text.find("闲聊"), std::string::npos) << "没收的不在方案里";
+    // 同一轮里看完就执行：不行，要等部署者回话
+    EXPECT_EQ(harness.service.applyProposal(7).skipped, "方案是这一轮才给部署者看的");
+    EXPECT_EQ(harness.service.applyProposal(0).skipped, "方案是这一轮才给部署者看的") << "认不出是哪一轮也不执行";
+    EXPECT_EQ(harness.ledger.find(a)->status, "active");
+
+    // 下一轮：执行
+    harness.now += kMinute;
+    const affect::ConsolidationReport applied = harness.service.applyProposal(8);
+    EXPECT_TRUE(applied.skipped.empty()) << applied.skipped;
+    EXPECT_EQ(applied.merged, 2u);
+    EXPECT_EQ(applied.retired, 4u);
+    EXPECT_EQ(applied.rejected, 0u);
+    EXPECT_FALSE(applied.runId.empty());
     std::vector<std::string> active;
     for (const affect::RecalledKnowledge &item : harness.ledger.recallPool(kGroup))
         active.push_back(item.entry.text);
@@ -689,36 +717,96 @@ TEST(ConsolidationTest, MergesRewritesAndRetiresHabitsButLeavesFactsAndTeachingA
     EXPECT_EQ(active, expected);
     for (const std::int64_t id : {a, b, c, d})
         EXPECT_EQ(harness.ledger.find(id)->status, "retired");
-    EXPECT_EQ(harness.ledger.history(a).front().runId, report.runId);
+    EXPECT_EQ(harness.ledger.history(a).front().runId, applied.runId);
+    // 方案用掉了
+    EXPECT_EQ(harness.service.applyProposal(9).skipped, "没有整理方案");
+    EXPECT_EQ(harness.service.showProposal(9).state, affect::ProposalView::State::None);
 
-    // 整个一次整理可以按运行号撤掉
-    ASSERT_TRUE(harness.ledger.rollbackBefore(report.runId).ok);
+    // 撤回上一次整理：只动那一次碰过的条目；只能撤一次
+    const std::int64_t later = harness.learn("当有人问好时，我回一句");
+    const affect::ConsolidationUndo undone = harness.service.undoLastConsolidation();
+    EXPECT_TRUE(undone.found);
+    EXPECT_EQ(undone.changed, 6u) << "四条旧的回来，两条新的撤回";
     for (const std::int64_t id : {a, b, c, d})
         EXPECT_EQ(harness.ledger.find(id)->status, "active");
+    EXPECT_EQ(harness.ledger.find(later)->status, "active");
+    EXPECT_FALSE(harness.service.undoLastConsolidation().found) << "已经撤过了";
     (void)person;
 }
 
-TEST(ConsolidationTest, NothingToTidyOrModelSilenceChangesNothing)
+// 出了方案之后账本变了（她在回想里放下了其中一条）：执行时那一处不收，其余照常
+TEST(ConsolidationTest, StaleItemsAreDroppedAtApplyAndProposalsCanBeDiscardedOrExpire)
 {
     Harness harness;
-    EXPECT_EQ(harness.service.consolidateNow().skipped, "没有可整理的条目");
+    const std::int64_t a = harness.learn("当别人说加班累时，我先接一句体谅");
+    const std::int64_t b = harness.learn("当有人喊累时，我先体谅一句");
+    const std::int64_t c = harness.learn("当有人晒吃的时，我夸一句");
+    const std::string reply = nlohmann::json{
+        {"merges", {{{"from", {a, b}}, {"text", "当有人喊累时，我先接一句体谅"}, {"search_text", "累 加班 体谅"}}}},
+        {"retires", {{{"id", c}, {"why", "用不上"}}}}}
+        .dump();
+    harness.reply = reply;
+    ASSERT_TRUE(harness.service.proposeNow().skipped.empty());
+    ASSERT_EQ(harness.service.showProposal(1).state, affect::ProposalView::State::Ready);
+    // 作废：账本不动，方案没了
+    EXPECT_TRUE(harness.service.discardProposal());
+    EXPECT_FALSE(harness.service.discardProposal());
+    EXPECT_EQ(harness.service.applyProposal(2).skipped, "没有整理方案");
+
+    // 再出一份；其间 b 被放下了
+    ASSERT_TRUE(harness.service.proposeNow().skipped.empty());
+    ASSERT_EQ(harness.service.showProposal(3).state, affect::ProposalView::State::Ready);
+    affect::KnowledgeChange retire;
+    retire.op = "retire";
+    retire.targetId = b;
+    retire.evidence = {"decision:seed"};
+    affect::KnowledgeRunContext context;
+    context.origin = "reflection";
+    context.groupId = kGroup;
+    context.evidenceExists = [](const std::string &) { return true; };
+    ASSERT_EQ(harness.ledger.apply({retire}, context).written.size(), 1u);
+    const affect::ConsolidationReport applied = harness.service.applyProposal(4);
+    EXPECT_EQ(applied.merged, 0u);
+    EXPECT_EQ(applied.retired, 1u) << "c 照常放下";
+    EXPECT_EQ(applied.rejected, 1u) << "合并里有一条已经不在用了";
+    EXPECT_EQ(harness.ledger.find(a)->status, "active");
+    EXPECT_EQ(harness.ledger.find(c)->status, "retired");
+
+    // 放了一天的方案作废：账本可能早就变了
+    harness.reply = nlohmann::json{{"retires", {{{"id", a}}}}}.dump();
+    ASSERT_TRUE(harness.service.proposeNow().skipped.empty());
+    ASSERT_EQ(harness.service.showProposal(5).state, affect::ProposalView::State::Ready);
+    harness.now += 25 * kHour;
+    EXPECT_EQ(harness.service.applyProposal(6).skipped, "没有整理方案");
+    EXPECT_EQ(harness.ledger.find(a)->status, "active");
+}
+
+TEST(ConsolidationTest, NothingToTidyOrModelSilenceLeavesNoProposal)
+{
+    Harness harness;
+    EXPECT_EQ(harness.service.proposeNow().skipped, "没有可整理的条目");
     EXPECT_TRUE(harness.users.empty()) << "没有条目时不调模型";
 
     const std::int64_t habit = harness.learn("当别人说加班累时，我先接一句体谅");
     harness.reply.clear();
-    const affect::ConsolidationReport silent = harness.service.consolidateNow();
+    const affect::ConsolidationReport silent = harness.service.proposeNow();
     EXPECT_TRUE(silent.ran);
     EXPECT_EQ(silent.skipped, "模型没有返回");
+    const affect::ProposalView failed = harness.service.showProposal(1);
+    EXPECT_EQ(failed.state, affect::ProposalView::State::Failed);
+    EXPECT_EQ(failed.text, "模型没有返回");
     harness.reply = "好的，我整理过了";
-    const affect::ConsolidationReport garbage = harness.service.consolidateNow();
-    EXPECT_EQ(garbage.skipped, "输出不可用");
+    EXPECT_EQ(harness.service.proposeNow().skipped, "输出不可用");
+    harness.reply = "{\"merges\":[],\"retires\":[]}";
+    EXPECT_EQ(harness.service.proposeNow().skipped, "没有要动的") << "她看过觉得不用动：不留方案";
+    EXPECT_EQ(harness.service.applyProposal(2).skipped, "没有整理方案");
     EXPECT_EQ(harness.ledger.history(habit).size(), 1u);
 
     harness.affect.set(AffectOptions{false, "judge", false, ""});
-    EXPECT_EQ(harness.service.consolidateNow().skipped, "affect 关着");
+    EXPECT_EQ(harness.service.proposeNow().skipped, "affect 关着");
 }
 
-TEST(ConsolidationTest, ToolSchedulesOnTheWorkerThreadOnlyInManagerPrivate)
+TEST(ConsolidationTest, ToolWalksProposeShowApplyUndoOnlyInManagerPrivate)
 {
     Harness harness;
     ConsolidateAction action(harness.affect);
@@ -731,8 +819,16 @@ TEST(ConsolidationTest, ToolSchedulesOnTheWorkerThreadOnlyInManagerPrivate)
 
     ActionContext context;
     context.user_id = kManager;
+    context.user_message_id = 10;
+    const auto run = [&action, &context](const char *step)
+    { return action.execute(nlohmann::json{{"step", step}}, context); };
     EXPECT_EQ(action.execute(nlohmann::json::object(), context).content, "整理眼下用不了，这次没安排。")
-        << "工作线程没起";
+        << "工作线程没起；不填 step 就是出方案";
+    EXPECT_EQ(run("show").content, "现在没有整理方案。");
+    EXPECT_EQ(run("apply").content, "现在没有整理方案，没有执行。");
+    EXPECT_EQ(run("discard").content, "现在没有整理方案。");
+    EXPECT_EQ(run("undo").content, "没有可以撤回的整理。");
+    EXPECT_EQ(run("别的").content, "step 只能是 propose / show / apply / discard / undo。");
 
     const std::int64_t a = harness.learn("当别人说加班累时，我先接一句体谅");
     const std::int64_t b = harness.learn("当有人喊累时，我先体谅一句");
@@ -740,18 +836,39 @@ TEST(ConsolidationTest, ToolSchedulesOnTheWorkerThreadOnlyInManagerPrivate)
         {"merges", {{{"from", {a, b}}, {"text", "当有人喊累时，我先接一句体谅"}, {"search_text", "累 加班 体谅"}}}}}
         .dump();
     harness.service.start();
-    const ActionResult scheduled = action.execute(nlohmann::json::object(), context);
+    const ActionResult scheduled = run("propose");
     EXPECT_NE(scheduled.content.find("安排了一次整理"), std::string::npos);
     EXPECT_FALSE(scheduled.terminal);
-    for (int waited = 0; waited < 200 && harness.ledger.find(a)->status != "retired"; ++waited)
+    for (int waited = 0; waited < 200 && harness.service.showProposal(0).state != affect::ProposalView::State::Ready; ++waited)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    harness.service.shutdown();
+    EXPECT_EQ(harness.ledger.find(a)->status, "active") << "出方案不动账本";
+
+    // 看方案：原样发给部署者（terminal），不经她转述
+    context.user_message_id = 11;
+    const ActionResult shown = run("show");
+    EXPECT_TRUE(shown.terminal);
+    EXPECT_NE(shown.content.find("合并 #" + std::to_string(a) + " #" + std::to_string(b)), std::string::npos);
+    EXPECT_NE(shown.content.find("还没有执行"), std::string::npos);
+    // 同一轮里接着执行：挡下
+    const ActionResult early = run("apply");
+    EXPECT_EQ(early.content, "方案是这一轮才给部署者看的，要等他看过、回了话才能执行。这次没有执行。");
+    EXPECT_FALSE(early.terminal);
+    EXPECT_EQ(harness.ledger.find(a)->status, "active");
+    // 下一轮：执行
+    context.user_message_id = 12;
+    EXPECT_EQ(run("apply").content, "执行了：合并或改写出 1 条，放下旧的 2 条，没收 0 处。");
     EXPECT_EQ(harness.ledger.find(a)->status, "retired");
     EXPECT_EQ(harness.ledger.find(b)->status, "retired");
-    harness.service.shutdown();
+    // 撤回
+    context.user_message_id = 13;
+    EXPECT_EQ(run("undo").content, "上一次整理撤回了，3 条恢复成整理之前的样子。");
+    EXPECT_EQ(harness.ledger.find(a)->status, "active");
+    EXPECT_EQ(run("undo").content, "没有可以撤回的整理。");
 
     harness.affect.set(AffectOptions{false, "judge", false, ""});
     EXPECT_FALSE(action.available());
-    EXPECT_EQ(action.execute(nlohmann::json::object(), context).content, "功能未开启");
+    EXPECT_EQ(run("show").content, "功能未开启");
 }
 
 TEST(ConsolidationParseTest, ReadsMergesAndRetiresAndDropsTheExcess)

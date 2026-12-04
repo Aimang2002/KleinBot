@@ -680,10 +680,12 @@ namespace
 // 回滚的唯一实现（锁内、事务内）：kept 判断某条历史是否在回滚点之前
 bool rollbackLocked(sqlite3 *db, const std::function<bool(const KnowledgeHistoryRow &)> &kept,
                     const std::string &label, const std::string &runId, std::int64_t now,
-                    std::size_t &changed)
+                    std::size_t &changed, const std::set<std::int64_t> *only = nullptr)
 {
     for (KnowledgeEntry entry : entriesWhere(db, std::string(), {}))
     {
+        if (only != nullptr && only->count(entry.id) == 0)
+            continue; // 只撤某一次运行动过的条目（undoRun）
         std::vector<KnowledgeHistoryRow> rows;
         for (KnowledgeHistoryRow &row : historyDesc(db, entry.id))
             if (kept(row))
@@ -795,6 +797,53 @@ KnowledgeRollbackResult KnowledgeLedger::rollbackBefore(const std::string &runId
     result.ok = true;
     LOG_INFO("认识账本：回滚到运行 " + runId + " 之前（运行 " + result.runId + "），改动 " +
              std::to_string(result.changed) + " 条");
+    return result;
+}
+
+KnowledgeRollbackResult KnowledgeLedger::undoRun(const std::string &runId)
+{
+    KnowledgeRollbackResult result;
+    result.runId = utils::uniqueId("rollback");
+    std::lock_guard<std::mutex> lock(mutex);
+    if (db == nullptr)
+    {
+        result.error = "认识账本未打开";
+        return result;
+    }
+    std::int64_t firstRow = 0;
+    std::set<std::int64_t> touched;
+    {
+        Statement statement(db, "SELECT id, knowledge_id FROM affect_knowledge_history WHERE run_id=?1 ORDER BY id;");
+        if (statement && !runId.empty() && statement.text(1, runId))
+            while (sqlite3_step(statement.handle) == SQLITE_ROW)
+            {
+                if (firstRow == 0)
+                    firstRow = sqlite3_column_int64(statement.handle, 0);
+                touched.insert(sqlite3_column_int64(statement.handle, 1));
+            }
+    }
+    if (firstRow == 0)
+    {
+        result.ok = true;
+        result.runFound = false;
+        return result;
+    }
+    if (!exec(db, "BEGIN IMMEDIATE;"))
+        return result;
+    const bool ok = rollbackLocked(
+        db, [firstRow](const KnowledgeHistoryRow &row) { return row.id < firstRow; }, "undo_run:" + runId,
+        result.runId, now(), result.changed, &touched);
+    if (!ok || !exec(db, "COMMIT;"))
+    {
+        exec(db, "ROLLBACK;");
+        result.changed = 0;
+        result.error = "认识账本回滚失败";
+        LOG_ERROR("认识账本：撤回运行 " + runId + " 失败，已整体撤销");
+        return result;
+    }
+    result.ok = true;
+    LOG_INFO("认识账本：撤回运行 " + runId + "（运行 " + result.runId + "），改动 " + std::to_string(result.changed) +
+             " 条");
     return result;
 }
 

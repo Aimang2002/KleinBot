@@ -137,7 +137,7 @@ void ReflectionService::workerLoop()
         {
             try
             {
-                consolidateNow();
+                proposeNow();
             }
             catch (const std::exception &exception)
             {
@@ -891,23 +891,36 @@ ConsolidationRequest ReflectionService::requestConsolidation()
     return request;
 }
 
-ConsolidationReport ReflectionService::consolidateNow()
+std::vector<std::string> ReflectionService::bufferNicknames() const
+{
+    std::set<std::string> nicknames;
+    if (groups != nullptr)
+        for (const std::uint64_t groupId : store.decisionGroups())
+            for (const GroupMessageRecord &record : groups->snapshot(groupId))
+                if (!record.isSelf && !record.nickname.empty())
+                    nicknames.insert(record.nickname);
+    return std::vector<std::string>(nicknames.begin(), nicknames.end());
+}
+
+ConsolidationReport ReflectionService::proposeNow()
 {
     ConsolidationReport report;
+    const auto fail = [this, &report](const std::string &reason)
+    {
+        report.skipped = reason;
+        std::lock_guard<std::mutex> lock(proposalMutex);
+        proposal.reset();
+        proposalFailure = reason;
+        return report;
+    };
     if (!enabled())
-    {
-        report.skipped = "affect 关着";
-        return report;
-    }
+        return fail("affect 关着");
     if (!ledger.open())
-    {
-        report.skipped = "账本打不开";
-        return report;
-    }
+        return fail("账本打不开");
     // ---- 装配：在用的做法交给她理；教导的只供对照；关于群、关于人的旧条目是事实，不交给她 ----
     ConsolidationInput input;
     input.soul = soulSource ? soulSource() : std::string();
-    std::set<std::int64_t> shown;
+    std::map<std::int64_t, std::string> shown; // 这次交给她看的：编号 → 原文
     for (const RecalledKnowledge &item : ledger.allActive())
     {
         if (item.entry.kind != "habit")
@@ -918,23 +931,17 @@ ConsolidationReport ReflectionService::consolidateNow()
             continue;
         }
         input.entries.push_back({item.entry.id, item.entry.scopeGroup != 0, item.entry.text, item.held, item.failed});
-        shown.insert(item.entry.id);
+        shown[item.entry.id] = item.entry.text;
     }
     report.entries = input.entries.size();
     if (input.entries.empty())
-    {
-        report.skipped = "没有可整理的条目";
-        return report;
-    }
+        return fail("没有可整理的条目");
 
     // ---- 调模型（锁外）----
     const Target target = resolver ? resolver() : Target{};
     report.modelLabel = target.modelLabel;
     if (!target.worker)
-    {
-        report.skipped = "模型未接入";
-        return report;
-    }
+        return fail("模型未接入");
     const auto started = std::chrono::steady_clock::now();
     std::string raw;
     try
@@ -952,35 +959,64 @@ ConsolidationReport ReflectionService::consolidateNow()
     report.latencyMs = static_cast<long>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
     report.ran = true;
-    const std::string tail = "（" + report.modelLabel + "，" + std::to_string(report.latencyMs) + " ms），账本没有动";
+    const std::string tail = "（" + report.modelLabel + "，" + std::to_string(report.latencyMs) + " ms），没有方案";
     if (raw.empty())
     {
-        report.skipped = "模型没有返回";
         LOG_WARNING("整理：模型没有返回" + tail);
-        return report;
+        return fail("模型没有返回");
     }
     std::string error;
     const std::optional<ConsolidationOutput> output = parseConsolidation(raw, error);
     if (!output)
     {
-        report.skipped = "输出不可用";
         LOG_WARNING("整理：输出不可用（" + error + "）" + tail);
-        return report;
+        return fail("输出不可用");
     }
 
-    // ---- 翻成账本的改动：只收她看到的编号（教导的、关于群和人的、没列出来的都不收）----
-    std::vector<KnowledgeChange> changes;
-    std::vector<std::size_t> sources; // 与 changes 一一对应：这条改动成了的话放下几条旧的
-    const auto allShown = [&shown](const std::vector<std::int64_t> &ids)
-    { return std::all_of(ids.begin(), ids.end(), [&shown](std::int64_t id) { return shown.count(id) != 0; }); };
-    for (const ConsolidationMerge &merge : output->merges)
+    // ---- 翻成账本的改动并先过一遍护栏：只收她看到的编号、一条旧的只动一次、形状合格的 ----
+    Proposal draft;
+    draft.createdAt = clock();
+    draft.modelLabel = report.modelLabel;
+    std::vector<ProposalItem> items;
+    KnowledgeRunContext context;
+    context.origin = "consolidation";
+    context.presentNicknames = bufferNicknames();
+    std::set<std::int64_t> taken;
+    const auto usable = [&shown, &taken](const std::vector<std::int64_t> &ids)
     {
-        if (!allShown(merge.from))
+        return std::all_of(ids.begin(), ids.end(),
+                           [&](std::int64_t id) { return shown.count(id) != 0 && taken.count(id) == 0; });
+    };
+    const auto accept = [&](KnowledgeChange change, const std::vector<std::int64_t> &ids, const char *what)
+    {
+        std::string reason;
+        if (!usable(ids))
+            reason = "编号不在待整理的条目里，或已经在别处动过";
+        else
+            KnowledgeGuard::check(change, context, reason);
+        if (!reason.empty())
         {
             ++report.rejected;
-            LOG_INFO("整理：一条合并没收（编号不在待整理的条目里）");
-            continue;
+            LOG_INFO(std::string("整理：一条") + what + "没收（" + reason + "）");
+            return;
         }
+        ProposalItem item;
+        for (const std::int64_t id : ids)
+        {
+            item.sources.emplace_back(id, shown[id]);
+            taken.insert(id);
+        }
+        item.text = change.text;
+        item.why = change.why;
+        item.retire = change.op == "retire";
+        items.push_back(std::move(item));
+        report.merged += change.op == "merge" ? 1 : 0;
+        report.retired += ids.size();
+        draft.sources.push_back(ids.size());
+        draft.changes.push_back(std::move(change));
+    };
+    for (const ConsolidationMerge &merge : output->merges)
+    {
         KnowledgeChange change;
         change.op = "merge";
         change.kind = "habit";
@@ -989,66 +1025,158 @@ ConsolidationReport ReflectionService::consolidateNow()
         change.searchText = merge.searchText;
         change.why = merge.why;
         change.mergeFrom = merge.from;
-        changes.push_back(std::move(change));
-        sources.push_back(merge.from.size());
+        accept(std::move(change), merge.from, "合并");
     }
     for (const ConsolidationRetire &retire : output->retires)
     {
-        if (shown.count(retire.id) == 0)
-        {
-            ++report.rejected;
-            LOG_INFO("整理：一条放下没收（编号不在待整理的条目里）");
-            continue;
-        }
         KnowledgeChange change;
         change.op = "retire";
         change.targetId = retire.id;
         change.why = retire.why;
-        changes.push_back(std::move(change));
-        sources.push_back(1);
+        accept(std::move(change), {retire.id}, "放下");
     }
+    LOG_INFO("整理：出方案（" + report.modelLabel + "，" + std::to_string(report.latencyMs) + " ms）：看了 " +
+             std::to_string(report.entries) + " 条，方案里合并或改写出 " + std::to_string(report.merged) +
+             " 条、放下 " + std::to_string(report.retired) + " 条，没收 " + std::to_string(report.rejected) +
+             " 处；账本没有动");
+    if (draft.changes.empty())
+        return fail("没有要动的");
+    draft.text = consolidationProposalText(items);
+    std::lock_guard<std::mutex> lock(proposalMutex);
+    proposal = std::move(draft);
+    proposalFailure.clear();
+    return report;
+}
 
-    report.runId = utils::uniqueId("tidy");
-    if (!changes.empty())
+ProposalView ReflectionService::showProposal(std::int64_t messageId)
+{
+    ProposalView view;
     {
-        KnowledgeRunContext context;
-        context.origin = "consolidation";
-        context.runId = report.runId;
-        context.note = {{"by", "consolidation"}, {"model", report.modelLabel}};
-        // 合并出来的正文同样不写人：把各群缓冲里还在的昵称交给账本挡（只在内存里）
-        if (groups != nullptr)
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (consolidateQueued)
         {
-            std::set<std::string> nicknames;
-            for (const std::uint64_t groupId : store.decisionGroups())
-                for (const GroupMessageRecord &record : groups->snapshot(groupId))
-                    if (!record.isSelf && !record.nickname.empty())
-                        nicknames.insert(record.nickname);
-            context.presentNicknames.assign(nicknames.begin(), nicknames.end());
+            view.state = ProposalView::State::Running;
+            return view;
         }
-        const KnowledgeRunResult result = ledger.apply(changes, context);
-        if (!result.ok)
+    }
+    std::lock_guard<std::mutex> lock(proposalMutex);
+    if (proposal && clock() - proposal->createdAt > kProposalTtlSeconds)
+        proposal.reset();
+    if (proposal)
+    {
+        proposal->shown = true;
+        proposal->shownInMessage = messageId;
+        view.state = ProposalView::State::Ready;
+        view.text = proposal->text;
+    }
+    else if (!proposalFailure.empty())
+    {
+        view.state = ProposalView::State::Failed;
+        view.text = proposalFailure;
+    }
+    return view;
+}
+
+bool ReflectionService::discardProposal()
+{
+    std::lock_guard<std::mutex> lock(proposalMutex);
+    const bool had = proposal.has_value();
+    proposal.reset();
+    proposalFailure.clear();
+    return had;
+}
+
+ConsolidationReport ReflectionService::applyProposal(std::int64_t messageId)
+{
+    ConsolidationReport report;
+    Proposal accepted;
+    {
+        std::lock_guard<std::mutex> lock(proposalMutex);
+        if (proposal && clock() - proposal->createdAt > kProposalTtlSeconds)
+            proposal.reset();
+        if (!proposal)
         {
-            report.skipped = "账本写入失败";
-            LOG_WARNING("整理：账本写入失败：" + result.error);
+            report.skipped = "没有整理方案";
             return report;
         }
-        std::set<std::size_t> rejected;
-        for (const RejectedChange &item : result.rejected)
-            rejected.insert(item.index);
-        for (std::size_t index = 0; index < changes.size(); ++index)
+        // 护栏（不靠她自觉）：方案得先给部署者看过，而且执行要在他看过之后的另一轮对话里
+        if (!proposal->shown)
         {
-            if (rejected.count(index) != 0)
-                continue;
-            report.retired += sources[index];
-            report.merged += changes[index].op == "merge" ? 1 : 0;
+            report.skipped = "方案还没给部署者看过";
+            return report;
         }
-        report.rejected += result.rejected.size();
+        if (messageId == 0 || messageId == proposal->shownInMessage)
+        {
+            report.skipped = "方案是这一轮才给部署者看的";
+            return report;
+        }
+        accepted = std::move(*proposal);
+        proposal.reset();
     }
+    if (!enabled() || !ledger.open())
+    {
+        report.skipped = "账本用不了";
+        return report;
+    }
+    report.modelLabel = accepted.modelLabel;
+    report.runId = utils::uniqueId("tidy");
+    KnowledgeRunContext context;
+    context.origin = "consolidation";
+    context.runId = report.runId;
+    context.note = {{"by", "consolidation"}, {"model", accepted.modelLabel}, {"message_id", messageId}};
+    context.presentNicknames = bufferNicknames();
+    const KnowledgeRunResult result = ledger.apply(accepted.changes, context);
+    if (!result.ok)
+    {
+        report.skipped = "账本写入失败";
+        LOG_WARNING("整理：账本写入失败：" + result.error);
+        return report;
+    }
+    std::set<std::size_t> rejected;
+    for (const RejectedChange &item : result.rejected)
+        rejected.insert(item.index);
+    for (std::size_t index = 0; index < accepted.changes.size(); ++index)
+    {
+        if (rejected.count(index) != 0)
+            continue;
+        report.retired += accepted.sources[index];
+        report.merged += accepted.changes[index].op == "merge" ? 1 : 0;
+    }
+    report.rejected = result.rejected.size();
     ledger.writeMeta(kConsolidationMetaKey, nlohmann::json{{"last_run", clock()}, {"run_id", report.runId}}.dump());
-    LOG_INFO("整理：运行 " + report.runId + "（" + report.modelLabel + "，" + std::to_string(report.latencyMs) +
-             " ms）：看了 " + std::to_string(report.entries) + " 条，合并或改写出 " + std::to_string(report.merged) +
-             " 条，放下 " + std::to_string(report.retired) + " 条，挡掉 " + std::to_string(report.rejected) + " 条");
+    LOG_INFO("整理：执行，运行 " + report.runId + "：合并或改写出 " + std::to_string(report.merged) + " 条，放下 " +
+             std::to_string(report.retired) + " 条，没收 " + std::to_string(report.rejected) + " 处");
     return report;
+}
+
+ConsolidationUndo ReflectionService::undoLastConsolidation()
+{
+    ConsolidationUndo undo;
+    if (!enabled() || !ledger.open())
+        return undo;
+    std::string runId;
+    std::int64_t lastRun = 0;
+    try
+    {
+        const nlohmann::json meta = nlohmann::json::parse(ledger.readMeta(kConsolidationMetaKey));
+        runId = meta.value("run_id", std::string());
+        lastRun = meta.value("last_run", std::int64_t{0});
+    }
+    catch (const std::exception &)
+    {
+    }
+    if (runId.empty())
+        return undo;
+    const KnowledgeRollbackResult result = ledger.undoRun(runId);
+    if (!result.ok || !result.runFound)
+        return undo;
+    undo.found = true;
+    undo.changed = result.changed;
+    // 只能撤一次：运行号清掉
+    ledger.writeMeta(kConsolidationMetaKey,
+                     nlohmann::json{{"last_run", lastRun}, {"run_id", ""}, {"undone", runId}}.dump());
+    LOG_INFO("整理：撤回运行 " + runId + "，" + std::to_string(undo.changed) + " 条恢复成整理之前的样子");
+    return undo;
 }
 
 std::string ReflectionService::contextJson(const Prepared &prepared)

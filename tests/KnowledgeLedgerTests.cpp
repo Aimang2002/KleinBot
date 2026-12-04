@@ -427,12 +427,30 @@ TEST(KnowledgeLedgerTest, MergeWritesOneGlobalEntryRetiresTheSourcesAndRollsBack
                   .written.size(),
               1U);
 
-    // 整个一次整理按运行号撤掉：旧的回来，新的记为撤回
-    const auto rolled = harness.ledger.rollbackBefore(result.runId);
-    ASSERT_TRUE(rolled.ok);
+    // 整理之后别处照常有新的改动：撤回这次整理时不该被带着倒回去
+    harness.now += 60;
+    const auto later = harness.ledger.apply({change("add", "habit", "later", "当有人问好时，我回一句")}, harness.reflection());
+    ASSERT_EQ(later.written.size(), 1U);
+
+    // 只撤这一次运行动过的条目（undoRun）：旧的回来，新的记为撤回，别的不动
+    harness.now += 60;
+    const auto undone = harness.ledger.undoRun(result.runId);
+    ASSERT_TRUE(undone.ok);
+    EXPECT_TRUE(undone.runFound);
+    EXPECT_EQ(undone.changed, 3U);
     EXPECT_EQ(harness.ledger.find(scoped)->status, "active");
+    EXPECT_EQ(harness.ledger.find(scoped)->text, "我在群里发长段分析时多半没人接");
     EXPECT_EQ(harness.ledger.find(global)->status, "active");
+    EXPECT_NEAR(harness.ledger.find(global)->strength, 0.7, 1e-9);
     EXPECT_EQ(harness.ledger.find(merged)->status, "withdrawn");
+    EXPECT_EQ(harness.ledger.find(later.written.front())->status, "active") << "整理之后别处的改动不受影响";
+    EXPECT_EQ(harness.ledger.history(scoped).front().change, "rollback") << "撤回也只是追加一行";
+    EXPECT_EQ(harness.ledger.history(later.written.front()).size(), 1U);
+    // 没有这次运行：如实说
+    const auto missing = harness.ledger.undoRun("tidy_nope");
+    EXPECT_TRUE(missing.ok);
+    EXPECT_FALSE(missing.runFound);
+    EXPECT_EQ(missing.changed, 0U);
 }
 
 TEST(KnowledgeLedgerTest, MergeLeavesFactsTeachingAndInactiveEntriesAlone)

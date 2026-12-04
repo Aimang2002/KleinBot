@@ -19,7 +19,7 @@
  *
  * 整理（ADR-041）：来源 consolidation 的一次运行只做两件事——merge（把几条做法合成一条全局的模板：新增
  * 一条，强度取被合并条目里最高的；被合并的记 retired，历史里记下去向 merged_into）与 retire。合并只收
- * 在用的、不是教导的 habit；关于群、关于人的旧条目不动。
+ * 在用的、不是教导的 habit；关于群、关于人的旧条目不动。一次整理可以按运行号单独撤回（undoRun）。
  *
  * 写入只有一个入口 apply()：一次运行（一次回想、一次教导、一次整理）的若干条改动先经 KnowledgeGuard 的代码校验
  *（含依据核对，只读决策库；在取账本锁、开写事务之前做完，所以账本锁与库文件写锁不和决策库的锁嵌套），
@@ -214,6 +214,10 @@ public:
     // 只追加 rollback 历史行；那时还不存在的条目记为 withdrawn
     KnowledgeRollbackResult rollbackTo(std::int64_t at);
     KnowledgeRollbackResult rollbackBefore(const std::string &runId);
+    // 撤回一次运行（ADR-041，整理用）：只把这次运行动过的条目恢复到它动手之前的样子，别的条目不碰
+    //（rollbackBefore 是整本账回到那一刻）。同样只追加 rollback 行；这次运行新增的条目记为 withdrawn。
+    // 这些条目在那之后又有的改动也一并倒回去（历史都留着）。账本里没有这次运行时 runFound 为假
+    KnowledgeRollbackResult undoRun(const std::string &runId);
 
     // 按人 / 按群清除（连同历史一起删，同长期记忆的 clearUser）；返回删掉的条目数
     std::size_t forgetPerson(std::uint64_t userId);

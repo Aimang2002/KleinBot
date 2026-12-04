@@ -3,7 +3,7 @@
 
 /*
  * 整理（经历层 S5，ADR-041）的纯函数部分：输入怎么拼成 prompt、模型输出怎么解析。不碰数据库、不调模型、
- * 不看时钟——条目的装配、调度与写入在 Perception/ReflectionService（consolidateNow）。
+ * 不看时钟——条目的装配、调度与写入在 Perception/ReflectionService（proposeNow 出方案、applyProposal 执行）。
  *
  * 认识是永久的（ADR-034），账本只进不出：同一件事会写成好几条，早先写的还挂在某个群上、没写成
  * “当…时，我…”（ADR-035 之前）。整理把她现在记着的做法连同检验记录（ADR-040）交给她自己理一遍，
@@ -67,6 +67,19 @@ struct ConsolidationOutput
     std::vector<ConsolidationMerge> merges;
     std::vector<ConsolidationRetire> retires;
 };
+
+// 方案里的一处（给部署者看的）：sources 是被动到的旧条目（编号 + 原文）；retire 为真 = 放下，否则是
+// 合并（多于一条）或改写（只有一条）成 text
+struct ProposalItem
+{
+    std::vector<std::pair<std::int64_t, std::string>> sources;
+    std::string text;
+    std::string why;
+    bool retire = false;
+};
+
+// 方案排成给部署者看的文字（代码排版，原样发给他，不经她转述）：每处写明动哪几条、原文、新的正文
+std::string consolidationProposalText(const std::vector<ProposalItem> &items);
 
 // 固定的整理提示（机制与写法，不写她该怎么做人）
 std::string consolidationSystemPrompt();
