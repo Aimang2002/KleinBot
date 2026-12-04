@@ -1139,8 +1139,17 @@ ConsolidationReport ReflectionService::applyProposal(std::int64_t messageId)
     {
         if (rejected.count(index) != 0)
             continue;
-        report.retired += accepted.sources[index];
-        report.merged += accepted.changes[index].op == "merge" ? 1 : 0;
+        const KnowledgeChange &change = accepted.changes[index];
+        if (change.op != "merge")
+        {
+            ++report.retired;
+            continue;
+        }
+        ++report.merged;
+        // 放下的按账本的结果数：合成之后的正文就是其中一条时，那一条是留下的
+        for (const std::int64_t id : change.mergeFrom)
+            if (const auto source = ledger.find(id); source && source->status == "retired")
+                ++report.retired;
     }
     report.rejected = result.rejected.size();
     ledger.writeMeta(kConsolidationMetaKey, nlohmann::json{{"last_run", clock()}, {"run_id", report.runId}}.dump());

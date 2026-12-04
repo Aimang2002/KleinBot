@@ -466,11 +466,23 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
                 freed += source->scopeGroup == 0 && source->scopeUser == 0 ? 1 : 0;
                 sources.push_back(*source);
             }
+            // 合成之后的正文和已有的某条一字不差（key 相同）时：那条就是被合并的之一 → 留下它，只并掉其余的；
+            // 那条不在用（比如上一次整理被撤回留下的）→ 重新启用它；是别的在用条目、或教导留下的 → 不收
+            std::optional<KnowledgeEntry> same;
+            bool keepsSource = false;
             if (reason.empty())
             {
-                if (const auto same = entryByKey(db, "habit", 0, 0, change.key))
-                    reason = "已经有一样的一条（#" + std::to_string(same->id) + "）";
-                else if (activeInScope(db, "habit", 0, 0) + 1 > KnowledgeRules::kMaxActivePerScope + freed)
+                same = entryByKey(db, "habit", 0, 0, change.key);
+                if (same)
+                {
+                    keepsSource = std::any_of(sources.begin(), sources.end(),
+                                              [&same](const KnowledgeEntry &source) { return source.id == same->id; });
+                    if (!keepsSource &&
+                        (same->status == "active" || authorFrom(historyDesc(db, same->id)) == "teaching"))
+                        reason = "已经有一样的一条（#" + std::to_string(same->id) + "）";
+                }
+                if (reason.empty() && !keepsSource &&
+                    activeInScope(db, "habit", 0, 0) + 1 > KnowledgeRules::kMaxActivePerScope + freed)
                     reason = "这一类认识已满 " + std::to_string(KnowledgeRules::kMaxActivePerScope) + " 条，先整理再加";
             }
             if (!reason.empty())
@@ -482,7 +494,7 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             nlohmann::json evidence = context.note.is_object() ? context.note : nlohmann::json::object();
             if (!change.why.empty())
                 evidence["why"] = change.why;
-            KnowledgeEntry merged;
+            KnowledgeEntry merged = same ? *same : KnowledgeEntry{};
             merged.kind = "habit";
             merged.key = change.key;
             merged.text = change.text;
@@ -492,9 +504,11 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             merged.lastConfirmedAt = at;
             nlohmann::json mergedEvidence = evidence;
             mergedEvidence["merged_from"] = change.mergeFrom;
-            failed = !writeVersion(db, merged, true, "merge", context.origin, mergedEvidence, result.runId, at);
+            failed = !writeVersion(db, merged, !same, "merge", context.origin, mergedEvidence, result.runId, at);
             for (std::size_t each = 0; each < sources.size() && !failed; ++each)
             {
+                if (sources[each].id == merged.id)
+                    continue; // 留下的就是它自己
                 KnowledgeEntry source = sources[each];
                 source.status = "retired";
                 nlohmann::json sourceEvidence = evidence;

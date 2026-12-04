@@ -513,6 +513,63 @@ TEST(KnowledgeLedgerTest, MergeLeavesFactsTeachingAndInactiveEntriesAlone)
     EXPECT_EQ(harness.ledger.history(habit).front().origin, "consolidation");
 }
 
+// 合并出的正文和已有的某条一字不差时：那条不在用（上次整理被撤回留下的）就重新启用；
+// 那条就是被合并的之一就留下它、并掉其余的；是别的在用条目才不收（线上 2026-12-05 撤回后再整理会碰到）
+TEST(KnowledgeLedgerTest, MergeReusesAnEntryWithTheSameTextInsteadOfRefusing)
+{
+    LedgerHarness harness;
+    const std::string path = ledgerPath(harness);
+    const std::int64_t old = seedLegacyKnowledge(path, "habit", kGroup, 0, "old", "这个群里晚上少说话", harness.now, 0.8);
+    affect::KnowledgeChange rewrite = merge({old}, "当群里夜深了时，我少说几句");
+    rewrite.key = "same_text";
+
+    // 整理一次再撤回：新的那条留在账本里，状态是撤回
+    const auto first = harness.ledger.apply({rewrite}, consolidation());
+    ASSERT_EQ(first.written.size(), 1U);
+    const std::int64_t merged = first.written.front();
+    ASSERT_TRUE(harness.ledger.undoRun(first.runId).ok);
+    ASSERT_EQ(harness.ledger.find(merged)->status, "withdrawn");
+    ASSERT_EQ(harness.ledger.find(old)->status, "active");
+
+    // 再整理，写出一样的正文：重新启用那一条，不另起一条、也不拒收
+    harness.now += 60;
+    const auto again = harness.ledger.apply({rewrite}, consolidation());
+    ASSERT_TRUE(again.rejected.empty()) << again.rejected.front().reason;
+    EXPECT_EQ(again.written, (std::vector<std::int64_t>{merged}));
+    EXPECT_EQ(harness.ledger.find(merged)->status, "active");
+    EXPECT_NEAR(harness.ledger.find(merged)->strength, 0.8, 1e-9);
+    EXPECT_EQ(harness.ledger.history(merged).front().change, "merge");
+    EXPECT_EQ(harness.ledger.find(old)->status, "retired");
+    EXPECT_EQ(nlohmann::json::parse(harness.ledger.history(old).front().evidenceJson).value("merged_into", std::int64_t{0}),
+              merged);
+    // 这一次同样能单独撤回
+    ASSERT_TRUE(harness.ledger.undoRun(again.runId).ok);
+    EXPECT_EQ(harness.ledger.find(merged)->status, "withdrawn");
+    EXPECT_EQ(harness.ledger.find(old)->status, "active");
+
+    // 合成之后的正文就是被合并的其中一条：留下它，只并掉其余的
+    const auto kept = harness.ledger.apply({change("add", "habit", "keep", "当有人喊累时，我先接一句体谅")}, harness.reflection());
+    const auto dup = harness.ledger.apply({change("add", "habit", "dup", "当别人说加班累时，我先体谅一句")}, harness.reflection());
+    ASSERT_EQ(kept.written.size() + dup.written.size(), 2U);
+    harness.ledger.apply({change("confirm", "habit", "dup", "")}, harness.reflection()); // 0.7：比留下的那条强
+    affect::KnowledgeChange into = merge({kept.written.front(), dup.written.front()}, "当有人喊累时，我先接一句体谅");
+    into.key = "keep";
+    const auto folded = harness.ledger.apply({into}, consolidation());
+    ASSERT_TRUE(folded.rejected.empty()) << folded.rejected.front().reason;
+    EXPECT_EQ(folded.written, (std::vector<std::int64_t>{kept.written.front()}));
+    EXPECT_EQ(harness.ledger.find(kept.written.front())->status, "active");
+    EXPECT_NEAR(harness.ledger.find(kept.written.front())->strength, 0.7, 1e-9) << "强度取最高的";
+    EXPECT_EQ(harness.ledger.find(dup.written.front())->status, "retired");
+
+    // 和别的在用条目一字不差：不收
+    affect::KnowledgeChange clash = merge({old}, "当有人喊累时，我先接一句体谅");
+    clash.key = "keep";
+    const auto refused = harness.ledger.apply({clash}, consolidation());
+    ASSERT_EQ(refused.rejected.size(), 1U);
+    EXPECT_EQ(refused.rejected.front().reason, "已经有一样的一条（#" + std::to_string(kept.written.front()) + "）");
+    EXPECT_EQ(harness.ledger.find(old)->status, "active");
+}
+
 // 一次整理要动的条目远多于一次回想：上限单独算
 TEST(KnowledgeLedgerTest, ConsolidationRunsMayCarryManyChanges)
 {
