@@ -195,12 +195,31 @@ bool KnowledgeGuard::quotesMaterial(const std::string &text, const std::vector<s
 bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunContext &context,
                            std::string &reason)
 {
-    if (context.origin != "reflection" && context.origin != "teaching")
+    const bool tidying = context.origin == "consolidation";
+    if (context.origin != "reflection" && context.origin != "teaching" && !tidying)
     {
-        reason = "来源只能是回想或教导";
+        reason = "来源只能是回想、教导或整理";
         return false;
     }
-    if (!oneOf(change.op, std::begin(kOps), std::end(kOps)))
+    // 整理（ADR-041）只做合并与放下；合并也只在整理里做
+    const bool isMerge = change.op == "merge";
+    if (isMerge != tidying && !(tidying && change.op == "retire"))
+    {
+        reason = isMerge ? "合并只在整理里做" : "整理只做合并与放下";
+        return false;
+    }
+    if (isMerge)
+    {
+        std::vector<std::int64_t> sorted = change.mergeFrom;
+        std::sort(sorted.begin(), sorted.end());
+        if (sorted.empty() || sorted.size() > KnowledgeRules::kMaxMergeSources || sorted.front() <= 0 ||
+            std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end() || change.targetId != 0)
+        {
+            reason = "合并要写明合并哪几条，至多 " + std::to_string(KnowledgeRules::kMaxMergeSources) + " 条，不能重复";
+            return false;
+        }
+    }
+    else if (!oneOf(change.op, std::begin(kOps), std::end(kOps)))
     {
         reason = "op 只能是 add / modify / retire / withdraw / confirm / contradict";
         return false;
@@ -237,7 +256,7 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
         }
         // 新条目一律是全局的习惯（ADR-035）：行为不挂群、不挂人；关于群和人的事实归群卡与人物卡。
         // 按 kind/scope/key 找已有旧条目的其余操作照旧核对作用域
-        if (change.op == "add" &&
+        if ((change.op == "add" || isMerge) &&
             (change.kind != "habit" || change.scopeGroup != 0 || change.scopeUser != 0))
         {
             reason = "新的认识一律是全局的习惯，不挂群和人";
@@ -252,7 +271,7 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
         return false;
     }
 
-    const bool writesText = change.op == "add" || change.op == "modify";
+    const bool writesText = change.op == "add" || change.op == "modify" || isMerge;
     if (writesText)
     {
         if (blank(change.text))
@@ -268,7 +287,7 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
         if (!templateShaped(change.text, reason))
             return false;
     }
-    if (change.op == "add" && blank(change.searchText))
+    if ((change.op == "add" || isMerge) && blank(change.searchText))
     {
         reason = "新的认识要写检索词";
         return false;

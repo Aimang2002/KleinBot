@@ -348,6 +348,173 @@ TEST(KnowledgeLedgerTest, ChecksNeedOneDecisionAreCountedApartAndStayWithinBound
     EXPECT_DOUBLE_EQ(found->entry.strength, affect::KnowledgeRules::kReflectionStrength);
 }
 
+// ---------- 整理（S5，ADR-041）：合并成一条全局模板，旧的放下并记下去向 ----------
+
+namespace
+{
+affect::KnowledgeRunContext consolidation()
+{
+    affect::KnowledgeRunContext context;
+    context.origin = "consolidation";
+    return context;
+}
+
+affect::KnowledgeChange merge(std::vector<std::int64_t> from, const std::string &text)
+{
+    affect::KnowledgeChange value;
+    value.op = "merge";
+    value.kind = "habit";
+    value.key = "m_" + std::to_string(from.empty() ? 0 : from.front());
+    value.text = text;
+    value.searchText = text;
+    value.mergeFrom = std::move(from);
+    return value;
+}
+} // namespace
+
+TEST(KnowledgeLedgerTest, MergeWritesOneGlobalEntryRetiresTheSourcesAndRollsBackAsOneRun)
+{
+    LedgerHarness harness;
+    const std::string path = ledgerPath(harness);
+    // 两条说的是一件事的旧条目：一条挂在某个群上、不是模板；一条全局
+    const std::int64_t scoped =
+        seedLegacyKnowledge(path, "habit", kGroup, 0, "old_scoped", "我在群里发长段分析时多半没人接", harness.now, 0.8);
+    const std::int64_t global =
+        seedLegacyKnowledge(path, "habit", 0, 0, "old_global", "抛出的分析多数没人接，说完放着就行", harness.now, 0.6);
+    ASSERT_NE(scoped, 0);
+    ASSERT_NE(global, 0);
+    harness.ledger.apply({change("confirm", "habit", "old_global", "")}, harness.reflection()); // 0.6 → 0.7
+    harness.now += 60;
+
+    const auto result = harness.ledger.apply({merge({scoped, global}, "当我想发长段分析时，我先说短的一句")},
+                                             consolidation());
+    ASSERT_TRUE(result.ok);
+    ASSERT_TRUE(result.rejected.empty()) << result.rejected.front().reason;
+    ASSERT_EQ(result.written.size(), 1U);
+    EXPECT_EQ(result.applied.front(), "merge");
+    const std::int64_t merged = result.written.front();
+
+    const auto entry = harness.ledger.find(merged);
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->kind, "habit");
+    EXPECT_EQ(entry->scopeGroup, 0U) << "合并出来的一律全局";
+    EXPECT_EQ(entry->scopeUser, 0U);
+    EXPECT_EQ(entry->status, "active");
+    EXPECT_NEAR(entry->strength, 0.8, 1e-9) << "强度取被合并条目里最高的";
+    EXPECT_EQ(harness.ledger.authorOf(merged), "consolidation");
+    const auto mergedHistory = harness.ledger.history(merged);
+    ASSERT_EQ(mergedHistory.size(), 1U);
+    EXPECT_EQ(mergedHistory.front().change, "merge");
+    EXPECT_EQ(mergedHistory.front().origin, "consolidation");
+    EXPECT_EQ(nlohmann::json::parse(mergedHistory.front().evidenceJson).value("merged_from", std::vector<std::int64_t>{}),
+              (std::vector<std::int64_t>{scoped, global}));
+
+    for (const std::int64_t source : {scoped, global})
+    {
+        EXPECT_EQ(harness.ledger.find(source)->status, "retired");
+        const auto rows = harness.ledger.history(source);
+        EXPECT_EQ(rows.front().change, "retire");
+        EXPECT_EQ(rows.front().runId, result.runId);
+        EXPECT_EQ(nlohmann::json::parse(rows.front().evidenceJson).value("merged_into", std::int64_t{0}), merged);
+    }
+    // 取用池里只剩新的一条，检验记录从零数
+    const auto pool = harness.ledger.recallPool(kGroup);
+    ASSERT_EQ(pool.size(), 1U);
+    EXPECT_EQ(pool.front().entry.id, merged);
+    EXPECT_EQ(pool.front().held, 0);
+    // 她之后照常检验、改写这一条
+    EXPECT_EQ(harness.ledger.apply({change("confirm", "habit", "m_" + std::to_string(scoped), "")}, harness.reflection())
+                  .written.size(),
+              1U);
+
+    // 整个一次整理按运行号撤掉：旧的回来，新的记为撤回
+    const auto rolled = harness.ledger.rollbackBefore(result.runId);
+    ASSERT_TRUE(rolled.ok);
+    EXPECT_EQ(harness.ledger.find(scoped)->status, "active");
+    EXPECT_EQ(harness.ledger.find(global)->status, "active");
+    EXPECT_EQ(harness.ledger.find(merged)->status, "withdrawn");
+}
+
+TEST(KnowledgeLedgerTest, MergeLeavesFactsTeachingAndInactiveEntriesAlone)
+{
+    LedgerHarness harness;
+    const std::string path = ledgerPath(harness);
+    const std::int64_t habit = seedLegacyKnowledge(path, "habit", kGroup, 0, "h", "这个群里晚上少说话", harness.now);
+    const std::int64_t person = seedLegacyKnowledge(path, "person", kGroup, kAqing, "p", "阿青说话直", harness.now);
+    const std::int64_t group = seedLegacyKnowledge(path, "group", kGroup, 0, "g", "这个群爱复读", harness.now);
+    const std::int64_t taught =
+        seedLegacyKnowledge(path, "habit", 0, 0, "t", "当有人聊政治时，我不接话", harness.now, 1.0, "teaching");
+    const std::int64_t gone = seedLegacyKnowledge(path, "habit", 0, 0, "x", "放下的那条", harness.now);
+    ASSERT_EQ(harness.ledger.apply({change("retire", "habit", "x", "")}, harness.reflection()).written.size(), 1U);
+    const std::string text = "当群里夜深了时，我少说几句";
+
+    std::vector<affect::KnowledgeChange> changes{
+        merge({habit, person}, text),  // 0 关于人的
+        merge({habit, group}, text),   // 1 关于群的
+        merge({habit, taught}, text),  // 2 教导的
+        merge({habit, gone}, text),    // 3 已经放下的
+        merge({habit, 9999}, text),    // 4 没有这一条
+        merge({}, text),               // 5 没写合并哪几条
+        merge({habit, habit}, text),   // 6 同一条写了两遍
+        merge({habit}, "夜深了少说话"), // 7 不是模板
+    };
+    affect::KnowledgeChange add = change("add", "habit", "new", "当有人问好时，我回一句");
+    changes.push_back(add);            // 8 整理里不新增
+    const auto result = harness.ledger.apply(changes, consolidation());
+    ASSERT_TRUE(result.ok);
+    EXPECT_TRUE(result.written.empty());
+    ASSERT_EQ(result.rejected.size(), 9U);
+    EXPECT_EQ(result.rejected[0].reason, "#" + std::to_string(person) + " 是关于群或人的，这次不动");
+    EXPECT_EQ(result.rejected[1].reason, "#" + std::to_string(group) + " 是关于群或人的，这次不动");
+    EXPECT_EQ(result.rejected[2].reason, "#" + std::to_string(taught) + " 是教导的，不参与合并");
+    EXPECT_EQ(result.rejected[3].reason, "#" + std::to_string(gone) + " 现在不在用");
+    EXPECT_EQ(result.rejected[4].reason, "没有 #9999 这一条");
+    EXPECT_EQ(result.rejected[5].reason, "合并要写明合并哪几条，至多 12 条，不能重复");
+    EXPECT_EQ(result.rejected[6].reason, "合并要写明合并哪几条，至多 12 条，不能重复");
+    EXPECT_EQ(result.rejected[7].reason, "行为要写成“当…时，我…”");
+    EXPECT_EQ(result.rejected[8].reason, "整理只做合并与放下");
+    EXPECT_EQ(harness.ledger.find(habit)->status, "active") << "一条都没动";
+
+    // 合并只在整理里做；回想、教导写了不收
+    EXPECT_EQ(harness.ledger.apply({merge({habit}, text)}, harness.reflection()).rejected.front().reason,
+              "合并只在整理里做");
+    EXPECT_EQ(harness.ledger.apply({merge({habit}, text)}, harness.teaching()).rejected.front().reason,
+              "合并只在整理里做");
+
+    // 整理里的放下：不用依据，也不分群；教导的照样动不了
+    affect::KnowledgeChange retire;
+    retire.op = "retire";
+    retire.targetId = habit;
+    affect::KnowledgeChange retireTaught = retire;
+    retireTaught.targetId = taught;
+    const auto retired = harness.ledger.apply({retire, retireTaught}, consolidation());
+    EXPECT_EQ(retired.written, (std::vector<std::int64_t>{habit}));
+    ASSERT_EQ(retired.rejected.size(), 1U);
+    EXPECT_EQ(retired.rejected.front().reason, "教导过的认识，回想不能改");
+    EXPECT_EQ(harness.ledger.find(habit)->status, "retired");
+    EXPECT_EQ(harness.ledger.history(habit).front().origin, "consolidation");
+}
+
+// 一次整理要动的条目远多于一次回想：上限单独算
+TEST(KnowledgeLedgerTest, ConsolidationRunsMayCarryManyChanges)
+{
+    LedgerHarness harness;
+    const std::string path = ledgerPath(harness);
+    std::vector<affect::KnowledgeChange> changes;
+    for (int i = 0; i < 30; ++i)
+    {
+        const std::int64_t id = seedLegacyKnowledge(path, "habit", kGroup, 0, "k" + std::to_string(i),
+                                                    "旧的第 " + std::to_string(i) + " 条", harness.now);
+        affect::KnowledgeChange one = merge({id}, "当遇到第 " + std::to_string(i) + " 种情况时，我照第 " +
+                                                      std::to_string(i) + " 种做");
+        changes.push_back(one);
+    }
+    const auto result = harness.ledger.apply(changes, consolidation());
+    EXPECT_TRUE(result.rejected.empty());
+    EXPECT_EQ(result.written.size(), 30U);
+    EXPECT_EQ(harness.ledger.recallPool(0).size(), 30U);
+}
+
 // ---------- 代码校验 ----------
 
 TEST(KnowledgeGuardTest, RejectsLengthScopeEvidenceAndQuotesButKeepsTheRest)

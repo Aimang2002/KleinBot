@@ -167,7 +167,7 @@ std::string authorFrom(const std::vector<KnowledgeHistoryRow> &rows)
 {
     for (const KnowledgeHistoryRow &row : rows)
     {
-        if (row.origin == "reflection" || row.origin == "teaching")
+        if (row.origin == "reflection" || row.origin == "teaching" || row.origin == "consolidation")
             return row.origin;
         if (row.origin == "rollback")
         {
@@ -180,8 +180,9 @@ std::string authorFrom(const std::vector<KnowledgeHistoryRow> &rows)
             catch (const std::exception &)
             {
             }
-            return (restored == "reflection" || restored == "teaching") ? restored
-                                                                         : std::string("rollback");
+            return (restored == "reflection" || restored == "teaching" || restored == "consolidation")
+                       ? restored
+                       : std::string("rollback");
         }
         // decay：遗忘不改作者，往前找
     }
@@ -279,7 +280,7 @@ void tallyChecks(const std::vector<KnowledgeHistoryRow> &rows, int &held, int &f
             ++held;
         else if (row.change == "contradict")
             ++failed;
-        else if (row.change == "add" || row.change == "modify" || row.change == "rollback")
+        else if (row.change == "add" || row.change == "modify" || row.change == "merge" || row.change == "rollback")
             break;
     }
 }
@@ -384,7 +385,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
     KnowledgeRunResult result;
     result.runId = !context.runId.empty()
                        ? context.runId
-                       : utils::uniqueId(context.origin == "teaching" ? "teach" : "run");
+                       : utils::uniqueId(context.origin == "teaching" ? "teach"
+                                         : context.origin == "consolidation" ? "tidy" : "run");
     if (!isOpen())
     {
         result.error = "认识账本未打开";
@@ -397,16 +399,18 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
     std::vector<bool> guardPassed(changes.size(), false);
     std::vector<std::string> guardReasons(changes.size());
     {
+        // 整理要过一遍全部条目，改动的上限单独算（ADR-041）
+        const std::size_t authoredMax = context.origin == "consolidation" ? KnowledgeRules::kMaxConsolidationChanges
+                                                                          : KnowledgeRules::kMaxChangesPerRun;
         std::size_t authored = 0;
         std::size_t checks = 0;
         for (std::size_t index = 0; index < changes.size(); ++index)
         {
             const bool isCheck = isCheckOp(changes[index].op);
-            if (isCheck ? checks++ >= KnowledgeRules::kMaxChecksPerRun
-                        : authored++ >= KnowledgeRules::kMaxChangesPerRun)
+            if (isCheck ? checks++ >= KnowledgeRules::kMaxChecksPerRun : authored++ >= authoredMax)
             {
                 guardReasons[index] = isCheck ? "每次至多 " + std::to_string(KnowledgeRules::kMaxChecksPerRun) + " 条检验"
-                                              : std::string("每次至多 8 条改动");
+                                              : "每次至多 " + std::to_string(authoredMax) + " 条改动";
                 continue;
             }
             guardPassed[index] = KnowledgeGuard::check(changes[index], context, guardReasons[index]);
@@ -438,6 +442,72 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
         }
         std::string reason;
 
+        // ---- 合并（只有整理能用，护栏已核对）：新增一条全局的习惯，被合并的放下并记下去向 ----
+        if (change.op == "merge")
+        {
+            std::vector<KnowledgeEntry> sources;
+            double strongest = 0.0;
+            std::size_t freed = 0; // 被合并的条目里本来就占着“全局习惯”名额的
+            for (const std::int64_t id : change.mergeFrom)
+            {
+                const std::string label = "#" + std::to_string(id);
+                const std::optional<KnowledgeEntry> source = entryById(db, id);
+                if (!source)
+                    reason = "没有 " + label + " 这一条";
+                else if (source->status != "active")
+                    reason = label + " 现在不在用";
+                else if (source->kind != "habit")
+                    reason = label + " 是关于群或人的，这次不动";
+                else if (authorFrom(historyDesc(db, id)) == "teaching")
+                    reason = label + " 是教导的，不参与合并";
+                if (!reason.empty())
+                    break;
+                strongest = std::max(strongest, source->strength);
+                freed += source->scopeGroup == 0 && source->scopeUser == 0 ? 1 : 0;
+                sources.push_back(*source);
+            }
+            if (reason.empty())
+            {
+                if (const auto same = entryByKey(db, "habit", 0, 0, change.key))
+                    reason = "已经有一样的一条（#" + std::to_string(same->id) + "）";
+                else if (activeInScope(db, "habit", 0, 0) + 1 > KnowledgeRules::kMaxActivePerScope + freed)
+                    reason = "这一类认识已满 " + std::to_string(KnowledgeRules::kMaxActivePerScope) + " 条，先整理再加";
+            }
+            if (!reason.empty())
+            {
+                reject(index, reason);
+                continue;
+            }
+            const std::int64_t at = now();
+            nlohmann::json evidence = context.note.is_object() ? context.note : nlohmann::json::object();
+            if (!change.why.empty())
+                evidence["why"] = change.why;
+            KnowledgeEntry merged;
+            merged.kind = "habit";
+            merged.key = change.key;
+            merged.text = change.text;
+            merged.searchText = change.searchText;
+            merged.strength = strongest;
+            merged.status = "active";
+            merged.lastConfirmedAt = at;
+            nlohmann::json mergedEvidence = evidence;
+            mergedEvidence["merged_from"] = change.mergeFrom;
+            failed = !writeVersion(db, merged, true, "merge", context.origin, mergedEvidence, result.runId, at);
+            for (std::size_t each = 0; each < sources.size() && !failed; ++each)
+            {
+                KnowledgeEntry source = sources[each];
+                source.status = "retired";
+                nlohmann::json sourceEvidence = evidence;
+                sourceEvidence["merged_into"] = merged.id;
+                failed = !writeVersion(db, source, false, "retire", context.origin, sourceEvidence, result.runId, at);
+            }
+            if (failed)
+                break;
+            result.written.push_back(merged.id);
+            result.applied.push_back("merge");
+            continue;
+        }
+
         std::optional<KnowledgeEntry> existing;
         if (change.targetId != 0)
         {
@@ -450,7 +520,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             // 部署者在私聊里按编号改、撤回：哪个范围都行；在群里只能动全局或本群的（不跨群）。
             // 回想按编号改时同样按本次所在的群查
             const bool deployerInPrivate = context.origin == "teaching" && context.groupId == 0;
-            if (!deployerInPrivate &&
+            const bool tidying = context.origin == "consolidation"; // 整理不挂群，放下哪个范围的都行
+            if (!deployerInPrivate && !tidying &&
                 !KnowledgeGuard::scopeLegal(existing->kind, existing->scopeGroup,
                                             existing->scopeUser, context, reason))
             {
@@ -463,7 +534,7 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             existing = entryByKey(db, change.kind, change.scopeGroup, change.scopeUser, change.key);
         }
         // 教导过的认识，回想不能动（设计 §6.2）：只有新的教导或回滚能改它
-        if (existing && context.origin == "reflection" &&
+        if (existing && context.origin != "teaching" &&
             authorFrom(historyDesc(db, existing->id)) == "teaching")
         {
             reject(index, "教导过的认识，回想不能改");
@@ -640,7 +711,7 @@ bool rollbackLocked(sqlite3 *db, const std::function<bool(const KnowledgeHistory
             entry.lastConfirmedAt = target.createdAt;
             for (const KnowledgeHistoryRow &row : rows)
                 if (row.change == "add" || row.change == "modify" || row.change == "strengthen" ||
-                    row.change == "confirm")
+                    row.change == "confirm" || row.change == "merge")
                 {
                     entry.lastConfirmedAt = row.createdAt;
                     break;
@@ -885,6 +956,26 @@ bool KnowledgeLedger::writeMeta(const std::string &key, const std::string &value
     if (!ok)
         LOG_ERROR("认识账本：进度写入失败：" + std::string(sqlite3_errmsg(db)));
     return ok;
+}
+
+std::vector<RecalledKnowledge> KnowledgeLedger::allActive() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    if (db == nullptr)
+        return {};
+    std::vector<RecalledKnowledge> all;
+    for (KnowledgeEntry &entry : entriesWhere(db, "status='active'", {}))
+    {
+        const std::vector<KnowledgeHistoryRow> rows = historyDesc(db, entry.id);
+        RecalledKnowledge item;
+        item.teaching = authorFrom(rows) == "teaching";
+        tallyChecks(rows, item.held, item.failed);
+        item.entry = std::move(entry);
+        all.push_back(std::move(item));
+    }
+    std::sort(all.begin(), all.end(),
+              [](const RecalledKnowledge &a, const RecalledKnowledge &b) { return a.entry.id < b.entry.id; });
+    return all;
 }
 
 std::vector<RecalledKnowledge> KnowledgeLedger::recallPool(std::uint64_t groupId) const

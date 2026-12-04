@@ -17,7 +17,11 @@
  *（contradict），上下限 0.1–1.0；强度不随时间变，也不因为低而自动改状态——不成立之后怎么办（收窄、改写、
  * 放下）由她在回想里定。
  *
- * 写入只有一个入口 apply()：一次运行（一次回想、一次教导）的若干条改动先经 KnowledgeGuard 的代码校验
+ * 整理（ADR-041）：来源 consolidation 的一次运行只做两件事——merge（把几条做法合成一条全局的模板：新增
+ * 一条，强度取被合并条目里最高的；被合并的记 retired，历史里记下去向 merged_into）与 retire。合并只收
+ * 在用的、不是教导的 habit；关于群、关于人的旧条目不动。
+ *
+ * 写入只有一个入口 apply()：一次运行（一次回想、一次教导、一次整理）的若干条改动先经 KnowledgeGuard 的代码校验
  *（含依据核对，只读决策库；在取账本锁、开写事务之前做完，所以账本锁与库文件写锁不和决策库的锁嵌套），
  * 再在锁内按账本状态检查（教导过的认识回想不能动、作用域已满不再新增），合格的在一个事务里写入，带同一个
  * 运行号；不合格的单条丢弃并说明原因，其余照常写入。回滚只追加历史行，历史永不删除；唯一例外是按人、
@@ -54,6 +58,8 @@ struct KnowledgeRules
     static constexpr std::size_t kMaxKeyBytes = 64;
     static constexpr std::size_t kMaxChangesPerRun = 8;  // 一次运行里她写的改动（add / modify / retire / withdraw …）
     static constexpr std::size_t kMaxChecksPerRun = 40;  // 一次运行里的检验（confirm / contradict），与上一项分开计数
+    static constexpr std::size_t kMaxConsolidationChanges = 160; // 一次整理里的改动（merge / retire）：要过一遍全部条目，上限单独算
+    static constexpr std::size_t kMaxMergeSources = 12;  // 一条合并至多并掉几条
     static constexpr std::size_t kMaxActivePerScope = 200;
     static constexpr double kUseThreshold = 0.15;    // 强度低于它不再取用（多次不成立的结果，不是时间）；状态不变，等她处理
     static constexpr double kTeachingStrength = 1.0; // 教导写入与改写的强度
@@ -93,10 +99,10 @@ struct KnowledgeHistoryRow
     std::string searchText;
     double strength = 0.0;
     std::string status;
-    // add / modify / confirm / contradict / retire / withdraw / strengthen（教导把同一句再教一遍）/ rollback；
-    // 旧行里还有 weaken / fade（ADR-040 之前）
+    // add / modify / confirm / contradict / retire / withdraw / strengthen（教导把同一句再教一遍）/
+    // merge（整理合并出来的新条目）/ rollback；旧行里还有 weaken / fade（ADR-040 之前）
     std::string change;
-    std::string origin; // reflection / teaching / decay / rollback
+    std::string origin; // reflection / teaching / consolidation / decay / rollback
     std::string evidenceJson = "{}";
     std::string runId;
     std::int64_t createdAt = 0;
@@ -117,7 +123,8 @@ struct RecalledKnowledge
 struct KnowledgeChange
 {
     // add / modify / withdraw（部署者撤回，只有教导能用）/ retire（她自己放下，只有回想能用）/
-    // confirm / contradict（回想的检验：按编号，evidence 是那一次经历的 decision:<id>）
+    // confirm / contradict（回想的检验：按编号，evidence 是那一次经历的 decision:<id>）/
+    // merge（只有整理能用：mergeFrom 的几条合成 text 这一条全局的习惯）
     std::string op;
     std::string kind;
     std::uint64_t scopeGroup = 0;
@@ -128,15 +135,17 @@ struct KnowledgeChange
     std::vector<std::string> evidence; // "decision:<id>" / "feedback:<id>"
     std::string why;
     // 非 0 时按编号找已有条目（教导改写、撤回某一条），kind/scope/key 取自那一条；
-    // 那一条的作用域按本次所在的群再查一次（私聊里的教导不查）
+    // 那一条的作用域按本次所在的群再查一次（私聊里的教导与整理不查）
     std::int64_t targetId = 0;
+    // merge：被合并的条目编号（1 到 kMaxMergeSources 条，不重复）
+    std::vector<std::int64_t> mergeFrom;
 };
 
 // 一次运行的上下文
 struct KnowledgeRunContext
 {
-    std::string origin;        // reflection / teaching
-    std::uint64_t groupId = 0; // 本次所在的群；私聊教导为 0
+    std::string origin;        // reflection / teaching / consolidation（整理：不挂群，改动不用带依据）
+    std::uint64_t groupId = 0; // 本次所在的群；私聊教导与整理为 0
     // 本次材料里出现过的人（回想写 person 认识时必须在内）；教导不检查
     std::set<std::uint64_t> presentUsers;
     // 本次材料的原文（只在内存里，用来挡照抄）；教导为空
@@ -215,7 +224,7 @@ public:
     std::vector<KnowledgeEntry> query(const KnowledgeQuery &query) const;
     // 某条的历史（新的在前）
     std::vector<KnowledgeHistoryRow> history(std::int64_t id) const;
-    // 当前起作用的作者：最近一次来自回想或教导的改动的来源（遗忘行跳过，回滚行按它恢复到的那一版算）；
+    // 当前起作用的作者：最近一次来自回想、教导或整理的改动的来源（遗忘行跳过，回滚行按它恢复到的那一版算）；
     // 没有为空串，回滚到“还不存在”为 rollback
     std::string authorOf(std::int64_t id) const;
     // 取用候选（设计 §7；现在只有测试调用，生产的取用走 recallPool + selectKnowledge）：全局习惯 + 本群的群认识与习惯 + 在场的人的认识
@@ -227,6 +236,8 @@ public:
     // 取用池（经历层取用，ADR-029）：active 且 scope_group 为 0 或本群的全部条目，带“作者是不是教导”与检验记录。
     // 只读、不写库（判定在群聊热路径上）；按种类与在场的人过滤、阈值、上限与排序都在 selectKnowledge 里
     std::vector<RecalledKnowledge> recallPool(std::uint64_t groupId) const;
+    // 整理看的全部在用条目（ADR-041）：不分群、不分人，同样带作者与检验记录；按编号升序
+    std::vector<RecalledKnowledge> allActive() const;
 
     // 回想进度（经历层 E3，ADR-030）：存在同一文件的 perception_meta 表（键 affect.reflection.<群号>），
     // 不新增表。未打开时读返回空串、写返回 false

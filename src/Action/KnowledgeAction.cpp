@@ -59,6 +59,8 @@ std::string originWord(const std::string &origin)
         return "教导";
     if (origin == "reflection")
         return "回想";
+    if (origin == "consolidation")
+        return "整理";
     if (origin == "rollback")
         return "回滚";
     if (origin == "decay")
@@ -80,6 +82,8 @@ std::string changeWord(const std::string &change)
         return "检验不成立";
     if (change == "retire")
         return "放下";
+    if (change == "merge")
+        return "合并";
     if (change == "weaken")
         return "减弱";
     if (change == "fade")

@@ -103,6 +103,28 @@ struct ReflectionReport
     std::int64_t backlogId = 0; // 没成时存进学习积压的编号，或这次补上的那一条（ADR-037）
 };
 
+// 一次整理的结果（ADR-041；日志与测试用，没有正文）
+struct ConsolidationReport
+{
+    bool ran = false;         // 调过模型
+    std::string skipped;      // 没整理成的原因（空 = 整理了）
+    std::string runId;        // 账本里这次整理的运行号（按它可以整体回滚）
+    std::string modelLabel;
+    std::size_t entries = 0;  // 交给她看的条目
+    std::size_t merged = 0;   // 合并、改写出来的新条目
+    std::size_t retired = 0;  // 放下的旧条目（并进新条目的 + 她直接放下的）
+    std::size_t rejected = 0; // 没收的合并与放下
+    long latencyMs = 0;
+};
+
+// 一次手动整理请求的结果（tidy_guidance 的回复用）
+struct ConsolidationRequest
+{
+    bool scheduled = false;   // 这次排上了
+    bool busy = false;        // 已经有一次排着或正在进行（这次没再排）
+    bool unavailable = false; // affect 关着、账本打不开、工作线程没起或服务已停
+};
+
 class ReflectionService
 {
 public:
@@ -161,6 +183,15 @@ public:
     // 原样重发一条到点的学习积压（工作线程调用；测试直接调）：用存下的提示词与上下文，不再读群聊缓冲
     ReflectionReport replayDue();
 
+    // 整理（经历层 S5，ADR-041）：把在用的、不是教导的做法（全局的与早先挂在某个群上的 habit）连同检验记录
+    // 交给她理一遍，合并、改写成全局模板或放下；关于群、关于人的旧条目与教导的不动。没有自动调度，只由部署者
+    // 经 tidy_guidance 触发；和回想共用工作线程，一次只排一个。模型没成或输出不可用时什么都不改、不进积压
+    ConsolidationRequest requestConsolidation();
+    // 同步执行一次整理（工作线程调用；测试直接调）
+    ConsolidationReport consolidateNow();
+    // 上次整理成的时刻与运行号存在 perception_meta 的这个键下（JSON：last_run、run_id）
+    static constexpr const char *kConsolidationMetaKey = "affect.consolidation";
+
     // 此刻该自动回想的群（测试观测；pump 用它）
     std::vector<std::uint64_t> dueGroups(std::int64_t now);
     ReflectionProgress progressOf(std::uint64_t groupId) const;
@@ -171,6 +202,7 @@ private:
         std::uint64_t groupId = 0;
         bool manual = false;
         bool replay = false; // 补一条学习积压（不挂群，一次只排一个）
+        bool consolidate = false; // 一次整理（不挂群，一次只排一个，ADR-041）
     };
     // 一次回想发给模型的东西与处理结果要用的；没成时原样存进学习积压（ADR-037）
     struct Prepared
@@ -236,6 +268,7 @@ private:
     std::deque<Job> queue;
     std::set<std::uint64_t> queued;
     bool replayQueued = false; // 已排了一次补积压（还没跑完）
+    bool consolidateQueued = false; // 已排了一次整理（还没跑完）
     std::thread worker;
     bool started = false;
     bool stopping = false;

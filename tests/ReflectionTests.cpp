@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include "Action/ConsolidateAction.h"
 #include "Action/ReflectAction.h"
 #include "Affect/BehaviorPlan.h"
+#include "Affect/Consolidation.h"
 #include "Affect/DecisionRecord.h"
 #include "Affect/DecisionRecorder.h"
 #include "Affect/DecisionStore.h"
@@ -14,7 +16,9 @@
 #include "Port/RecallTrace.h"
 
 #include "GroupCardFixture.h"
+#include "LegacyKnowledgeSeed.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -627,6 +631,159 @@ TEST(ReflectionTest, ReplayedBacklogKeepsWhichKnowledgeWasInUse)
     EXPECT_EQ(replayed.checked, 1u);
     EXPECT_EQ(replayed.rejected, 1u);
     EXPECT_NEAR(harness.ledger.find(habit)->strength, 0.7, 1e-9);
+}
+
+// ---------- 整理（S5，ADR-041）----------
+
+// 把做法类的条目（全局的与挂在某个群上的 habit）连同检验记录交给她，合并、改写成全局模板或放下；
+// 关于群、关于人的条目和教导的不交给她动
+TEST(ConsolidationTest, MergesRewritesAndRetiresHabitsButLeavesFactsAndTeachingAlone)
+{
+    Harness harness;
+    const std::string path = harness.directory.path() + "/conversation.db";
+    const std::int64_t a = seedLegacyKnowledge(path, "habit", kGroup, 0, "a", "我在群里发长段分析时多半没人接", harness.now, 0.8);
+    const std::int64_t b = seedLegacyKnowledge(path, "habit", 0, 0, "b", "抛出的分析多数没人接，说完放着就行", harness.now);
+    const std::int64_t c = seedLegacyKnowledge(path, "habit", kGroup, 0, "c", "退场时留不留话结果都一样", harness.now);
+    const std::int64_t d = seedLegacyKnowledge(path, "habit", 0, 0, "d", "这条说不清是什么做法", harness.now);
+    const std::int64_t fact = seedLegacyKnowledge(path, "group", kGroup, 0, "f", "这个群主要是闲聊", harness.now);
+    const std::int64_t person = seedLegacyKnowledge(path, "person", kGroup, kAqing, "p", "阿青说话直", harness.now);
+    const std::int64_t taught = harness.teach("当有人聊政治时，我不接话");
+    const std::int64_t fine = harness.learn("当别人说加班累时，我先接一句体谅");
+    harness.speak("在", harness.now - 2 * kMinute);              // 这个群有过决策：整理会看它的缓冲里有谁
+    harness.say(kAqing, "阿青", "在吗", harness.now - kMinute); // 群缓冲里出现过的昵称：合并出的正文里不许写
+
+    harness.reply = nlohmann::json{
+        {"merges",
+         {{{"from", {a, b}}, {"text", "当我想发长段分析时，我先说短的一句"}, {"search_text", "长段 分析 没人接"}, {"why", "说的是一件事"}},
+          {{"from", {c}}, {"text", "当我要离场时，我安静走开"}, {"search_text", "离场 退场"}},
+          {{"from", {fact}}, {"text", "当群里在闲聊时，我也闲聊"}, {"search_text", "闲聊"}},          // 关于群的：不动
+          {{"from", {fine}}, {"text", "当阿青说加班累时，我先接一句体谅"}, {"search_text", "加班"}}}}, // 写了在场的人
+        {"retires", {{{"id", d}, {"why", "说不清"}}, {{"id", taught}}}}} // 教导的放不下
+        .dump();
+
+    const affect::ConsolidationReport report = harness.service.consolidateNow();
+    ASSERT_TRUE(report.ran) << report.skipped;
+    EXPECT_EQ(report.entries, 5u) << "a b c d 与 fine；关于群、人的和教导的不在待整理的里面";
+    EXPECT_EQ(report.merged, 2u);
+    EXPECT_EQ(report.retired, 4u) << "a b c 并入了新的，d 放下";
+    EXPECT_EQ(report.rejected, 3u);
+    EXPECT_FALSE(report.runId.empty());
+
+    // prompt：待整理的带编号、范围与检验记录；教导的单列、只供对照；关于群和人的不出现
+    const std::string &prompt = harness.users.back();
+    EXPECT_NE(prompt.find("#" + std::to_string(a) + "｜只在某个群：我在群里发长段分析时多半没人接"), std::string::npos);
+    EXPECT_NE(prompt.find("#" + std::to_string(b) + "｜到处都算：抛出的分析多数没人接"), std::string::npos);
+    EXPECT_NE(prompt.find("#" + std::to_string(taught) + "：当有人聊政治时，我不接话"), std::string::npos);
+    EXPECT_EQ(prompt.find("这个群主要是闲聊"), std::string::npos);
+    EXPECT_EQ(prompt.find("阿青说话直"), std::string::npos);
+    EXPECT_NE(harness.systems.back().find("\"merges\":[{\"from\":[0]"), std::string::npos);
+
+    // 账本：两条新的全局模板，旧的放下并记下去向；没收的原样留着
+    std::vector<std::string> active;
+    for (const affect::RecalledKnowledge &item : harness.ledger.recallPool(kGroup))
+        active.push_back(item.entry.text);
+    std::sort(active.begin(), active.end());
+    std::vector<std::string> expected{"当我想发长段分析时，我先说短的一句", "当我要离场时，我安静走开", "这个群主要是闲聊",
+                                      "阿青说话直", "当有人聊政治时，我不接话", "当别人说加班累时，我先接一句体谅"};
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(active, expected);
+    for (const std::int64_t id : {a, b, c, d})
+        EXPECT_EQ(harness.ledger.find(id)->status, "retired");
+    EXPECT_EQ(harness.ledger.history(a).front().runId, report.runId);
+
+    // 整个一次整理可以按运行号撤掉
+    ASSERT_TRUE(harness.ledger.rollbackBefore(report.runId).ok);
+    for (const std::int64_t id : {a, b, c, d})
+        EXPECT_EQ(harness.ledger.find(id)->status, "active");
+    (void)person;
+}
+
+TEST(ConsolidationTest, NothingToTidyOrModelSilenceChangesNothing)
+{
+    Harness harness;
+    EXPECT_EQ(harness.service.consolidateNow().skipped, "没有可整理的条目");
+    EXPECT_TRUE(harness.users.empty()) << "没有条目时不调模型";
+
+    const std::int64_t habit = harness.learn("当别人说加班累时，我先接一句体谅");
+    harness.reply.clear();
+    const affect::ConsolidationReport silent = harness.service.consolidateNow();
+    EXPECT_TRUE(silent.ran);
+    EXPECT_EQ(silent.skipped, "模型没有返回");
+    harness.reply = "好的，我整理过了";
+    const affect::ConsolidationReport garbage = harness.service.consolidateNow();
+    EXPECT_EQ(garbage.skipped, "输出不可用");
+    EXPECT_EQ(harness.ledger.history(habit).size(), 1u);
+
+    harness.affect.set(AffectOptions{false, "judge", false, ""});
+    EXPECT_EQ(harness.service.consolidateNow().skipped, "affect 关着");
+}
+
+TEST(ConsolidationTest, ToolSchedulesOnTheWorkerThreadOnlyInManagerPrivate)
+{
+    Harness harness;
+    ConsolidateAction action(harness.affect);
+    EXPECT_FALSE(action.available()); // 未 bind
+    action.bind(&harness.service);
+    EXPECT_TRUE(action.available());
+    EXPECT_TRUE(action.managerPrivateOnly());
+    EXPECT_TRUE(action.descriptor().requires_admin);
+    EXPECT_EQ(action.descriptor().name, "tidy_guidance");
+
+    ActionContext context;
+    context.user_id = kManager;
+    EXPECT_EQ(action.execute(nlohmann::json::object(), context).content, "整理眼下用不了，这次没安排。")
+        << "工作线程没起";
+
+    const std::int64_t a = harness.learn("当别人说加班累时，我先接一句体谅");
+    const std::int64_t b = harness.learn("当有人喊累时，我先体谅一句");
+    harness.reply = nlohmann::json{
+        {"merges", {{{"from", {a, b}}, {"text", "当有人喊累时，我先接一句体谅"}, {"search_text", "累 加班 体谅"}}}}}
+        .dump();
+    harness.service.start();
+    const ActionResult scheduled = action.execute(nlohmann::json::object(), context);
+    EXPECT_NE(scheduled.content.find("安排了一次整理"), std::string::npos);
+    EXPECT_FALSE(scheduled.terminal);
+    for (int waited = 0; waited < 200 && harness.ledger.find(a)->status != "retired"; ++waited)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(harness.ledger.find(a)->status, "retired");
+    EXPECT_EQ(harness.ledger.find(b)->status, "retired");
+    harness.service.shutdown();
+
+    harness.affect.set(AffectOptions{false, "judge", false, ""});
+    EXPECT_FALSE(action.available());
+    EXPECT_EQ(action.execute(nlohmann::json::object(), context).content, "功能未开启");
+}
+
+TEST(ConsolidationParseTest, ReadsMergesAndRetiresAndDropsTheExcess)
+{
+    std::string error;
+    const std::optional<affect::ConsolidationOutput> parsed = affect::parseConsolidation(
+        "```json\n{\"merges\":[{\"from\":[3,\"15\"],\"text\":\"当甲时，我做甲\",\"search_text\":\"甲\",\"why\":\"w\"}],"
+        "\"retires\":[{\"id\":7,\"why\":\"x\"},{\"id\":0}]}\n```",
+        error);
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_EQ(parsed->merges.size(), 1u);
+    EXPECT_EQ(parsed->merges.front().from, (std::vector<std::int64_t>{3, 15}));
+    EXPECT_EQ(parsed->merges.front().text, "当甲时，我做甲");
+    EXPECT_EQ(parsed->merges.front().searchText, "甲");
+    ASSERT_EQ(parsed->retires.size(), 1u) << "编号不对的丢掉";
+    EXPECT_EQ(parsed->retires.front().id, 7);
+
+    EXPECT_FALSE(affect::parseConsolidation("整理好了", error).has_value());
+    EXPECT_FALSE(affect::parseConsolidation("{\"foo\":1}", error).has_value());
+    EXPECT_EQ(error, "no_fields");
+    EXPECT_TRUE(affect::parseConsolidation("{\"merges\":[]}", error).has_value()) << "什么都不用动也是合法的回答";
+
+    nlohmann::json many = {{"merges", nlohmann::json::array()}, {"retires", nlohmann::json::array()}};
+    for (int index = 1; index <= 200; ++index)
+    {
+        many["merges"].push_back({{"from", {index}}, {"text", "t"}});
+        many["retires"].push_back({{"id", index}});
+    }
+    const std::optional<affect::ConsolidationOutput> capped = affect::parseConsolidation(many.dump(), error);
+    ASSERT_TRUE(capped.has_value());
+    EXPECT_EQ(capped->merges.size(), affect::ConsolidationRules::kMaxMerges);
+    EXPECT_EQ(capped->retires.size(), affect::ConsolidationRules::kMaxRetires);
 }
 
 // 群卡（ADR-036）：回想时看这个群现在的群卡，关于群的事实写进群卡——同一项新的值取代旧的；

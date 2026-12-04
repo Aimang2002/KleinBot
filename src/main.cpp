@@ -72,6 +72,7 @@
 #include "Command/AdminCommand.h"
 #include "Action/KnowledgeAction.h"
 #include "Action/PersonCardAction.h"
+#include "Action/ConsolidateAction.h"
 #include "Action/ReflectAction.h"
 #include "Command/GeneratePictureCommand.h"
 #include "Command/HelpCommand.h"
@@ -507,6 +508,8 @@ int main(int argc, char **argv)
 	forgetGuidanceAction.setGroupFactsEraser([&groupCards](std::uint64_t groupId) { return groupCards.clear(groupId); });
 	// 手动回想（经历层 E3，ADR-030）：同样只在管理员私聊里开放；回想服务在下面接线后 bind
 	ReflectAction reflectAction(liveSettings.affect);
+	// 手动整理（经历层 S5，ADR-041）：同一开放规则，同样在回想服务接线后 bind
+	ConsolidateAction consolidateAction(liveSettings.affect);
 	ToolRegistry tools;
 	ComputerStatus adminComputerStatus;
 	GetCurrentModelAction getCurrentModelAction([&userSession](uint64_t userId)
@@ -603,6 +606,7 @@ int main(int argc, char **argv)
 	tools.registerTool(std::make_unique<ActionTool>(reviewGuidanceAction));
 	tools.registerTool(std::make_unique<ActionTool>(forgetGuidanceAction));
 	tools.registerTool(std::make_unique<ActionTool>(reflectAction));
+	tools.registerTool(std::make_unique<ActionTool>(consolidateAction));
 	tools.registerTool(std::make_unique<ActionTool>(updatePersonCardAction));
 	std::string registeredTools;
 	for (const std::string &toolName : tools.registeredNames())
@@ -857,6 +861,7 @@ int main(int argc, char **argv)
 	reflectionService.setGroupCards(&groupCards);
 	reflectionService.setBacklog(&learningBacklog);
 	reflectAction.bind(&reflectionService);
+	consolidateAction.bind(&reflectionService);
 	// 群聊开关、语音总开关、affect.enforce 都持活值（ADR-023）；MessageOptions 里的 bot
 	// 身份保持运行值（决定 9）
 	Message messageClass(dock, userSession, chatService, messageSender, imageAssetStore,

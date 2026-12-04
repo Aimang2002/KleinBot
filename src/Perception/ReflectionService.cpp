@@ -2,6 +2,7 @@
 
 #include "GroupContextStore.h"
 #include "GroupLineFormat.h"
+#include "../Affect/Consolidation.h"
 #include "../Affect/DecisionRecorder.h"
 #include "../Affect/DecisionStore.h"
 #include "../Affect/FactsCard.h"
@@ -131,6 +132,20 @@ void ReflectionService::workerLoop()
                 return;
             job = queue.front();
             queue.pop_front();
+        }
+        if (job.consolidate)
+        {
+            try
+            {
+                consolidateNow();
+            }
+            catch (const std::exception &exception)
+            {
+                LOG_WARNING(std::string("整理：异常：") + exception.what());
+            }
+            std::lock_guard<std::mutex> lock(queueMutex);
+            consolidateQueued = false;
+            continue;
         }
         if (job.replay)
         {
@@ -844,6 +859,196 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
             LOG_INFO("回想：群 " + std::to_string(groupId) + " 群卡一项没收（" + reason + "）");
         }
     }
+}
+
+ConsolidationRequest ReflectionService::requestConsolidation()
+{
+    ConsolidationRequest request;
+    if (!enabled() || !ledger.open())
+    {
+        request.unavailable = true;
+        return request;
+    }
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (stopping || !started)
+        {
+            request.unavailable = true;
+            return request;
+        }
+        if (consolidateQueued)
+        {
+            request.busy = true;
+            return request;
+        }
+        consolidateQueued = true;
+        Job job;
+        job.consolidate = true;
+        queue.push_back(job);
+        request.scheduled = true;
+    }
+    queueChanged.notify_one();
+    return request;
+}
+
+ConsolidationReport ReflectionService::consolidateNow()
+{
+    ConsolidationReport report;
+    if (!enabled())
+    {
+        report.skipped = "affect 关着";
+        return report;
+    }
+    if (!ledger.open())
+    {
+        report.skipped = "账本打不开";
+        return report;
+    }
+    // ---- 装配：在用的做法交给她理；教导的只供对照；关于群、关于人的旧条目是事实，不交给她 ----
+    ConsolidationInput input;
+    input.soul = soulSource ? soulSource() : std::string();
+    std::set<std::int64_t> shown;
+    for (const RecalledKnowledge &item : ledger.allActive())
+    {
+        if (item.entry.kind != "habit")
+            continue;
+        if (item.teaching)
+        {
+            input.taught.emplace_back(item.entry.id, item.entry.text);
+            continue;
+        }
+        input.entries.push_back({item.entry.id, item.entry.scopeGroup != 0, item.entry.text, item.held, item.failed});
+        shown.insert(item.entry.id);
+    }
+    report.entries = input.entries.size();
+    if (input.entries.empty())
+    {
+        report.skipped = "没有可整理的条目";
+        return report;
+    }
+
+    // ---- 调模型（锁外）----
+    const Target target = resolver ? resolver() : Target{};
+    report.modelLabel = target.modelLabel;
+    if (!target.worker)
+    {
+        report.skipped = "模型未接入";
+        return report;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    std::string raw;
+    try
+    {
+        const Answer answer = target.worker(consolidationSystemPrompt(), consolidationUserPrompt(input));
+        raw = answer.text;
+        if (!answer.modelLabel.empty())
+            report.modelLabel = answer.modelLabel;
+    }
+    catch (const std::exception &exception)
+    {
+        LOG_WARNING(std::string("整理：模型调用异常：") + exception.what());
+        raw.clear();
+    }
+    report.latencyMs = static_cast<long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
+    report.ran = true;
+    const std::string tail = "（" + report.modelLabel + "，" + std::to_string(report.latencyMs) + " ms），账本没有动";
+    if (raw.empty())
+    {
+        report.skipped = "模型没有返回";
+        LOG_WARNING("整理：模型没有返回" + tail);
+        return report;
+    }
+    std::string error;
+    const std::optional<ConsolidationOutput> output = parseConsolidation(raw, error);
+    if (!output)
+    {
+        report.skipped = "输出不可用";
+        LOG_WARNING("整理：输出不可用（" + error + "）" + tail);
+        return report;
+    }
+
+    // ---- 翻成账本的改动：只收她看到的编号（教导的、关于群和人的、没列出来的都不收）----
+    std::vector<KnowledgeChange> changes;
+    std::vector<std::size_t> sources; // 与 changes 一一对应：这条改动成了的话放下几条旧的
+    const auto allShown = [&shown](const std::vector<std::int64_t> &ids)
+    { return std::all_of(ids.begin(), ids.end(), [&shown](std::int64_t id) { return shown.count(id) != 0; }); };
+    for (const ConsolidationMerge &merge : output->merges)
+    {
+        if (!allShown(merge.from))
+        {
+            ++report.rejected;
+            LOG_INFO("整理：一条合并没收（编号不在待整理的条目里）");
+            continue;
+        }
+        KnowledgeChange change;
+        change.op = "merge";
+        change.kind = "habit";
+        change.key = reflectionKey(merge.text);
+        change.text = merge.text;
+        change.searchText = merge.searchText;
+        change.why = merge.why;
+        change.mergeFrom = merge.from;
+        changes.push_back(std::move(change));
+        sources.push_back(merge.from.size());
+    }
+    for (const ConsolidationRetire &retire : output->retires)
+    {
+        if (shown.count(retire.id) == 0)
+        {
+            ++report.rejected;
+            LOG_INFO("整理：一条放下没收（编号不在待整理的条目里）");
+            continue;
+        }
+        KnowledgeChange change;
+        change.op = "retire";
+        change.targetId = retire.id;
+        change.why = retire.why;
+        changes.push_back(std::move(change));
+        sources.push_back(1);
+    }
+
+    report.runId = utils::uniqueId("tidy");
+    if (!changes.empty())
+    {
+        KnowledgeRunContext context;
+        context.origin = "consolidation";
+        context.runId = report.runId;
+        context.note = {{"by", "consolidation"}, {"model", report.modelLabel}};
+        // 合并出来的正文同样不写人：把各群缓冲里还在的昵称交给账本挡（只在内存里）
+        if (groups != nullptr)
+        {
+            std::set<std::string> nicknames;
+            for (const std::uint64_t groupId : store.decisionGroups())
+                for (const GroupMessageRecord &record : groups->snapshot(groupId))
+                    if (!record.isSelf && !record.nickname.empty())
+                        nicknames.insert(record.nickname);
+            context.presentNicknames.assign(nicknames.begin(), nicknames.end());
+        }
+        const KnowledgeRunResult result = ledger.apply(changes, context);
+        if (!result.ok)
+        {
+            report.skipped = "账本写入失败";
+            LOG_WARNING("整理：账本写入失败：" + result.error);
+            return report;
+        }
+        std::set<std::size_t> rejected;
+        for (const RejectedChange &item : result.rejected)
+            rejected.insert(item.index);
+        for (std::size_t index = 0; index < changes.size(); ++index)
+        {
+            if (rejected.count(index) != 0)
+                continue;
+            report.retired += sources[index];
+            report.merged += changes[index].op == "merge" ? 1 : 0;
+        }
+        report.rejected += result.rejected.size();
+    }
+    ledger.writeMeta(kConsolidationMetaKey, nlohmann::json{{"last_run", clock()}, {"run_id", report.runId}}.dump());
+    LOG_INFO("整理：运行 " + report.runId + "（" + report.modelLabel + "，" + std::to_string(report.latencyMs) +
+             " ms）：看了 " + std::to_string(report.entries) + " 条，合并或改写出 " + std::to_string(report.merged) +
+             " 条，放下 " + std::to_string(report.retired) + " 条，挡掉 " + std::to_string(report.rejected) + " 条");
+    return report;
 }
 
 std::string ReflectionService::contextJson(const Prepared &prepared)
