@@ -36,7 +36,7 @@ public:
             // 设置HTTP头，包括API密钥
             struct curl_slist *headers = NULL;
             headers = curl_slist_append(headers, "Content-Type: application/json");
-            headers = curl_slist_append(headers, api_key.c_str()); // sk-jPKn0hkmqlKyecK1Fe9e8f4aB1Ad48D8874a42A422Ef0
+            headers = curl_slist_append(headers, api_key.c_str());
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
             // 设置POST数据
