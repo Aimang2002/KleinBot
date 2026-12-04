@@ -36,7 +36,7 @@ struct KnowledgeScope
 };
 
 // 纯函数：从取用池里按范围挑出至多 max 条（规则见文件头）。范围之外的（别的群的、不在场的人的）、
-// 不是 active 的、强度低于 KnowledgeRules::kFadeThreshold 的不取；结果按编号升序
+// 不是 active 的、强度低于 KnowledgeRules::kUseThreshold 的不取；结果按编号升序
 std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge> &pool,
                                             const KnowledgeScope &scope, std::size_t max);
 

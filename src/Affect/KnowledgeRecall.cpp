@@ -31,7 +31,7 @@ std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge>
     {
         if (item.entry.status != "active" || item.entry.text.empty())
             continue;
-        if (item.entry.strength < KnowledgeRules::kFadeThreshold)
+        if (item.entry.strength < KnowledgeRules::kUseThreshold)
             continue;
         if (!inScope(item.entry, scope, present))
             continue;

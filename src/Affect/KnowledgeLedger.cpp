@@ -257,6 +257,33 @@ std::size_t activeInScope(sqlite3 *db, const std::string &kind, std::uint64_t sc
         .size();
 }
 
+bool isCheckOp(const std::string &op)
+{
+    return op == "confirm" || op == "contradict";
+}
+
+// 强度只留两位小数：检验一步 0.1 / 0.2，免得浮点误差让它在阈值两边来回
+double roundStrength(double value)
+{
+    return std::round(value * 100.0) / 100.0;
+}
+
+// 检验记录（ADR-040）：正文上次写定以来成立、不成立各几次。rows 新的在前，数到写定正文的那一行为止
+void tallyChecks(const std::vector<KnowledgeHistoryRow> &rows, int &held, int &failed)
+{
+    held = 0;
+    failed = 0;
+    for (const KnowledgeHistoryRow &row : rows)
+    {
+        if (row.change == "confirm")
+            ++held;
+        else if (row.change == "contradict")
+            ++failed;
+        else if (row.change == "add" || row.change == "modify" || row.change == "rollback")
+            break;
+    }
+}
+
 bool sameState(const KnowledgeEntry &entry, const KnowledgeHistoryRow &row)
 {
     return entry.text == row.text && entry.searchText == row.searchText &&
@@ -366,11 +393,25 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
     // 代码校验（结构、长度、作用域、照抄、依据核对）只看改动与本次上下文，不依赖账本状态：在取账本锁、
     // 开写事务之前做完，事务里只用结果。依据核对会读决策库（取 DecisionStore.mutex）；放在锁外，
     // 账本锁与库文件写锁就都不会和决策库的锁嵌套（技术设计 §20.2，卷22 §4）
-    const std::size_t checkedCount = std::min(changes.size(), KnowledgeRules::kMaxChangesPerRun);
-    std::vector<bool> guardPassed(checkedCount, false);
-    std::vector<std::string> guardReasons(checkedCount);
-    for (std::size_t index = 0; index < checkedCount; ++index)
-        guardPassed[index] = KnowledgeGuard::check(changes[index], context, guardReasons[index]);
+    // 条数上限也在这里数：她写的改动与检验（confirm / contradict）分开计，超出的不校验、直接不收
+    std::vector<bool> guardPassed(changes.size(), false);
+    std::vector<std::string> guardReasons(changes.size());
+    {
+        std::size_t authored = 0;
+        std::size_t checks = 0;
+        for (std::size_t index = 0; index < changes.size(); ++index)
+        {
+            const bool isCheck = isCheckOp(changes[index].op);
+            if (isCheck ? checks++ >= KnowledgeRules::kMaxChecksPerRun
+                        : authored++ >= KnowledgeRules::kMaxChangesPerRun)
+            {
+                guardReasons[index] = isCheck ? "每次至多 " + std::to_string(KnowledgeRules::kMaxChecksPerRun) + " 条检验"
+                                              : std::string("每次至多 8 条改动");
+                continue;
+            }
+            guardPassed[index] = KnowledgeGuard::check(changes[index], context, guardReasons[index]);
+        }
+    }
 
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
@@ -390,11 +431,6 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
     for (std::size_t index = 0; index < changes.size() && !failed; ++index)
     {
         const KnowledgeChange &change = changes[index];
-        if (index >= KnowledgeRules::kMaxChangesPerRun)
-        {
-            reject(index, "每次至多 8 条改动");
-            continue;
-        }
         if (!guardPassed[index])
         {
             reject(index, guardReasons[index]);
@@ -443,21 +479,31 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
 
         std::string op = change.op;
         if (op == "add" && existing)
-            op = (existing->text == change.text && existing->status == "active") ? "strengthen"
-                                                                                  : "modify";
+        {
+            if (existing->text != change.text || existing->status != "active")
+                op = "modify";
+            else if (teaching)
+                op = "strengthen"; // 部署者把同一句再教一遍：强度回到教导的强度，作者改成教导
+            else
+            {
+                // 回想把已有的一句原样再写一遍不算数：强度只随检验变（ADR-040）
+                reject(index, "这一条已经有了（#" + std::to_string(existing->id) + "）");
+                continue;
+            }
+        }
         if (op != "add" && !existing)
         {
             reject(index, "没有这一条");
             continue;
         }
-        if ((op == "strengthen" || op == "weaken") && existing->status == "withdrawn")
+        if (op == "withdraw" && existing->status == "withdrawn")
         {
             reject(index, "这一条已经撤回了");
             continue;
         }
-        if (op == "withdraw" && existing->status == "withdrawn")
+        if ((isCheckOp(op) || op == "retire") && existing->status != "active")
         {
-            reject(index, "这一条已经撤回了");
+            reject(index, existing->status == "withdrawn" ? "这一条已经撤回了" : "这一条已经放下了");
             continue;
         }
 
@@ -490,19 +536,26 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
                 entry.status = "active";
                 entry.lastConfirmedAt = at;
             }
-            else if (op == "strengthen")
+            else if (op == "strengthen") // 只有教导走得到这里
             {
-                entry.strength = teaching ? KnowledgeRules::kTeachingStrength
-                                          : std::min(1.0, entry.strength + KnowledgeRules::kStrengthStep);
-                entry.status = "active";
+                entry.strength = KnowledgeRules::kTeachingStrength;
                 entry.lastConfirmedAt = at;
             }
-            else if (op == "weaken")
+            else if (op == "confirm")
             {
-                entry.strength = std::max(0.0, entry.strength - KnowledgeRules::kStrengthStep);
-                // 证据推出来的不再使用（不是时间）；再被加强或改写就恢复
-                if (entry.strength < KnowledgeRules::kFadeThreshold)
-                    entry.status = "faded";
+                entry.strength = roundStrength(
+                    std::min(KnowledgeRules::kMaxStrength, entry.strength + KnowledgeRules::kConfirmStep));
+                entry.lastConfirmedAt = at;
+            }
+            else if (op == "contradict")
+            {
+                // 只降强度，不改状态：不成立之后收窄、改写还是放下，由她在回想里定
+                entry.strength = roundStrength(
+                    std::max(KnowledgeRules::kMinStrength, entry.strength - KnowledgeRules::kContradictStep));
+            }
+            else if (op == "retire")
+            {
+                entry.status = "retired"; // 她自己放下：不再取用，历史留着
             }
             else // withdraw
             {
@@ -583,10 +636,11 @@ bool rollbackLocked(sqlite3 *db, const std::function<bool(const KnowledgeHistory
             entry.searchText = target.searchText;
             entry.strength = target.strength;
             entry.status = target.status;
-            // 上次印证 = 回滚点之前最近一次 add / modify / strengthen
+            // 上次印证 = 回滚点之前最近一次 add / modify / strengthen / confirm
             entry.lastConfirmedAt = target.createdAt;
             for (const KnowledgeHistoryRow &row : rows)
-                if (row.change == "add" || row.change == "modify" || row.change == "strengthen")
+                if (row.change == "add" || row.change == "modify" || row.change == "strengthen" ||
+                    row.change == "confirm")
                 {
                     entry.lastConfirmedAt = row.createdAt;
                     break;
@@ -796,7 +850,7 @@ std::vector<KnowledgeEntry> KnowledgeLedger::candidatesFor(std::uint64_t groupId
             (entry.kind == "person" && present.count(entry.scopeUser) > 0);
         if (!inScope)
             continue;
-        if (entry.strength >= KnowledgeRules::kFadeThreshold)
+        if (entry.strength >= KnowledgeRules::kUseThreshold)
             kept.emplace_back(entry.strength, std::move(entry));
     }
     std::stable_sort(kept.begin(), kept.end(),
@@ -847,9 +901,10 @@ std::vector<RecalledKnowledge> KnowledgeLedger::recallPool(std::uint64_t groupId
     pool.reserve(rows.size());
     for (KnowledgeEntry &entry : rows)
     {
-        const std::string author = authorFrom(historyDesc(db, entry.id));
+        const std::vector<KnowledgeHistoryRow> rows = historyDesc(db, entry.id);
         RecalledKnowledge item;
-        item.teaching = author == "teaching";
+        item.teaching = authorFrom(rows) == "teaching";
+        tallyChecks(rows, item.held, item.failed);
         item.entry = std::move(entry);
         pool.push_back(std::move(item));
     }

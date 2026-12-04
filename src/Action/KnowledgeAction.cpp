@@ -44,7 +44,9 @@ std::string statusWord(const std::string &status)
 {
     if (status == "active")
         return "有效";
-    if (status == "faded")
+    if (status == "retired")
+        return "她放下了";
+    if (status == "faded") // ADR-040 之前的旧行
         return "淡了";
     if (status == "withdrawn")
         return "不作数";
@@ -72,6 +74,12 @@ std::string changeWord(const std::string &change)
         return "改写";
     if (change == "strengthen")
         return "再确认";
+    if (change == "confirm")
+        return "检验成立";
+    if (change == "contradict")
+        return "检验不成立";
+    if (change == "retire")
+        return "放下";
     if (change == "weaken")
         return "减弱";
     if (change == "fade")

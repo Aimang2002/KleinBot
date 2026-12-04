@@ -9,8 +9,10 @@
  * 她现在的认识、她的人格与事实一起看一遍，用第一人称写两样东西：
  *   - 每次经历的读法（polarity 好 / 尴尬 / 坏 / 看不出），记成那次决策的反馈（source=self_reflection）；
  *     沉默、离场也是经历（2026-11-21 部署者定规：她的每个动作都该回想），一样写读法；
- *   - 认识的增改（add / modify / strengthen / weaken / withdraw），交给账本 apply；新写的一律是全局的
- *     “当…时，我…”（ADR-035）；
+ *   - 检验（ADR-040）：每次经历里当时用着的认识，这一次成立不成立（held / failed / n/a）；代码据此按固定
+ *     步长改强度、记一行历史。强度只从这里变；
+ *   - 认识的增改（add / modify / retire），交给账本 apply；新写的一律是全局的“当…时，我…”（ADR-035）。
+ *     不成立的认识怎么办（收窄、改写、放下）由她定；
  *   - 这个群的群卡（ADR-036）：关于这个群的事实（属性 + 值），由装配方交给群卡写入（同样的护栏）。
  * 什么算好、什么算坏、哪次经历印象深到值得写成认识，由她判断；这里的提示只讲机制与学习观的规矩
  *（设计 §6.0：强信号才写、看别人的先低强度再靠后果验证、部署者的话分量重但不是命令、与人格事实冲突不写），
@@ -20,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,6 +46,7 @@ struct ReflectionRules
     static constexpr std::int64_t kLookbackSeconds = 24 * 3600; // 游标不早于这么久之前：群缓冲只留 24 小时，更早的经历没有现场可看，作废（记 WARNING）
     static constexpr std::int64_t kRetrySeconds = 30 * 60;     // 模型没返回后的退避：没有它会每分钟再来一次长调用（2026-11-22 真机）
     static constexpr std::size_t kMaxGroupCardWrites = 4;      // 一次回想至多改群卡的几项（多的丢弃，ADR-036）
+    static constexpr std::size_t kMaxChecks = KnowledgeRules::kMaxChecksPerRun; // 一次回想至多几条检验（多的丢弃）
 };
 
 // 一条现场（已经格式化成一行的群聊材料，和它的原文——原文只用来挡照抄，不进 prompt 以外的地方）
@@ -68,6 +72,13 @@ struct ReflectionExperience
     std::vector<ReflectionLine> aftermath; // 她那句之后的现场（可空：原文已过期）
     // 已有的读法：feedback_id + 读法文字（当场察觉等）
     std::vector<std::pair<std::string, std::string>> readings;
+    // 当时用着的认识（ADR-040）：判定器读到的（决策记录的 knowledge_ids）与表达时拿到的（执行记录的
+    // recall_json），去重、升序；装配方只留下现在还在“她现在的认识”里的
+    std::vector<std::int64_t> knowledgeIds;
+    // 沉默的代价（ADR-040）：她没开口的经历，之后的后续窗口（kAftermathSeconds）里有几条消息 @ 她、
+    // 提到她的名字或引用她说过的话。只标事实，好坏由她读。afterKnown 假 = 现场已不在，数不了
+    bool afterKnown = false;
+    std::size_t calledAfter = 0;
 };
 
 // 她现在的认识（本群范围内有效的）
@@ -79,7 +90,13 @@ struct ReflectionKnowledge
     std::uint64_t scopeUser = 0;
     std::string text;
     bool teaching = false; // 教导过的：回想改不了，prompt 里标出来
+    double strength = 0.0;
+    int held = 0;          // 检验记录：正文写定以来成立、不成立各几次（ADR-040）
+    int failed = 0;
 };
+
+// 这条认识该不该单独列出来要她处理：不是教导的、有过不成立、强度已低于 kReviewThreshold
+bool needsReview(const ReflectionKnowledge &item);
 
 // 在场的人：QQ 号与昵称快照（person 认识只能写给他们）
 struct ReflectionPerson
@@ -123,9 +140,18 @@ struct ReflectionGroupFact
     std::string value;
 };
 
+// 模型输出：一条检验（某次经历里用着的某条认识，这一次成立不成立）
+struct ReflectionCheck
+{
+    std::int64_t id = 0;
+    std::string decisionId;
+    std::string result; // held / failed / n/a
+};
+
 struct ReflectionOutput
 {
     std::vector<ReflectionReading> readings;
+    std::vector<ReflectionCheck> checks; // 至多 kMaxChecks 条
     std::vector<KnowledgeChange> changes; // 已翻成账本的改动请求（key 为空时由装配方补）
     std::vector<ReflectionGroupFact> groupCard; // 至多 kMaxGroupCardWrites 项，护栏在群卡写入时查
 };
@@ -136,14 +162,20 @@ std::string reflectionSystemPrompt();
 std::string reflectionUserPrompt(const ReflectionInput &input);
 
 // 解析模型原文：只按 JSON 解析（去掉围栏与前后杂文），结构不对返回空、error 写原因。
-// 读法超过 kMaxReadings 条、改动超过 KnowledgeRules::kMaxChangesPerRun 条的多余部分丢弃；
-// 改动里的 id 翻成 targetId，scope_group / scope_user 原样带出，由账本按规矩核对
+// 读法超过 kMaxReadings 条、检验超过 kMaxChecks 条、改动超过 KnowledgeRules::kMaxChangesPerRun 条的多余部分丢弃；
+// 改动里的 id 翻成 targetId，scope_group / scope_user 原样带出，由账本按规矩核对；
+// 她的 withdraw 一律读成 retire（撤回是部署者的事，她自己是放下）
 std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::string &error);
 
 // 读法的代码校验（护栏，不判断好坏）：decision_id 在本次经历里、polarity 在封闭集合里、
 // 一行且不超过上限、不照抄材料（material = 本次全部现场原文）；不合格返回 false 并写原因
 bool checkReading(const ReflectionReading &reading, const std::vector<std::string> &decisionIds,
                   const std::vector<std::string> &material, std::string &reason);
+
+// 检验的代码校验（护栏，不判断对错）：result 在封闭集合里、decision_id 在本次经历里、id 是那次经历
+// 当时用着的认识（used：经历编号 → 当时用着的认识编号）；不合格返回 false 并写原因
+bool checkCheck(const ReflectionCheck &check, const std::map<std::string, std::vector<std::int64_t>> &used,
+                std::string &reason);
 
 // 回想写的认识没有 key 时由此生成：正文的短哈希（同一句再写落在同一条上）
 std::string reflectionKey(const std::string &text);

@@ -12,6 +12,11 @@
  * 读认识时）与回想服务都会调用 open()；affect 没启用过就没有这两张表。打开失败只试一次。未打开时读写方法
  * 返回失败 / 空结果，不会自行打开。
  *
+ * 状态三种（ADR-040）：active（在用）、retired（她自己在回想里放下的）、withdrawn（部署者撤回的）。
+ * 强度的意思是“被检验过多少次”：回想对一次经历里用着的认识下结论，成立 +0.1（confirm）、不成立 −0.2
+ *（contradict），上下限 0.1–1.0；强度不随时间变，也不因为低而自动改状态——不成立之后怎么办（收窄、改写、
+ * 放下）由她在回想里定。
+ *
  * 写入只有一个入口 apply()：一次运行（一次回想、一次教导）的若干条改动先经 KnowledgeGuard 的代码校验
  *（含依据核对，只读决策库；在取账本锁、开写事务之前做完，所以账本锁与库文件写锁不和决策库的锁嵌套），
  * 再在锁内按账本状态检查（教导过的认识回想不能动、作用域已满不再新增），合格的在一个事务里写入，带同一个
@@ -37,7 +42,7 @@ struct sqlite3;
 namespace affect
 {
 // 账本的规则常量：资源预算与安全护栏（设计 §6.2 / §6.3），不是配置。
-// 认识是永久的（ADR-034）：强度不随时间变，只在有证据时变（回想加强、减弱，教导写入）；没有遗忘。
+// 认识是永久的（ADR-034）：强度不随时间变，只在有证据时变（回想的检验、教导写入）；没有遗忘。
 // 每作用域至多 200 条 active，满了拒绝新增，不自动淡掉旧的。
 // 行为模板化（ADR-035）：新写的一律是全局的习惯，正文写成“当…时，我…。”，可选再接“例：…”
 struct KnowledgeRules
@@ -47,12 +52,17 @@ struct KnowledgeRules
     static constexpr std::size_t kMaxSearchTextCodepoints = 120; // 检索词
     static constexpr std::size_t kMaxDigitRun = 4; // 正文与检索词里至多连续几个数字：再长就像群号或 QQ 号（ADR-035）
     static constexpr std::size_t kMaxKeyBytes = 64;
-    static constexpr std::size_t kMaxChangesPerRun = 8;
+    static constexpr std::size_t kMaxChangesPerRun = 8;  // 一次运行里她写的改动（add / modify / retire / withdraw …）
+    static constexpr std::size_t kMaxChecksPerRun = 40;  // 一次运行里的检验（confirm / contradict），与上一项分开计数
     static constexpr std::size_t kMaxActivePerScope = 200;
-    static constexpr double kFadeThreshold = 0.15;  // 被回想减弱到低于它记为 faded，不再取用（证据推出来的，不是时间）
+    static constexpr double kUseThreshold = 0.15;    // 强度低于它不再取用（多次不成立的结果，不是时间）；状态不变，等她处理
     static constexpr double kTeachingStrength = 1.0; // 教导写入与改写的强度
     static constexpr double kReflectionStrength = 0.6; // 回想新增的初始强度
-    static constexpr double kStrengthStep = 0.2;       // strengthen / weaken 一次的幅度
+    static constexpr double kConfirmStep = 0.1;        // 检验成立一次（confirm）
+    static constexpr double kContradictStep = 0.2;     // 检验不成立一次（contradict）：错的改得快
+    static constexpr double kMinStrength = 0.1;        // 检验能把强度压到的下限
+    static constexpr double kMaxStrength = 1.0;
+    static constexpr double kReviewThreshold = 0.3;    // 有过不成立且强度低于它：下次回想单独列出来要她处理
 };
 
 // 当前表一行
@@ -66,11 +76,11 @@ struct KnowledgeEntry
     std::string text;        // 第一人称的一句认识
     std::string searchText;  // 检索词（存着备用：取用眼下不做文本召回，不读它）
     double strength = 0.0;   // 0–1；不随时间变，取用直接看它
-    std::string status;      // active / faded / withdrawn
+    std::string status;      // active / retired / withdrawn（旧库里可能还有 faded：读得出、不取用）
     int version = 0;
     std::int64_t createdAt = 0;
     std::int64_t updatedAt = 0;
-    std::int64_t lastConfirmedAt = 0; // 上次写入、加强或改写的时刻：只用于显示与回滚，不参与计算
+    std::int64_t lastConfirmedAt = 0; // 上次写入、检验成立或改写的时刻：只用于显示与回滚，不参与计算
 };
 
 // 历史表一行：每次变化的结果状态
@@ -83,7 +93,9 @@ struct KnowledgeHistoryRow
     std::string searchText;
     double strength = 0.0;
     std::string status;
-    std::string change; // add / modify / strengthen / weaken / fade / withdraw / rollback
+    // add / modify / confirm / contradict / retire / withdraw / strengthen（教导把同一句再教一遍）/ rollback；
+    // 旧行里还有 weaken / fade（ADR-040 之前）
+    std::string change;
     std::string origin; // reflection / teaching / decay / rollback
     std::string evidenceJson = "{}";
     std::string runId;
@@ -96,12 +108,17 @@ struct RecalledKnowledge
 {
     KnowledgeEntry entry;
     bool teaching = false;  // 当前起作用的作者是 teaching：取用时永远优先
+    // 检验记录（ADR-040）：正文上次写定（新增、改写、回滚）以来成立、不成立各几次
+    int held = 0;
+    int failed = 0;
 };
 
 // 一条改动请求（回想的输出、教导工具都翻成它）
 struct KnowledgeChange
 {
-    std::string op; // add / modify / strengthen / weaken / withdraw
+    // add / modify / withdraw（部署者撤回，只有教导能用）/ retire（她自己放下，只有回想能用）/
+    // confirm / contradict（回想的检验：按编号，evidence 是那一次经历的 decision:<id>）
+    std::string op;
     std::string kind;
     std::uint64_t scopeGroup = 0;
     std::uint64_t scopeUser = 0;
@@ -145,7 +162,7 @@ struct KnowledgeRunResult
     std::string error;
     std::string runId;
     std::vector<std::int64_t> written; // 与 applied 一一对应：写入的条目编号
-    std::vector<std::string> applied;  // 实际记下的 change（add / modify / strengthen …）
+    std::vector<std::string> applied;  // 实际记下的 change（add / modify / confirm …）
     std::vector<RejectedChange> rejected;
 };
 
@@ -202,12 +219,12 @@ public:
     // 没有为空串，回滚到“还不存在”为 rollback
     std::string authorOf(std::int64_t id) const;
     // 取用候选（设计 §7；现在只有测试调用，生产的取用走 recallPool + selectKnowledge）：全局习惯 + 本群的群认识与习惯 + 在场的人的认识
-    //（person 的 scope_group 为 0 或本群），只取 active 且强度不低于阈值；按强度降序。
+    //（person 的 scope_group 为 0 或本群），只取 active 且强度不低于 kUseThreshold；按强度降序。
     // 不做预算（取用的上限与排序在 KnowledgeRecall 的 selectKnowledge）
     std::vector<KnowledgeEntry> candidatesFor(std::uint64_t groupId,
                                               const std::vector<std::uint64_t> &people) const;
 
-    // 取用池（经历层取用，ADR-029）：active 且 scope_group 为 0 或本群的全部条目，带“作者是不是教导”。
+    // 取用池（经历层取用，ADR-029）：active 且 scope_group 为 0 或本群的全部条目，带“作者是不是教导”与检验记录。
     // 只读、不写库（判定在群聊热路径上）；按种类与在场的人过滤、阈值、上限与排序都在 selectKnowledge 里
     std::vector<RecalledKnowledge> recallPool(std::uint64_t groupId) const;
 

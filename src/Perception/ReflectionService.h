@@ -95,9 +95,10 @@ struct ReflectionReport
     std::string modelLabel;
     std::size_t experiences = 0;
     std::size_t readings = 0;   // 记下的读法
-    std::size_t written = 0;    // 账本写入的改动
+    std::size_t written = 0;    // 账本写入的改动（新增、改写、放下）
+    std::size_t checked = 0;    // 账本记下的检验（成立 + 不成立；n/a 不记，ADR-040）
     std::size_t cardWritten = 0; // 群卡写入的项（ADR-036）
-    std::size_t rejected = 0;   // 读法 + 改动 + 群卡里被挡掉的
+    std::size_t rejected = 0;   // 读法 + 检验 + 改动 + 群卡里被挡掉的
     long latencyMs = 0;
     std::int64_t backlogId = 0; // 没成时存进学习积压的编号，或这次补上的那一条（ADR-037）
 };
@@ -181,6 +182,9 @@ private:
         std::vector<std::string> nicknames;
         std::set<std::uint64_t> presentUsers;
         std::size_t experiences = 0;
+        // 每次经历当时用着的认识（经历编号 → 认识编号）：检验只能针对它们（ADR-040）。
+        // 旧的积压没有这一项：读出来是空的，那次重发的检验一条都不收
+        std::map<std::string, std::vector<std::int64_t>> used;
     };
     enum class QueueState
     {
@@ -195,7 +199,7 @@ private:
     void enqueueReplay();
     // 调模型：换过模型时 report.modelLabel 记实际回答的那个；没成返回空
     std::string ask(std::uint64_t groupId, const Target &target, const Prepared &prepared, ReflectionReport &report);
-    // 处理模型的回复：读法 → 反馈、认识 → 账本、群卡（实时回想与补积压共用）
+    // 处理模型的回复：读法 → 反馈、检验与认识 → 账本、群卡（实时回想与补积压共用）
     void apply(std::uint64_t groupId, const std::string &raw, const Prepared &prepared, ReflectionReport &report);
     static std::string contextJson(const Prepared &prepared);
     static bool fromContextJson(const std::string &text, Prepared &prepared);

@@ -11,6 +11,7 @@
 #include "Perception/ReflectionService.h"
 #include "utils/LocalDate.h"
 #include "Persistence/LearningBacklog.h"
+#include "Port/RecallTrace.h"
 
 #include "GroupCardFixture.h"
 
@@ -18,6 +19,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -182,6 +184,69 @@ struct Harness
         EXPECT_TRUE(result.ok);
         EXPECT_EQ(result.written.size(), 1u);
         return result.written.empty() ? 0 : result.written.front();
+    }
+
+    // 她自己在回想里学到的一条（作者是回想，可以被检验）
+    std::int64_t learn(const std::string &text)
+    {
+        affect::KnowledgeChange change;
+        change.op = "add";
+        change.kind = "habit";
+        change.key = affect::reflectionKey(text);
+        change.text = text;
+        change.searchText = text;
+        change.evidence = {"decision:seed"};
+        affect::KnowledgeRunContext context;
+        context.origin = "reflection";
+        context.groupId = kGroup;
+        context.evidenceExists = [](const std::string &) { return true; };
+        const affect::KnowledgeRunResult result = ledger.apply({change}, context);
+        EXPECT_EQ(result.written.size(), 1u);
+        return result.written.empty() ? 0 : result.written.front();
+    }
+
+    // 一次带着认识的经历（ADR-040）：判定器读到的记在决策的 state_json，表达时拿到的记在执行的 recall_json
+    std::string speakUsing(const std::string &text, std::int64_t at, const std::vector<std::int64_t> &judgeIds,
+                           const std::vector<std::int64_t> &replyIds, const std::string &status = "sent")
+    {
+        affect::DecisionRecord decision;
+        decision.source = "engagement_turn";
+        decision.groupId = kGroup;
+        decision.createdAt = at;
+        decision.plan.schemaVersion = affect::BehaviorPlan::kSchemaVersionV2;
+        decision.plan.action = "group_say";
+        decision.plan.move = "comfort";
+        decision.plan.length = "one";
+        decision.plan.occasion = "大家在聊加班";
+        decision.plan.why = "test";
+        decision.policyVersion = "judge_v2";
+        decision.planVersion = "judge_plan_v2";
+        if (!judgeIds.empty())
+            decision.stateJson = nlohmann::json{{"knowledge_ids", judgeIds}}.dump();
+        const std::string id = recorder.recordDecision(decision);
+        EXPECT_FALSE(id.empty());
+        affect::ExecutionRecord execution;
+        execution.executionId = affect::DecisionRecorder::newExecutionId();
+        execution.decisionId = id;
+        execution.createdAt = at;
+        execution.status = status;
+        execution.actualText = status == "skipped" ? std::string() : text;
+        RecallTrace before;
+        before.knowledge = replyIds;
+        execution.recallJson = recallJson(before, RecallTrace{});
+        EXPECT_TRUE(recorder.recordExecution(execution));
+        if (status != "skipped")
+        {
+            GroupMessageRecord self;
+            self.groupId = kGroup;
+            self.userId = kBot;
+            self.nickname = "Klein";
+            self.text = text;
+            self.timestamp = at;
+            self.isSelf = true;
+            groups.append(self);
+        }
+        return id;
     }
 
     // 一次典型的经历：她 10:00 说了一句，之后两人接话，10:05 判定器写了当场察觉；现在是 11:00
@@ -371,6 +436,197 @@ TEST(ReflectionTest, TeachingIsNotTouchedByReflection)
     ASSERT_TRUE(entry.has_value());
     EXPECT_EQ(entry->status, "active");
     EXPECT_EQ(entry->text, "当有人聊政治时，我不接话");
+}
+
+// 纠错闭环（S4，ADR-040）：经历带着当时用着的认识；回想给出检验，代码按步长改强度并记历史
+TEST(ReflectionTest, ChecksMoveStrengthByFixedStepsAndLeaveHistory)
+{
+    Harness harness;
+    const std::int64_t habit = harness.learn("当别人说加班累时，我先接一句体谅");
+    const std::int64_t other = harness.learn("当有人晒吃的时，我夸一句");
+    const std::int64_t taught = harness.teach("当有人聊政治时，我不接话");
+    // 第一次：判定器读到；第二次：表达时拿到（连同一条教导）
+    const std::string first = harness.speakUsing("辛苦了", harness.now - 2 * kHour, {habit}, {});
+    const std::string second = harness.speakUsing("先歇会儿", harness.now - kHour, {}, {habit, taught});
+    harness.reply = nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"checks",
+         {{{"id", habit}, {"decision_id", first}, {"result", "held"}},
+          {{"id", habit}, {"decision_id", first}, {"result", "held"}},   // 重复：只算一次
+          {{"id", habit}, {"decision_id", second}, {"result", "failed"}},
+          {{"id", other}, {"decision_id", first}, {"result", "held"}},   // 那次没用着：不收
+          {{"id", taught}, {"decision_id", second}, {"result", "failed"}}, // 教导的不检验：账本挡
+          {{"id", habit}, {"decision_id", second}, {"result", "n/a"}}}},  // 已经算过；n/a 本来也不记
+        {"changes", nlohmann::json::array()}}
+        .dump();
+
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    ASSERT_TRUE(report.ran);
+    const std::string &prompt = harness.users.front();
+    EXPECT_NE(prompt.find("经历 decision:" + first), std::string::npos);
+    EXPECT_NE(prompt.find("  当时用着的认识：#" + std::to_string(habit) + "\n"), std::string::npos);
+    EXPECT_NE(prompt.find("  当时用着的认识：#" + std::to_string(habit) + " #" + std::to_string(taught) + "\n"),
+              std::string::npos);
+    EXPECT_EQ(prompt.find("成立 "), std::string::npos) << "还没检验过的不写次数";
+    EXPECT_EQ(prompt.find("要处理的认识"), std::string::npos);
+    EXPECT_NE(harness.systems.front().find("\"checks\":[{\"id\":0"), std::string::npos);
+    EXPECT_NE(harness.systems.front().find("\"op\":\"add|modify|retire\""), std::string::npos);
+
+    EXPECT_EQ(report.checked, 2u);
+    EXPECT_EQ(report.written, 0u);
+    EXPECT_EQ(report.rejected, 2u) << "没用着的一条 + 教导的一条";
+    EXPECT_NEAR(harness.ledger.find(habit)->strength, 0.5, 1e-9) << "0.6 + 0.1 − 0.2";
+    EXPECT_DOUBLE_EQ(harness.ledger.find(other)->strength, affect::KnowledgeRules::kReflectionStrength);
+    EXPECT_DOUBLE_EQ(harness.ledger.find(taught)->strength, 1.0);
+    const std::vector<affect::KnowledgeHistoryRow> history = harness.ledger.history(habit);
+    ASSERT_EQ(history.size(), 3u);
+    EXPECT_EQ(history[0].change, "contradict");
+    EXPECT_NE(history[0].evidenceJson.find("decision:" + second), std::string::npos);
+    EXPECT_EQ(history[1].change, "confirm");
+    EXPECT_NE(history[1].evidenceJson.find("decision:" + first), std::string::npos);
+    EXPECT_EQ(history[0].runId, report.runId);
+
+    // 下一次回想：认识带着检验记录
+    harness.now += kHour;
+    harness.speakUsing("慢慢来", harness.now - 30 * kMinute, {habit}, {});
+    harness.reply = "{\"readings\":[]}";
+    ASSERT_TRUE(harness.service.runNow(kGroup, true).ran);
+    EXPECT_NE(harness.users.back().find("#" + std::to_string(habit) + "｜到处都算｜成立 1 次、不成立 1 次：当别人说加班累时"),
+              std::string::npos);
+}
+
+// 多次不成立的认识单独列出来要她处理；怎么处理由她定（这里是放下），放下后记 retired、不再列出
+TEST(ReflectionTest, RepeatedlyFailedKnowledgeIsListedForReviewAndSheCanRetireIt)
+{
+    Harness harness;
+    const std::int64_t habit = harness.learn("当别人说加班累时，我讲个笑话");
+    const std::string first = harness.speakUsing("讲个笑话", harness.now - 2 * kHour, {habit}, {});
+    const std::string second = harness.speakUsing("再讲一个", harness.now - kHour, {habit}, {});
+    harness.reply = nlohmann::json{{"checks",
+                                    {{{"id", habit}, {"decision_id", first}, {"result", "failed"}},
+                                     {{"id", habit}, {"decision_id", second}, {"result", "failed"}}}}}
+                        .dump();
+    EXPECT_EQ(harness.service.runNow(kGroup, true).checked, 2u);
+    EXPECT_NEAR(harness.ledger.find(habit)->strength, 0.2, 1e-9);
+    EXPECT_EQ(harness.ledger.find(habit)->status, "active") << "不成立不自动改状态";
+
+    harness.now += kHour;
+    const std::string third = harness.speakUsing("嗯", harness.now - 30 * kMinute, {}, {});
+    harness.reply = nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"changes", {{{"op", "retire"}, {"id", habit}, {"evidence", {"decision:" + first}}, {"why", "两次都冷场"}}}}}
+        .dump();
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    EXPECT_NE(harness.users.back().find("要处理的认识（已经多次不成立；这一次在 changes 里收窄、改写或放下）：#" +
+                                        std::to_string(habit) + "\n"),
+              std::string::npos);
+    EXPECT_EQ(report.written, 1u);
+    EXPECT_EQ(harness.ledger.find(habit)->status, "retired");
+    EXPECT_EQ(harness.ledger.history(habit).front().change, "retire");
+    EXPECT_TRUE(harness.ledger.recallPool(kGroup).empty()) << "放下的不再取用";
+
+    harness.now += kHour;
+    harness.speakUsing("好", harness.now - 30 * kMinute, {habit}, {});
+    harness.reply = "{\"readings\":[]}";
+    ASSERT_TRUE(harness.service.runNow(kGroup, true).ran);
+    EXPECT_EQ(harness.users.back().find("要处理的认识"), std::string::npos);
+    EXPECT_EQ(harness.users.back().find("当时用着的认识"), std::string::npos) << "已经放下的列不出正文，不再摆出来";
+    (void)third;
+}
+
+// 同一次回想里既检验不成立、又改写：先记检验，改写是最后的状态
+TEST(ReflectionTest, AFailedCheckAndARewriteInOneRunEndWithTheRewrite)
+{
+    Harness harness;
+    const std::int64_t habit = harness.learn("当别人说加班累时，我讲个笑话");
+    const std::string id = harness.speakUsing("讲个笑话", harness.now - kHour, {habit}, {});
+    harness.reply = nlohmann::json{
+        {"checks", {{{"id", habit}, {"decision_id", id}, {"result", "failed"}}}},
+        {"changes",
+         {{{"op", "modify"},
+           {"id", habit},
+           {"text", "当熟人说加班累且气氛轻松时，我讲个笑话"},
+           {"evidence", {"decision:" + id}}}}}}
+        .dump();
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    EXPECT_EQ(report.checked, 1u);
+    EXPECT_EQ(report.written, 1u);
+    const std::vector<affect::KnowledgeHistoryRow> history = harness.ledger.history(habit);
+    ASSERT_EQ(history.size(), 3u);
+    EXPECT_EQ(history[0].change, "modify");
+    EXPECT_EQ(history[1].change, "contradict");
+    EXPECT_EQ(harness.ledger.find(habit)->text, "当熟人说加班累且气氛轻松时，我讲个笑话");
+    EXPECT_DOUBLE_EQ(harness.ledger.find(habit)->strength, affect::KnowledgeRules::kReflectionStrength);
+}
+
+// 沉默的代价：她没开口的经历，标出之后 20 分钟里有几条消息是冲着她来的；只标事实
+TEST(ReflectionTest, SilentExperiencesCarryWhetherSheWasCalledAfterwards)
+{
+    Harness harness;
+    const auto called = [&harness](const std::string &text, std::int64_t at, bool mentions, const std::string &replyTo)
+    {
+        GroupMessageRecord record;
+        record.groupId = kGroup;
+        record.userId = kAqing;
+        record.nickname = "阿青";
+        record.text = text;
+        record.timestamp = at;
+        record.mentionsBot = mentions;
+        record.replyToMessageId = replyTo;
+        harness.groups.append(record);
+    };
+    GroupMessageRecord earlier; // 她更早说过的一句，带消息号：之后有人引用它
+    earlier.groupId = kGroup;
+    earlier.userId = kBot;
+    earlier.nickname = "Klein";
+    earlier.text = "早";
+    earlier.timestamp = harness.now - 4 * kHour;
+    earlier.isSelf = true;
+    earlier.messageId = "m_self";
+    harness.groups.append(earlier);
+
+    const std::string ignored = harness.speakUsing("", harness.now - 3 * kHour, {}, {}, "skipped");
+    called("Klein 你怎么看", harness.now - 3 * kHour + kMinute, true, "");
+    called("刚才那句什么意思", harness.now - 3 * kHour + 2 * kMinute, false, "m_self");
+    called("随便聊聊", harness.now - 3 * kHour + 3 * kMinute, false, "");
+    const std::string quiet = harness.speakUsing("", harness.now - 2 * kHour, {}, {}, "skipped");
+    called("Klein 在吗", harness.now - 2 * kHour + 25 * kMinute, true, ""); // 窗口之外
+    const std::string spoke = harness.speakUsing("在", harness.now - kHour, {}, {});
+    called("Klein 好", harness.now - kHour + kMinute, true, "");
+    harness.reply = "{\"readings\":[]}";
+
+    ASSERT_TRUE(harness.service.runNow(kGroup, true).ran);
+    const std::string &prompt = harness.users.front();
+    const std::size_t a = prompt.find("经历 decision:" + ignored);
+    const std::size_t b = prompt.find("经历 decision:" + quiet);
+    const std::size_t c = prompt.find("经历 decision:" + spoke);
+    ASSERT_TRUE(a != std::string::npos && b != std::string::npos && c != std::string::npos);
+    EXPECT_NE(prompt.substr(a, b - a).find("之后 20 分钟里：有 2 条消息 @ 她、提到她的名字或引用她的话"), std::string::npos);
+    EXPECT_NE(prompt.substr(b, c - b).find("之后 20 分钟里：没有人 @ 她、提到她的名字或引用她的话"), std::string::npos);
+    EXPECT_EQ(prompt.substr(c).find("之后 20 分钟里"), std::string::npos) << "开了口的经历不标";
+}
+
+// 学习积压里原样重发的那一次，检验照样只能针对当时用着的认识（上下文随请求一起存下）
+TEST(ReflectionTest, ReplayedBacklogKeepsWhichKnowledgeWasInUse)
+{
+    Harness harness;
+    LearningBacklog backlog(harness.directory.path() + "/backlog.db", [&harness] { return harness.now; });
+    harness.service.setBacklog(&backlog);
+    const std::int64_t habit = harness.learn("当别人说加班累时，我先接一句体谅");
+    const std::int64_t other = harness.learn("当有人晒吃的时，我夸一句");
+    const std::string id = harness.speakUsing("辛苦了", harness.now - kHour, {habit}, {});
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    harness.reply = nlohmann::json{{"checks",
+                                    {{{"id", habit}, {"decision_id", id}, {"result", "held"}},
+                                     {{"id", other}, {"decision_id", id}, {"result", "held"}}}}}
+                        .dump();
+    const affect::ReflectionReport replayed = harness.service.replayDue();
+    EXPECT_EQ(replayed.checked, 1u);
+    EXPECT_EQ(replayed.rejected, 1u);
+    EXPECT_NEAR(harness.ledger.find(habit)->strength, 0.7, 1e-9);
 }
 
 // 群卡（ADR-036）：回想时看这个群现在的群卡，关于群的事实写进群卡——同一项新的值取代旧的；
@@ -923,7 +1179,32 @@ TEST(ReflectionParseTest, ToleratesFencesAndRejectsGarbage)
     EXPECT_EQ(fenced->readings.front().polarity, "bad");
     ASSERT_EQ(fenced->changes.size(), 1u);
     EXPECT_EQ(fenced->changes.front().targetId, 7);
-    EXPECT_EQ(fenced->changes.front().op, "strengthen");
+    EXPECT_EQ(fenced->changes.front().op, "strengthen") << "解析不管 op 认不认识，由账本挡";
+
+    // 检验（ADR-040）：编号、经历、结论原样带出；她写的 withdraw 读成 retire
+    const std::optional<affect::ReflectionOutput> checked = affect::parseReflection(
+        "{\"checks\":[{\"id\":3,\"decision_id\":\"d1\",\"result\":\"held\"},"
+        "{\"id\":\"6\",\"decision_id\":\"d2\",\"result\":\"n/a\"}],"
+        "\"changes\":[{\"op\":\"withdraw\",\"id\":3}]}",
+        error);
+    ASSERT_TRUE(checked.has_value());
+    ASSERT_EQ(checked->checks.size(), 2u);
+    EXPECT_EQ(checked->checks[0].id, 3);
+    EXPECT_EQ(checked->checks[0].decisionId, "d1");
+    EXPECT_EQ(checked->checks[0].result, "held");
+    EXPECT_EQ(checked->checks[1].id, 6);
+    EXPECT_EQ(checked->changes.front().op, "retire");
+    EXPECT_TRUE(affect::parseReflection("{\"checks\":[]}", error).has_value());
+
+    const std::map<std::string, std::vector<std::int64_t>> used{{"d1", {3, 6}}};
+    std::string reason;
+    EXPECT_TRUE(affect::checkCheck({3, "d1", "failed"}, used, reason));
+    EXPECT_FALSE(affect::checkCheck({3, "d1", "wrong"}, used, reason));
+    EXPECT_EQ(reason, "result 只能是 held / failed / n/a");
+    EXPECT_FALSE(affect::checkCheck({3, "d9", "held"}, used, reason));
+    EXPECT_EQ(reason, "decision_id 不在本次经历里，或那次没有用着的认识");
+    EXPECT_FALSE(affect::checkCheck({7, "d1", "held"}, used, reason));
+    EXPECT_EQ(reason, "这条认识那次没有用着");
 
     EXPECT_FALSE(affect::parseReflection("好的，我想过了", error).has_value());
     EXPECT_FALSE(affect::parseReflection("{\"foo\":1}", error).has_value());

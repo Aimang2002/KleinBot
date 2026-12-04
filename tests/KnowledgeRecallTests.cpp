@@ -130,7 +130,7 @@ TEST(KnowledgeRecallTest, TeachingFirstThenStrongestAndOutputSortedById)
 }
 
 // 范围：全局的 + 这个群的 + 现场的人的（person 的 scope_group 为 0 或本群）；别的群的、不在场的人的、
-// 不是 active 的、强度低于淡出阈值的都不取
+// 不是 active 的、强度低于取用阈值的都不取
 TEST(KnowledgeRecallTest, ScopeKeepsGlobalThisGroupAndPresentPeopleOnly)
 {
     const std::vector<affect::RecalledKnowledge> pool{
@@ -142,10 +142,10 @@ TEST(KnowledgeRecallTest, ScopeKeepsGlobalThisGroupAndPresentPeopleOnly)
         item(6, "habit", "别的群习惯", 0.6, false, kOtherGroup),
         item(7, "group", "别的群认识", 0.6, false, kOtherGroup),
         item(8, "person", "阿青（别的群）", 0.6, false, kOtherGroup, kAqing),
-        item(9, "habit", "淡了的", 0.6, false, 0, 0, "faded"),
+        item(9, "habit", "放下的", 0.6, false, 0, 0, "retired"),
         item(10, "habit", "撤回的", 0.6, false, 0, 0, "withdrawn"),
-        item(11, "habit", "低于阈值", affect::KnowledgeRules::kFadeThreshold - 0.01),
-        item(12, "habit", "正好阈值", affect::KnowledgeRules::kFadeThreshold),
+        item(11, "habit", "低于阈值", affect::KnowledgeRules::kUseThreshold - 0.01),
+        item(12, "habit", "正好阈值", affect::KnowledgeRules::kUseThreshold),
         item(13, "group", "全局的群认识不算", 0.6, false, 0),
     };
     EXPECT_EQ(idsOf(affect::selectKnowledge(pool, {kGroup, {kAqing}}, 20)),
@@ -192,8 +192,8 @@ TEST(KnowledgeRecallTest, TextStaysTheSameAsTimePassesAndChangesOnlyWithEvidence
     EXPECT_EQ(later.judgeSection, first.judgeSection);
     EXPECT_EQ(later.judgeIds, first.judgeIds);
 
-    for (int round = 0; round < 3; ++round) // 甲被减弱到阈值以下
-        harness.ledger.apply({change("weaken", "habit", "a", "")}, runOf("reflection", kGroup));
+    for (int round = 0; round < 3; ++round) // 甲三次检验不成立，强度到了取用阈值以下
+        harness.ledger.apply({change("contradict", "habit", "a", "")}, runOf("reflection", kGroup));
     const affect::KnowledgeCard weakened = affect::knowledgeCardFor(true, &harness.ledger, scope);
     EXPECT_EQ(weakened.replySection, "[你的认识]\n当被教时，我照做\n当乙情况时，我做乙");
 }

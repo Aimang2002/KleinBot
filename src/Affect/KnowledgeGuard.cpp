@@ -8,7 +8,7 @@ namespace affect
 {
 namespace
 {
-const char *const kOps[] = {"add", "modify", "strengthen", "weaken", "withdraw"};
+const char *const kOps[] = {"add", "modify", "retire", "withdraw", "confirm", "contradict"};
 const char *const kKinds[] = {"habit", "group", "person"};
 
 bool oneOf(const std::string &value, const char *const *begin, const char *const *end)
@@ -202,7 +202,25 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
     }
     if (!oneOf(change.op, std::begin(kOps), std::end(kOps)))
     {
-        reason = "op 只能是 add / modify / strengthen / weaken / withdraw";
+        reason = "op 只能是 add / modify / retire / withdraw / confirm / contradict";
+        return false;
+    }
+    // 谁能做什么（ADR-040）：撤回是部署者的事；放下与检验是她自己在回想里的事
+    const bool isCheck = change.op == "confirm" || change.op == "contradict";
+    if (context.origin == "reflection" && change.op == "withdraw")
+    {
+        reason = "撤回是部署者的事；她自己放下用 retire";
+        return false;
+    }
+    if (context.origin == "teaching" && (isCheck || change.op == "retire"))
+    {
+        reason = "检验与放下只在回想里做";
+        return false;
+    }
+    // 一条检验对应一次经历：依据只能是那一次的 decision
+    if (isCheck && (change.evidence.size() != 1 || change.evidence.front().rfind("decision:", 0) != 0))
+    {
+        reason = "检验要指明是哪一次经历";
         return false;
     }
     if (change.targetId == 0)

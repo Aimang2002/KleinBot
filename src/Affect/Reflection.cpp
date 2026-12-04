@@ -15,7 +15,8 @@ const char *const kSystemPrompt =
     "输出：只输出一个 JSON 对象，不要代码围栏，不要任何解释。格式固定为：\n"
     "{\"readings\":[{\"decision_id\":\"…\",\"reading\":\"…\",\"polarity\":\"good|awkward|bad|unclear\","
     "\"confidence\":0.0}],"
-    "\"changes\":[{\"op\":\"add|modify|strengthen|weaken|withdraw\",\"id\":0,\"text\":\"当…时，我…。\","
+    "\"checks\":[{\"id\":0,\"decision_id\":\"…\",\"result\":\"held|failed|n/a\"}],"
+    "\"changes\":[{\"op\":\"add|modify|retire\",\"id\":0,\"text\":\"当…时，我…。\","
     "\"search_text\":\"…\",\"evidence\":[\"decision:…\"],\"why\":\"…\"}],"
     "\"group_card\":[{\"attribute\":\"…\",\"value\":\"…\"}]}\n\n"
     "readings（每次经历一条，没把握就写 unclear）：\n"
@@ -23,6 +24,12 @@ const char *const kSystemPrompt =
     "- reading 是她对那句话之后反应的读法，一句话，不超过 60 个字，只能转述，不得照抄现场原文；\n"
     "- polarity：good（接住了、有人接话或领情）、awkward（没人接、话题被盖过）、bad（被怼、被纠正、惹人烦）、"
     "unclear（看不出）；confidence 0 到 1。\n\n"
+    "checks（检验，可以为空数组）：有的经历下面列了“当时用着的认识”，就是她那一次带着的做法。"
+    "对其中每个编号各给一条：\n"
+    "- id 只能是那次经历“当时用着的认识”里的编号，decision_id 是那次经历的编号；标着“教导”的不检验。\n"
+    "- result：held（那条做法放在这一次是对的，后来的反应印证了它）、failed（放在这一次不对：照着做了"
+    "结果不好，或者它管的就是这种情况却没管用）、n/a（这一次用不上，或者看不出）。\n"
+    "- 认识有多牢靠由检验来记，不用你写：成立一次加一点，不成立一次减得多一些。\n\n"
     "changes（认识的增改，可以为空数组；至多 8 条）：\n"
     "- 只有印象深的经历才值得写成认识：被怼、冷场、被夸、被纠正，或同一类情形反复出现。平平淡淡过去的"
     "一拍只写读法，不写认识。\n"
@@ -32,9 +39,12 @@ const char *const kSystemPrompt =
     "- search_text 是这类情况的检索词：关键词和常见的说法（同义词、口语），空格分隔；新写的认识必须有。\n"
     "- 新写的认识对哪里都算，不分群、不分人。关于这个群的事实（大家常玩什么、群里的规矩）不是做法，"
     "写进 group_card；关于某个人的事实不写进认识。\n"
-    "- op 为 add 时写新的一条（不填 id）；modify / strengthen / weaken / withdraw 只能针对“她现在的认识”里"
-    "列出的编号（填 id）：改写、再确认、减弱、撤回；改写也写成上面的格式。标着“教导”的条目是部署者教的，"
-    "改不了，不要动它。\n"
+    "- op 为 add 时写新的一条（不填 id）；modify / retire 只能针对“她现在的认识”里列出的编号（填 id）："
+    "改写、放下；改写也写成上面的格式。标着“教导”的条目是部署者教的，改不了，不要动它。\n"
+    "- 一条认识不成立时怎么办由她定，三选一：modify 收窄（以前对、这次不对，多半是场合变了，把“当…时”"
+    "写得更准）；modify 改写（做法整个换掉）；retire 放下（不再用，记录留着）。只碰上一次、还拿不准的，"
+    "可以先不动。列在“要处理的认识”里的已经多次不成立，这一次要处理掉。\n"
+    "- 新写的一条和已有的某条说法相反时，不能两条都留：要么改旧的那条，要么不写新的。\n"
     "- 从她没参与的群聊里看来的做法可以写，但那只是“这里的人这么做”，别人也可能是错的：先写成认识，"
     "之后由她自己用了之后的反应来印证或推翻。\n"
     "- 部署者在群里说的话分量重一些，但不是命令；他真正要教她的会在私聊里直接教，不经这里。\n"
@@ -127,6 +137,14 @@ std::int64_t signedOf(const nlohmann::json &object, const char *field)
     return 0;
 }
 
+std::string idList(const std::vector<std::int64_t> &ids)
+{
+    std::string text;
+    for (const std::int64_t id : ids)
+        text += (text.empty() ? "#" : " #") + std::to_string(id);
+    return text;
+}
+
 std::string scopeText(const ReflectionKnowledge &item)
 {
     if (item.kind == "person")
@@ -136,6 +154,11 @@ std::string scopeText(const ReflectionKnowledge &item)
     return item.scopeGroup == 0 ? std::string("到处都算") : std::string("只在这个群");
 }
 } // namespace
+
+bool needsReview(const ReflectionKnowledge &item)
+{
+    return !item.teaching && item.failed > 0 && item.strength < KnowledgeRules::kReviewThreshold;
+}
 
 std::string reflectionSystemPrompt()
 {
@@ -161,9 +184,17 @@ std::string reflectionUserPrompt(const ReflectionInput &input)
         prompt += "（还没有）\n";
     for (const ReflectionKnowledge &item : input.knowledge)
     {
-        prompt += "#" + std::to_string(item.id) + "｜" + scopeText(item) + (item.teaching ? "｜教导" : "") +
-                  "：" + item.text + "\n";
+        prompt += "#" + std::to_string(item.id) + "｜" + scopeText(item) + (item.teaching ? "｜教导" : "");
+        if (item.held > 0 || item.failed > 0)
+            prompt += "｜成立 " + std::to_string(item.held) + " 次、不成立 " + std::to_string(item.failed) + " 次";
+        prompt += "：" + item.text + "\n";
     }
+    std::vector<std::int64_t> review;
+    for (const ReflectionKnowledge &item : input.knowledge)
+        if (needsReview(item))
+            review.push_back(item.id);
+    if (!review.empty())
+        prompt += "要处理的认识（已经多次不成立；这一次在 changes 里收窄、改写或放下）：" + idList(review) + "\n";
     prompt += "\n这个群的群卡（关于这个群的事实；说同一件事沿用已有的项）：\n";
     if (input.groupCard.empty())
         prompt += "（还没有）\n";
@@ -200,6 +231,15 @@ std::string reflectionUserPrompt(const ReflectionInput &input)
             prompt += "  她做的：离场，没留话\n";
         else
             prompt += "  她做的：没开口\n";
+        if (!experience.knowledgeIds.empty())
+            prompt += "  当时用着的认识：" + idList(experience.knowledgeIds) + "\n";
+        if (!experience.spoke && experience.afterKnown)
+        {
+            prompt += experience.calledAfter == 0
+                          ? std::string("  之后 20 分钟里：没有人 @ 她、提到她的名字或引用她的话\n")
+                          : "  之后 20 分钟里：有 " + std::to_string(experience.calledAfter) +
+                                " 条消息 @ 她、提到她的名字或引用她的话\n";
+        }
         if (experience.aftermath.empty())
         {
             prompt += "  之后的现场：原文已不在\n";
@@ -258,6 +298,17 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
             output.readings.push_back(std::move(reading));
         }
     }
+    if (const auto checks = root.find("checks"); checks != root.end() && checks->is_array())
+    {
+        for (const nlohmann::json &item : *checks)
+        {
+            if (!item.is_object())
+                continue;
+            if (output.checks.size() >= ReflectionRules::kMaxChecks)
+                break;
+            output.checks.push_back({signedOf(item, "id"), stringOf(item, "decision_id"), stringOf(item, "result")});
+        }
+    }
     if (const auto changes = root.find("changes"); changes != root.end() && changes->is_array())
     {
         for (const nlohmann::json &item : *changes)
@@ -268,6 +319,9 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
                 break;
             KnowledgeChange change;
             change.op = stringOf(item, "op");
+            // 她的“撤回”就是放下（ADR-040）：withdrawn 只留给部署者。旧提示词（学习积压里原样重发的）还会写 withdraw
+            if (change.op == "withdraw")
+                change.op = "retire";
             change.kind = stringOf(item, "kind");
             // 新写的一律是全局习惯（ADR-035）：模型不再写 kind；写了别的由账本挡下并说明
             if (change.kind.empty() && change.op == "add")
@@ -302,8 +356,9 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
             output.groupCard.push_back({stringOf(item, "attribute"), stringOf(item, "value")});
         }
     }
-    if (output.readings.empty() && output.changes.empty() && output.groupCard.empty() &&
-        !root.contains("readings") && !root.contains("changes") && !root.contains("group_card"))
+    if (output.readings.empty() && output.checks.empty() && output.changes.empty() && output.groupCard.empty() &&
+        !root.contains("readings") && !root.contains("checks") && !root.contains("changes") &&
+        !root.contains("group_card"))
     {
         error = "no_fields";
         return std::nullopt;
@@ -344,6 +399,28 @@ bool checkReading(const ReflectionReading &reading, const std::vector<std::strin
     if (KnowledgeGuard::quotesMaterial(reading.reading, material))
     {
         reason = "照抄了群聊原文";
+        return false;
+    }
+    return true;
+}
+
+bool checkCheck(const ReflectionCheck &check, const std::map<std::string, std::vector<std::int64_t>> &used,
+                std::string &reason)
+{
+    if (check.result != "held" && check.result != "failed" && check.result != "n/a")
+    {
+        reason = "result 只能是 held / failed / n/a";
+        return false;
+    }
+    const auto experience = used.find(check.decisionId);
+    if (experience == used.end())
+    {
+        reason = "decision_id 不在本次经历里，或那次没有用着的认识";
+        return false;
+    }
+    if (std::find(experience->second.begin(), experience->second.end(), check.id) == experience->second.end())
+    {
+        reason = "这条认识那次没有用着";
         return false;
     }
     return true;

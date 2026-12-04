@@ -9,6 +9,7 @@
 #include "../Affect/KnowledgeLedger.h"
 #include "../Log/Log.h"
 #include "../Memory/GroupCard.h"
+#include "../Port/RecallTrace.h"
 #include "../utils/LocalDate.h"
 #include "../utils/UniqueId.h"
 
@@ -33,6 +34,42 @@ std::string metaKey(std::uint64_t groupId)
 bool spokenExecution(const ExecutionRecord &execution)
 {
     return execution.status != "skipped" && execution.status != "failed" && !execution.actualText.empty();
+}
+
+// 一次经历当时用着的认识（ADR-040）：判定器读到的（决策记录 state_json.knowledge_ids）加上表达时拿到的
+//（各条执行记录 recall_json 的 before / tools，ADR-039）；去重、升序
+std::vector<std::int64_t> knowledgeUsed(const DecisionRecord &decision, const std::vector<ExecutionRecord> &executions)
+{
+    std::set<std::int64_t> ids;
+    try
+    {
+        const nlohmann::json state = nlohmann::json::parse(decision.stateJson);
+        if (state.is_object())
+            if (const auto found = state.find("knowledge_ids"); found != state.end() && found->is_array())
+                for (const nlohmann::json &id : *found)
+                    if (id.is_number_integer())
+                        ids.insert(id.get<std::int64_t>());
+    }
+    catch (const std::exception &)
+    {
+    }
+    for (const ExecutionRecord &execution : executions)
+    {
+        try
+        {
+            const nlohmann::json recall = nlohmann::json::parse(execution.recallJson);
+            if (!recall.is_object())
+                continue;
+            for (const char *part : {"before", "tools"})
+                if (const auto found = recall.find(part); found != recall.end())
+                    for (const std::int64_t id : RecallTrace::fromJson(*found).knowledge)
+                        ids.insert(id);
+        }
+        catch (const std::exception &)
+        {
+        }
+    }
+    return std::vector<std::int64_t>(ids.begin(), ids.end());
 }
 } // namespace
 
@@ -338,6 +375,7 @@ std::vector<ReflectionExperience> ReflectionService::pendingExperiences(
         }
         if (experience.spoke)
             experience.spoken = spoken->actualText;
+        experience.knowledgeIds = knowledgeUsed(decision, executions);
         for (const FeedbackRecord &feedback : store.feedbackFor(decision.decisionId))
         {
             try
@@ -427,11 +465,31 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     std::vector<std::string> material;           // 全部现场原文：挡照抄用
     std::set<std::uint64_t> presentUsers;
     std::int64_t shownUpTo = 0;                  // 经历现场覆盖到的时刻
+    std::set<std::string> selfMessageIds;        // 她说过的话的消息号：认“引用她的话”用
     for (const GroupMessageRecord &record : records)
+    {
         if (identity.managerId != 0 && record.userId == identity.managerId && !record.isSelf)
             input.managerNickname = record.nickname;
+        if (record.isSelf && !record.messageId.empty())
+            selfMessageIds.insert(record.messageId);
+    }
     for (ReflectionExperience &experience : experiences)
     {
+        // 沉默的代价（ADR-040）：她没开口的经历，后续窗口里有几条消息是冲着她来的。只数，不判断好坏；
+        // 数的是窗口里的全部消息，不受下面“至多带 30 条现场”的限制
+        if (!experience.spoke && !records.empty())
+        {
+            experience.afterKnown = true;
+            for (const GroupMessageRecord &record : records)
+            {
+                if (record.isSelf || record.timestamp <= experience.at ||
+                    record.timestamp > experience.at + ReflectionRules::kAftermathSeconds)
+                    continue;
+                if (record.mentionsBot ||
+                    (!record.replyToMessageId.empty() && selfMessageIds.count(record.replyToMessageId) != 0))
+                    ++experience.calledAfter;
+            }
+        }
         std::size_t taken = 0;
         for (const GroupMessageRecord &record : records)
         {
@@ -475,7 +533,22 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     for (const RecalledKnowledge &item : ledger.recallPool(groupId))
     {
         input.knowledge.push_back({item.entry.id, item.entry.kind, item.entry.scopeGroup,
-                                   item.entry.scopeUser, item.entry.text, item.teaching});
+                                   item.entry.scopeUser, item.entry.text, item.teaching,
+                                   item.entry.strength, item.held, item.failed});
+    }
+    // 当时用着的认识只留下现在还列得出来的（后来放下、撤回的她看不到正文，没法检验）；
+    // 教导的照样列着（她知道当时带着它），检验时由账本挡下
+    std::map<std::string, std::vector<std::int64_t>> used;
+    for (ReflectionExperience &experience : experiences)
+    {
+        std::vector<std::int64_t> listed;
+        for (const std::int64_t id : experience.knowledgeIds)
+            if (std::any_of(input.knowledge.begin(), input.knowledge.end(),
+                            [id](const ReflectionKnowledge &item) { return item.id == id; }))
+                listed.push_back(id);
+        experience.knowledgeIds = std::move(listed);
+        if (!experience.knowledgeIds.empty())
+            used[experience.decisionId] = experience.knowledgeIds;
     }
     if (groupCards != nullptr)
     {
@@ -508,6 +581,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     prepared.nicknames = nicknames;
     prepared.presentUsers = presentUsers;
     prepared.experiences = experiences.size();
+    prepared.used = std::move(used);
     const std::string raw = ask(groupId, target, prepared, report);
     if (raw.empty())
     {
@@ -548,8 +622,8 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     LOG_INFO("回想：群 " + std::to_string(groupId) + " 运行 " + report.runId + "（" +
              (manual ? "手动" : "自动") + "，" + report.modelLabel + "，" + std::to_string(report.latencyMs) +
              " ms）：经历 " + std::to_string(report.experiences) + " 次，读法 " +
-             std::to_string(report.readings) + " 条，账本写入 " + std::to_string(report.written) +
-             " 条，群卡写入 " + std::to_string(report.cardWritten) + " 项，挡掉 " +
+             std::to_string(report.readings) + " 条，检验 " + std::to_string(report.checked) + " 条，账本写入 " +
+             std::to_string(report.written) + " 条，群卡写入 " + std::to_string(report.cardWritten) + " 项，挡掉 " +
              std::to_string(report.rejected) + " 条");
     if (backlog != nullptr)
         backlog->recovered(); // 学习调用成功一次 = 模型恢复了：积压全部重新排上（ADR-037）
@@ -618,9 +692,9 @@ ReflectionReport ReflectionService::replayDue()
     apply(groupId, raw, prepared, report);
     backlog->done(entry->id);
     LOG_INFO(head + " 补上了（" + report.modelLabel + "，" + std::to_string(report.latencyMs) + " ms）：经历 " +
-             std::to_string(report.experiences) + " 次，读法 " + std::to_string(report.readings) + " 条，账本写入 " +
-             std::to_string(report.written) + " 条，群卡写入 " + std::to_string(report.cardWritten) + " 项，挡掉 " +
-             std::to_string(report.rejected) + " 条");
+             std::to_string(report.experiences) + " 次，读法 " + std::to_string(report.readings) + " 条，检验 " +
+             std::to_string(report.checked) + " 条，账本写入 " + std::to_string(report.written) + " 条，群卡写入 " +
+             std::to_string(report.cardWritten) + " 项，挡掉 " + std::to_string(report.rejected) + " 条");
     backlog->recovered();
     return report;
 }
@@ -691,12 +765,34 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
             ++report.readings;
     }
 
-    // ---- 认识的增改 → 账本 ----
-    if (!output->changes.empty())
+    // ---- 检验与认识的增改 → 账本（同一次运行、同一个事务）----
+    // 检验排在前面：同一条既检验不成立、又被她改写或放下时，先记检验，改写、放下的结果是最后的状态
+    std::vector<KnowledgeChange> changes;
+    std::set<std::pair<std::int64_t, std::string>> checkedPairs; // 一次经历对一条认识只算一次
+    for (const ReflectionCheck &check : output->checks)
     {
-        std::vector<KnowledgeChange> changes = output->changes;
-        for (KnowledgeChange &change : changes)
+        std::string reason;
+        if (!checkCheck(check, prepared.used, reason))
         {
+            ++report.rejected;
+            LOG_INFO("回想：群 " + std::to_string(groupId) + " 一条检验没收（" + reason + "）");
+            continue;
+        }
+        if (check.result == "n/a" || !checkedPairs.insert({check.id, check.decisionId}).second)
+            continue; // 用不上、看不出的不记；重复的只算第一条
+        KnowledgeChange change;
+        change.op = check.result == "held" ? "confirm" : "contradict";
+        change.targetId = check.id;
+        change.evidence.push_back("decision:" + check.decisionId);
+        changes.push_back(std::move(change));
+    }
+    const std::size_t checkCount = changes.size();
+    changes.insert(changes.end(), output->changes.begin(), output->changes.end());
+    if (!changes.empty())
+    {
+        for (std::size_t index = checkCount; index < changes.size(); ++index)
+        {
+            KnowledgeChange &change = changes[index];
             if (change.targetId == 0 && change.key.empty())
                 change.key = reflectionKey(change.text);
             if (change.evidence.empty())
@@ -718,7 +814,8 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
         const KnowledgeRunResult result = ledger.apply(changes, context);
         if (!result.ok)
             LOG_WARNING("回想：群 " + std::to_string(groupId) + " 账本写入失败：" + result.error);
-        report.written = result.written.size();
+        for (const std::string &applied : result.applied)
+            ++(applied == "confirm" || applied == "contradict" ? report.checked : report.written);
         report.rejected += result.rejected.size();
     }
 
@@ -755,7 +852,8 @@ std::string ReflectionService::contextJson(const Prepared &prepared)
                           {"material", prepared.material},
                           {"nicknames", prepared.nicknames},
                           {"present_users", prepared.presentUsers},
-                          {"experiences", prepared.experiences}}
+                          {"experiences", prepared.experiences},
+                          {"used", prepared.used}}
         .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
@@ -771,6 +869,7 @@ bool ReflectionService::fromContextJson(const std::string &text, Prepared &prepa
         prepared.nicknames = value.value("nicknames", std::vector<std::string>{});
         prepared.presentUsers = value.value("present_users", std::set<std::uint64_t>{});
         prepared.experiences = value.value("experiences", std::size_t{0});
+        prepared.used = value.value("used", std::map<std::string, std::vector<std::int64_t>>{});
         return true;
     }
     catch (const std::exception &)
