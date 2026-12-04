@@ -4,6 +4,69 @@
 
 Read [`docs/design-philosophy.md`](docs/design-philosophy.md) before designing or reviewing any change. In one line: features live at the edge, the core only grows mechanisms, and the closer code is to the core, the more abstract and reusable it must be. It is also the review standard: decide whether a change belongs, and where it belongs, by that document first; only then look at the implementation. When the rules below conflict or do not cover a case, that document decides.
 
+## 工作流程与角色
+
+一次改动从开工到收尾怎么走、每一步在哪里登记，只写在这一节。`CONTRIBUTING.md`、PR 模板和维护者的本地笔记都指向这里，不各写一套。
+
+### 三个角色
+
+规则按角色写，不按人写。现在三个角色由同一个人担任；以后人多了，换的是谁担任，这一节不用改。
+
+| 角色 | 是谁 | 能做什么 |
+| --- | --- | --- |
+| 贡献者 | 任何拿到仓库的人 | 提 Issue、提 PR |
+| 维护者 | 能往版本分支合入的人 | 评审与合入、写 ADR、维护本地笔记 |
+| 部署者 | 运行线上实例的人 | 换版本、看回归、对她的行为与线上的事做裁决 |
+
+AI 代理没有自己的角色：它替哪个人干活，就按那个人的角色行事，不替人升级权限。提交、推送、以某个人的账号建或改 Issue、碰线上，都要先得到那个人的明确同意；一次同意只管那一次。
+
+### 每样东西只有一个去处
+
+| 内容 | 去处 | 谁能看到 |
+| --- | --- | --- |
+| 待办、缺陷、没排期的想法 | GitHub Issues | 公开 |
+| 动手之前的设计 | 贡献者写在 Issue 里；维护者也可以写成本地的设计笔记 | Issue 公开，笔记不公开 |
+| 已经定下的架构决策 | `docs/adr/` | 公开 |
+| 系统现在是什么样 | `docs/technical-design.md`、`docs/tech-max/` | 公开 |
+| 对使用者可见的变化 | `CHANGELOG.md` | 公开 |
+| 已知限制（当前事实，不一定打算改） | `docs/technical-design.md` §23 | 公开 |
+| 当前进度、部署记录、迭代日志、设计笔记 | 维护者的本地笔记，入口是仓库根的 `CLAUDE.md` §12 | 不公开，克隆仓库拿不到 |
+
+本地笔记不入库，是因为里面有线上的情况。贡献者完成一次改动不需要它们：公开的这几样已经够用。`CLAUDE.md` 这个文件名是历史原因，用任何工具的维护者都从它进入。
+
+### 六步
+
+| 步 | 做什么 | 谁 |
+| --- | --- | --- |
+| 1. 开工 | 读[设计哲学](docs/design-philosophy.md)。看有没有对应的 Issue；要先写设计的改动、或不打算马上做的事，先建一条。维护者另从本地笔记确认当前在做哪一片。 | 所有人 |
+| 2. 判断要不要先写设计 | 按下面的判据。要写的，写清楚并得到维护者同意后再动手。 | 所有人 |
+| 3. 改动 | 代码、测试、描述现状的文档在同一次改动里改完（见“Documentation and Milestone Sync”与“关联点必须一次改全”）。做了架构层面的决定就加一条 ADR；使用者看得见的变化记进 `CHANGELOG.md`。 | 所有人 |
+| 4. 提交与合入 | 提交信息或 PR 里写 `Fixes #N`，合入后 Issue 自动关闭。CI 通过，维护者按设计哲学评审。 | 贡献者提，维护者合 |
+| 5. 部署 | 换版本后在部署记录最上面加一行；回归看过之后补上结果。 | 部署者 |
+| 6. 收尾 | 把“当前进度”改写成下一步；设计笔记的状态变了就改那一行；当天的裁决与回归结果写进当天的迭代日志；过程中新发现的问题建成 Issue。 | 维护者 |
+
+第 5、6 步发生在代码合入之后，没有测试替它们把关，最容易漏。收工前照这两行过一遍。
+
+### 什么改动要先写设计
+
+默认不写。改错了难撤回、或者波及面大的才写，具体是下面任何一种：
+
+- 新增或改动 SQLite 表、线程、配置键、对外契约；
+- 跨模块，或要动核心（`Message`、`ChatService`、`Application/ToolLoop`、`UserSessionService`、`Port/`）；
+- 改她的行为机制（判定、学习、取用、入场与出场）；
+- 一次做不完、要拆成几片先后上线的工作。
+
+其余的改动不用先写设计：原因、取舍和验证写在提交信息与 PR 里。
+
+要写的话，至少写这四样：
+
+- **起因**：现在是什么状况，给具体的现象或数字；
+- **最小的一片**：第一步只做哪一条能跑通的路径；
+- **不做**：有意不做的事，以及为什么；
+- **怎么算做完**：可以检查的条件。
+
+设计是动手之前的推演，做完就成了历史，不用回头维护。它得出的、之后还要用来解释结构的结论，写成 ADR。
+
 ## Project Structure & Module Organization
 
 KleinBot is a C++17 QQ bot built with CMake. Core source lives in `src/`, grouped by responsibility: `Action/` for reusable business actions, `Command/` for explicit command adapters and dispatch, `Tool/` for model-callable tools, `ChatService/` for chat/tool orchestration, `Asset/` for image resources, `Persistence/` and `Memory/` for SQLite-backed state, `Network/` for WebSocket clients, and `ModelApiCaller/` for model/image/voice adapters. Runtime resources and secrets live under `build/` and must not be committed.

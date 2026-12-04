@@ -9,6 +9,8 @@
 | 想了解 | 看这里 |
 | --- | --- |
 | 什么样的改动会被接受（评审标准） | [docs/design-philosophy.md](docs/design-philosophy.md) |
+| 一次改动从开工到合入怎么走、什么改动要先写设计 | [AGENTS.md](AGENTS.md) 的“工作流程与角色” |
+| 有哪些事等着做 | [GitHub Issues](https://github.com/Aimang2002/KleinBot/issues) |
 | 怎么安装、配置、运行 | [README.md](README.md) |
 | 整体架构、不变量 | [docs/technical-design.md](docs/technical-design.md) |
 | 某个设计为什么是现在这样（决策记录 ADR） | [docs/adr/](docs/adr/README.md) |
@@ -46,7 +48,9 @@ Windows（MinGW-w64）与发布构建的命令见 `AGENTS.md`。自动化测试�
 - `main` 是已发布的版本；日常开发在版本分支上（当前是 `2.4.2`）。
 - 从版本分支拉出自己的分支，命名 `feat/v<版本>-<主题>`、`fix/v<版本>-<主题>`、`docs/…`、`chore/…`。
 - PR 的目标分支是版本分支，不是 `main`。
-- 一个 PR 只做一件事。顺手发现的别的问题，另开 PR 或 issue。
+- 一个 PR 只做一件事。顺手发现的别的问题，另开 PR 或 Issue。
+- 小改动直接提 PR。要先写设计的改动（判据见 `AGENTS.md` 的“什么改动要先写设计”）先开 Issue，把设计写在里面，得到维护者同意再动手。
+- PR 解决了某条 Issue，就在描述里写 `Fixes #N`，合入后它会自动关闭。
 - 提 PR 前在本地跑通 `ctest --preset linux-debug` 和 `git diff --check`；CI 会再跑一遍。
 
 ## 改动要满足什么
