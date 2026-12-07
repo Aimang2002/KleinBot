@@ -1,5 +1,7 @@
 #include "KnowledgeRecall.h"
 
+#include "../utils/Hash.h"
+
 #include <algorithm>
 #include <set>
 
@@ -23,13 +25,16 @@ bool inScope(const KnowledgeEntry &entry, const KnowledgeScope &scope,
 } // namespace
 
 std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge> &pool,
-                                            const KnowledgeScope &scope, std::size_t max)
+                                            const KnowledgeScope &scope, std::size_t max,
+                                            bool teachingOnly)
 {
     const std::set<std::uint64_t> present(scope.people.begin(), scope.people.end());
     std::vector<const RecalledKnowledge *> kept;
     for (const RecalledKnowledge &item : pool)
     {
         if (item.entry.status != "active" || item.entry.text.empty())
+            continue;
+        if (teachingOnly && !item.teaching)
             continue;
         if (item.entry.strength < KnowledgeRules::kUseThreshold)
             continue;
@@ -58,6 +63,11 @@ std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge>
     return chosen;
 }
 
+bool holdoutDay(std::uint64_t groupId, const std::string &localDateIso)
+{
+    return utils::fnv1a64(std::to_string(groupId) + "|" + localDateIso) % 2 == 1;
+}
+
 std::string knowledgeSection(const std::vector<KnowledgeEntry> &chosen)
 {
     if (chosen.empty())
@@ -81,7 +91,7 @@ std::vector<std::int64_t> idsOf(const std::vector<KnowledgeEntry> &chosen)
 } // namespace
 
 KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
-                               const KnowledgeScope &scope)
+                               const KnowledgeScope &scope, bool teachingOnly)
 {
     KnowledgeCard card;
     if (!affectEnabled || ledger == nullptr)
@@ -93,8 +103,8 @@ KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
     const std::vector<RecalledKnowledge> pool = ledger->recallPool(scope.groupId);
     if (pool.empty())
         return card;
-    const std::vector<KnowledgeEntry> judge = selectKnowledge(pool, scope, kJudgeKnowledgeMax);
-    const std::vector<KnowledgeEntry> reply = selectKnowledge(pool, scope, kReplyKnowledgeMax);
+    const std::vector<KnowledgeEntry> judge = selectKnowledge(pool, scope, kJudgeKnowledgeMax, teachingOnly);
+    const std::vector<KnowledgeEntry> reply = selectKnowledge(pool, scope, kReplyKnowledgeMax, teachingOnly);
     card.judgeSection = knowledgeSection(judge);
     card.judgeIds = idsOf(judge);
     card.replySection = knowledgeSection(reply);

@@ -220,7 +220,7 @@ ToolResult{
 - 没指定：“安排了 N 个群的回想，在后台进行。”，有群已在回想或排队时接一句“另有 M 个群已经在回想或排着队，不用再安排。”（一个也没新排上时开头是“没有新安排的群。”）；什么都没有时“眼下没有待回想的经历。”；
 - affect 关着、账本打不开或回想服务已停止：“回想眼下用不了，这次没安排。”。
 
-**ConsolidateAction `tidy_guidance`（经历层 S5，ADR-041）**：`src/Action/ConsolidateAction.h/.cpp`。参数 `{step?}` ∈ propose / show / apply / discard / undo，不填 = propose；别的值回“step 只能是 propose / show / apply / discard / undo。”。开放规则、`bind` 的要求与 `reflect_now` 相同。整理没有自动调度，这个工具是唯一的入口；各步对应 `ReflectionService` 的一个方法（[卷23 附：整理](23-观察通道与话题会话.md#附整理经历层-s5adr-041)）：
+**ConsolidateAction `tidy_guidance`（经历层 S5，ADR-041）**：`src/Action/ConsolidateAction.h/.cpp`。参数 `{step?}` ∈ propose / show / apply / discard / undo，不填 = propose；别的值回“step 只能是 propose / show / apply / discard / undo。”。开放规则、`bind` 的要求与 `reflect_now` 相同。整理没有自动调度，这个工具是唯一的入口；各步对应 `ReflectionService` 的一个方法（[卷23 附：整理](23-观察通道与话题会话.md#附整理经历层-s5adr-041)）：评测期冻结（ADR-042）时 `apply` 回“没有执行：评测期内不执行整理。”，方案留着，其余各步照常。
 
 - `propose`（`requestConsolidation`）：排上时“安排了一次整理，正在后台出方案，账本没有动；出来之后用 show 给部署者看。”；已经有一次在出时“已经有一次整理在出方案，不用再安排；出来之后用 show 给部署者看。”；affect 关着、账本打不开、工作线程没起或服务已停止时“整理眼下用不了，这次没安排。”。
 - `show`（`showProposal(这一轮用户消息的编号)`）：有方案时把排好版的方案作为这一轮的回复**原样发出**（`terminal=true`，这是本工具唯一结束工具轮的一步），并记下是在哪一轮给部署者看的；还在出时“方案还在出，等一会儿再看。”；上一次没出成时“上一次没出成方案：<原因>。可以再出一次。”；没有时“现在没有整理方案。”。

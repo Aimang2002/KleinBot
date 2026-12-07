@@ -298,6 +298,19 @@ class GroupingTest(unittest.TestCase):
         key = "{}|2026-12-07".format(GROUP_A)
         self.assertEqual(value, self.evallib.fnv1a64(key) % 2 == 1)
 
+    def test_holdout_day_matches_cpp_vectors(self):
+        """与 C++ 侧 affect::holdoutDay 钉着同一组输入与结果
+        （tests/KnowledgeRecallTests.cpp 的 HoldoutDayIsFnvParityOfGroupAndLocalDate）。群号是虚构的。"""
+        self.assertEqual(self.evallib.fnv1a64("10001|2026-12-09"), 17798619162241899891)
+        expected = {
+            (10001, "2026-12-08"): False, (10001, "2026-12-09"): True,
+            (10001, "2026-12-10"): True, (10001, "2026-12-11"): False,
+            (10002, "2026-12-08"): True, (10002, "2026-12-09"): False,
+            (10002, "2026-12-10"): False, (10002, "2026-12-11"): True,
+        }
+        for (group, day), holdout in expected.items():
+            self.assertEqual(self.evallib.holdout_day(group, day), holdout, (group, day))
+
 
 class QuotedUnknownTest(unittest.TestCase):
     """缺消息编号时 quoted 记 NULL，不能当成 0（WP1 审核反馈 #3）。"""

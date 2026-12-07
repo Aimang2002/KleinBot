@@ -147,4 +147,15 @@ std::string hmacSha1Hex(std::string_view key, std::string_view message)
         output << std::setw(2) << static_cast<unsigned>(byte);
     return output.str();
 }
+
+std::uint64_t fnv1a64(std::string_view text)
+{
+    std::uint64_t value = 14695981039346656037ULL;
+    for (const char character : text)
+    {
+        value ^= static_cast<std::uint8_t>(character);
+        value *= 1099511628211ULL;
+    }
+    return value;
+}
 }

@@ -47,6 +47,9 @@ struct ReflectionRules
     static constexpr std::int64_t kRetrySeconds = 30 * 60;     // 模型没返回后的退避：没有它会每分钟再来一次长调用（2026-11-22 真机）
     static constexpr std::size_t kMaxGroupCardWrites = 4;      // 一次回想至多改群卡的几项（多的丢弃，ADR-036）
     static constexpr std::size_t kMaxChecks = KnowledgeRules::kMaxChecksPerRun; // 一次回想至多几条检验（多的丢弃）
+    // 评测期冻结（ADR-042）：回想照常跑、照常写读法与群卡，但检验与认识的增改不落账本，整理的方案不执行。
+    // 提示词一个字不改，只在“落到账本上”这一步丢弃；恢复时把这里改回 false
+    static constexpr bool kLearningFrozen = true;
 };
 
 // 一条现场（已经格式化成一行的群聊材料，和它的原文——原文只用来挡照抄，不进 prompt 以外的地方）

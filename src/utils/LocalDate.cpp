@@ -43,6 +43,11 @@ int currentLocalHour()
     return localTimeOf(now).tm_hour;
 }
 
+std::string localDateIsoOf(std::time_t value)
+{
+    return formatIsoDate(localTimeOf(value));
+}
+
 std::string currentLocalDateIso()
 {
     const std::time_t now = std::chrono::system_clock::to_time_t(

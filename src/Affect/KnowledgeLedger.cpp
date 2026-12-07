@@ -269,7 +269,8 @@ double roundStrength(double value)
     return std::round(value * 100.0) / 100.0;
 }
 
-// 检验记录（ADR-040）：正文上次写定以来成立、不成立各几次。rows 新的在前，数到写定正文的那一行为止
+// 检验记录（ADR-040）：这一条立起来以来成立、不成立各几次。rows 新的在前，数到新增、合并或回滚的那一行为止。
+// 改写（modify）不截断：改几个字不该把之前的不成立一笔勾销（ADR-042）
 void tallyChecks(const std::vector<KnowledgeHistoryRow> &rows, int &held, int &failed)
 {
     held = 0;
@@ -280,7 +281,7 @@ void tallyChecks(const std::vector<KnowledgeHistoryRow> &rows, int &held, int &f
             ++held;
         else if (row.change == "contradict")
             ++failed;
-        else if (row.change == "add" || row.change == "modify" || row.change == "merge" || row.change == "rollback")
+        else if (row.change == "add" || row.change == "merge" || row.change == "rollback")
             break;
     }
 }
@@ -616,8 +617,9 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
                 entry.text = change.text;
                 if (!change.searchText.empty())
                     entry.searchText = change.searchText;
-                entry.strength = teaching ? KnowledgeRules::kTeachingStrength
-                                          : std::max(entry.strength, KnowledgeRules::kReflectionStrength);
+                // 她自己改写的保持原强度：抬回初始值的话，一条屡次不成立的认识改几个字就洗白了（ADR-042）
+                if (teaching)
+                    entry.strength = KnowledgeRules::kTeachingStrength;
                 entry.status = "active";
                 entry.lastConfirmedAt = at;
             }

@@ -7,6 +7,7 @@
 #include "Affect/KnowledgeLedger.h"
 #include "Affect/KnowledgeRecall.h"
 #include "Affect/SituationCard.h"
+#include "utils/Hash.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -182,19 +183,19 @@ TEST(KnowledgeRecallTest, TextStaysTheSameAsTimePassesAndChangesOnlyWithEvidence
     harness.ledger.apply({change("add", "habit", "b", "当乙情况时，我做乙")}, runOf("reflection", kGroup));
     const affect::KnowledgeScope scope{kGroup, {}};
 
-    const affect::KnowledgeCard first = affect::knowledgeCardFor(true, &harness.ledger, scope);
+    const affect::KnowledgeCard first = affect::knowledgeCardFor(true, &harness.ledger, scope, false);
     EXPECT_EQ(first.replySection, "[你的认识]\n当甲情况时，我做甲\n当被教时，我照做\n当乙情况时，我做乙");
     EXPECT_EQ(first.judgeIds, first.replyIds);
 
     harness.now += 365 * kDay; // 一年过去
-    const affect::KnowledgeCard later = affect::knowledgeCardFor(true, &harness.ledger, scope);
+    const affect::KnowledgeCard later = affect::knowledgeCardFor(true, &harness.ledger, scope, false);
     EXPECT_EQ(later.replySection, first.replySection);
     EXPECT_EQ(later.judgeSection, first.judgeSection);
     EXPECT_EQ(later.judgeIds, first.judgeIds);
 
     for (int round = 0; round < 3; ++round) // 甲三次检验不成立，强度到了取用阈值以下
         harness.ledger.apply({change("contradict", "habit", "a", "")}, runOf("reflection", kGroup));
-    const affect::KnowledgeCard weakened = affect::knowledgeCardFor(true, &harness.ledger, scope);
+    const affect::KnowledgeCard weakened = affect::knowledgeCardFor(true, &harness.ledger, scope, false);
     EXPECT_EQ(weakened.replySection, "[你的认识]\n当被教时，我照做\n当乙情况时，我做乙");
 }
 
@@ -207,7 +208,7 @@ TEST(KnowledgeRecallTest, RecallDoesNotWriteTheLedger)
         harness.ledger.apply({change("add", "habit", "a", "当甲情况时，我做甲")}, runOf("reflection", kGroup));
     ASSERT_EQ(run.written.size(), 1U);
     harness.now += 120 * kDay;
-    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}).replySection, "[你的认识]\n当甲情况时，我做甲");
+    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}, false).replySection, "[你的认识]\n当甲情况时，我做甲");
     EXPECT_EQ(harness.ledger.history(run.written.front()).size(), 1U);
     EXPECT_EQ(harness.ledger.find(run.written.front())->status, "active");
 }
@@ -216,22 +217,22 @@ TEST(KnowledgeRecallTest, RecallDoesNotWriteTheLedger)
 TEST(KnowledgeRecallTest, CardIsEmptyWhenAffectOffUnwiredOrNothingMatches)
 {
     LedgerHarness harness;
-    const affect::KnowledgeCard off = affect::knowledgeCardFor(false, &harness.ledger, {kGroup, {kAqing}});
+    const affect::KnowledgeCard off = affect::knowledgeCardFor(false, &harness.ledger, {kGroup, {kAqing}}, false);
     EXPECT_TRUE(off.judgeSection.empty() && off.replySection.empty() && off.judgeIds.empty());
     EXPECT_FALSE(harness.ledger.isOpen()) << "affect 关着不碰账本";
     EXPECT_FALSE(std::filesystem::exists(harness.dbPath()));
 
-    const affect::KnowledgeCard unwired = affect::knowledgeCardFor(true, nullptr, {kGroup, {kAqing}});
+    const affect::KnowledgeCard unwired = affect::knowledgeCardFor(true, nullptr, {kGroup, {kAqing}}, false);
     EXPECT_TRUE(unwired.judgeSection.empty() && unwired.replySection.empty());
 
-    const affect::KnowledgeCard empty = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {kAqing}});
+    const affect::KnowledgeCard empty = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {kAqing}}, false);
     EXPECT_TRUE(empty.judgeSection.empty() && empty.replySection.empty() && empty.replyIds.empty());
 
     // 别的群的旧条目（ADR-035 之前写下的）：不在本群的取用里
     ASSERT_NE(seedLegacyKnowledge(harness.dbPath(), "group", kOtherGroup, 0, "g", "别的群认识", harness.now, 1.0,
                                   "teaching"),
               0);
-    const affect::KnowledgeCard none = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {kAqing}});
+    const affect::KnowledgeCard none = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {kAqing}}, false);
     EXPECT_TRUE(none.judgeSection.empty() && none.replySection.empty());
 }
 
@@ -247,7 +248,7 @@ TEST(KnowledgeRecallTest, CardOpensTheLedgerAfterRestart)
     }
     affect::KnowledgeLedger restarted(path, [] { return std::int64_t(1763600000); });
     EXPECT_FALSE(restarted.isOpen());
-    const affect::KnowledgeCard card = affect::knowledgeCardFor(true, &restarted, {kGroup, {}});
+    const affect::KnowledgeCard card = affect::knowledgeCardFor(true, &restarted, {kGroup, {}}, false);
     EXPECT_EQ(card.replySection, "[你的认识]\n当被教时，我照做");
     EXPECT_EQ(card.replyIds, (std::vector<std::int64_t>{1}));
 }
@@ -267,7 +268,7 @@ TEST(KnowledgeRecallTest, JudgeSeesUpToTenAndReplyUpToSix)
         changes.push_back(change("add", "habit", "k" + std::to_string(index),
                                   "当遇到第 " + std::to_string(index) + " 种情况时，我照做"));
     ASSERT_EQ(harness.ledger.apply(changes, runOf("teaching", 0)).written.size(), 4U);
-    const affect::KnowledgeCard card = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}});
+    const affect::KnowledgeCard card = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}, false);
     EXPECT_EQ(card.judgeIds.size(), affect::kJudgeKnowledgeMax);
     EXPECT_EQ(card.replyIds.size(), affect::kReplyKnowledgeMax);
     EXPECT_TRUE(std::is_sorted(card.judgeIds.begin(), card.judgeIds.end()));
@@ -324,4 +325,70 @@ TEST(KnowledgeRecallTest, PolicyDecisionWritesKnowledgeIdsIntoStateJson)
     nlohmann::json withoutIds = state;
     withoutIds.erase("knowledge_ids");
     EXPECT_EQ(withoutIds, nlohmann::json::parse(plain.stateJson));
+}
+
+// ---------- 对照（评测期，ADR-042）：对照组的日子只带教导 ----------
+
+TEST(KnowledgeRecallTest, TeachingOnlyDropsWhatSheLearnedHerselfBeforeChoosing)
+{
+    const std::vector<affect::RecalledKnowledge> pool{
+        item(9, "habit", "回想强", 0.9),
+        item(2, "habit", "回想中", 0.6),
+        item(5, "habit", "教导甲", 0.3, true),
+        item(1, "habit", "教导乙", 0.5, true),
+    };
+    const affect::KnowledgeScope scope{kGroup, {}};
+    EXPECT_EQ(idsOf(affect::selectKnowledge(pool, scope, 10, true)), (std::vector<std::int64_t>{1, 5}));
+    EXPECT_EQ(idsOf(affect::selectKnowledge(pool, scope, 1, true)), (std::vector<std::int64_t>{1}))
+        << "先滤掉再照旧挑：名额不会被回想写的占掉";
+    EXPECT_EQ(idsOf(affect::selectKnowledge(pool, scope, 10, false)), (std::vector<std::int64_t>{1, 2, 5, 9}));
+    EXPECT_EQ(idsOf(affect::selectKnowledge(pool, scope, 10)), (std::vector<std::int64_t>{1, 2, 5, 9}))
+        << "不传就是照常";
+}
+
+TEST(KnowledgeRecallTest, HoldoutCardCarriesTeachingOnlyAndIsEmptyWithoutAny)
+{
+    LedgerHarness harness;
+    ASSERT_TRUE(harness.ledger.open());
+    ASSERT_EQ(harness.ledger.apply({change("add", "habit", "learned", "当别人说加班累时，我先接一句体谅")},
+                                   runOf("reflection", kGroup))
+                  .written.size(),
+              1U);
+    const affect::KnowledgeScope scope{kGroup, {}};
+    // 池里没有教导：对照组的日子什么都不加，请求与没有认识时逐字相同（不加空标题）
+    const affect::KnowledgeCard none = affect::knowledgeCardFor(true, &harness.ledger, scope, true);
+    EXPECT_TRUE(none.judgeSection.empty() && none.replySection.empty());
+    EXPECT_TRUE(none.judgeIds.empty() && none.replyIds.empty());
+    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, scope, false).replySection,
+              "[你的认识]\n当别人说加班累时，我先接一句体谅");
+
+    const auto taught = harness.ledger.apply({change("add", "habit", "taught", "当有人聊政治时，我不接话")},
+                                             runOf("teaching", kGroup));
+    ASSERT_EQ(taught.written.size(), 1U);
+    const affect::KnowledgeCard holdout = affect::knowledgeCardFor(true, &harness.ledger, scope, true);
+    EXPECT_EQ(holdout.replySection, "[你的认识]\n当有人聊政治时，我不接话");
+    EXPECT_EQ(holdout.judgeSection, holdout.replySection) << "判定器与表达用同一个值";
+    EXPECT_EQ(holdout.replyIds, (std::vector<std::int64_t>{taught.written.front()}));
+    EXPECT_EQ(holdout.judgeIds, holdout.replyIds);
+    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, scope, false).replyIds.size(), 2U);
+}
+
+// 分组算法与 scripts/affect_eval/evallib.py 的 holdout_day 必须一致：两边的测试钉着同一组输入与结果
+// （tests/affect_eval_outcomes_test.py 的 test_holdout_day_matches_cpp_vectors）。群号是虚构的
+TEST(KnowledgeRecallTest, HoldoutDayIsFnvParityOfGroupAndLocalDate)
+{
+    EXPECT_EQ(utils::fnv1a64(""), 14695981039346656037ULL);
+    EXPECT_EQ(utils::fnv1a64("a"), 0xaf63dc4c8601ec8cULL);
+    EXPECT_EQ(utils::fnv1a64("foobar"), 0x85944171f73967e8ULL);
+    EXPECT_EQ(utils::fnv1a64("10001|2026-12-09"), 17798619162241899891ULL);
+
+    EXPECT_FALSE(affect::holdoutDay(10001, "2026-12-08"));
+    EXPECT_TRUE(affect::holdoutDay(10001, "2026-12-09"));
+    EXPECT_TRUE(affect::holdoutDay(10001, "2026-12-10"));
+    EXPECT_FALSE(affect::holdoutDay(10001, "2026-12-11"));
+    EXPECT_TRUE(affect::holdoutDay(10002, "2026-12-08"));
+    EXPECT_FALSE(affect::holdoutDay(10002, "2026-12-09"));
+    EXPECT_FALSE(affect::holdoutDay(10002, "2026-12-10"));
+    EXPECT_TRUE(affect::holdoutDay(10002, "2026-12-11"));
+    EXPECT_EQ(affect::holdoutDay(10001, "2026-12-09"), affect::holdoutDay(10001, "2026-12-09"));
 }

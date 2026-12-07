@@ -72,6 +72,18 @@ std::vector<std::int64_t> knowledgeUsed(const DecisionRecord &decision, const st
     }
     return std::vector<std::int64_t>(ids.begin(), ids.end());
 }
+
+// 这次经历之后的现场还在不在：缓冲里最早一条的时刻不晚于它才算在（缓冲每群只留 24 小时、300 条）。
+// 显式取最小值，不假定 records 的顺序
+bool windowIntact(const std::vector<GroupMessageRecord> &records, std::int64_t at)
+{
+    if (records.empty())
+        return false;
+    std::int64_t earliest = records.front().timestamp;
+    for (const GroupMessageRecord &record : records)
+        earliest = std::min(earliest, record.timestamp);
+    return earliest <= at;
+}
 } // namespace
 
 ReflectionService::ReflectionService(DecisionStore &store, DecisionRecorder &recorder,
@@ -492,7 +504,9 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     {
         // 沉默的代价（ADR-040）：她没开口的经历，后续窗口里有几条消息是冲着她来的。只数，不判断好坏；
         // 数的是窗口里的全部消息，不受下面“至多带 30 条现场”的限制
-        if (!experience.spoke && !records.empty())
+        // 现场还在不在：缓冲里最早一条不晚于这次经历的时刻才算在。缓冲非空但只剩很久之后的消息时，
+        // 窗口其实已经滚掉了，数出来的 0 不是“没有人找她”
+        if (!experience.spoke && windowIntact(records, experience.at))
         {
             experience.afterKnown = true;
             for (const GroupMessageRecord &record : records)
@@ -778,6 +792,19 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
                                     .dump();
         if (recorder.recordFeedback(std::move(feedback)))
             ++report.readings;
+    }
+
+    // ---- 评测期冻结（ADR-042）：检验与增改整组丢弃，账本的条目、强度、历史都不动；只记个数 ----
+    if (learningFrozen)
+    {
+        report.frozenChecks = output->checks.size();
+        report.frozenChanges = output->changes.size();
+        if (report.frozenChecks != 0 || report.frozenChanges != 0)
+            LOG_INFO("回想：群 " + std::to_string(groupId) + " 评测期内不落账本，丢弃检验 " +
+                     std::to_string(report.frozenChecks) + " 条、增改 " + std::to_string(report.frozenChanges) +
+                     " 条");
+        output->checks.clear();
+        output->changes.clear();
     }
 
     // ---- 检验与认识的增改 → 账本（同一次运行、同一个事务）----
@@ -1089,6 +1116,12 @@ bool ReflectionService::discardProposal()
 ConsolidationReport ReflectionService::applyProposal(std::int64_t messageId)
 {
     ConsolidationReport report;
+    if (learningFrozen)
+    {
+        // 评测期冻结（ADR-042）：方案不动、账本不动；出方案、看方案照常
+        report.skipped = "评测期内不执行整理";
+        return report;
+    }
     Proposal accepted;
     {
         std::lock_guard<std::mutex> lock(proposalMutex);

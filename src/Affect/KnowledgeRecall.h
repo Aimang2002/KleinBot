@@ -14,6 +14,9 @@
  *
  * 开关：只在当次 affect.enabled 快照为真、组合根接了账本时取用（与 factsCardFor 同一判据）；
  * 否则、或没有匹配条目时什么都不加，请求与此前逐字相同（不加空标题）。私聊不取用。
+ *
+ * 对照（评测期，ADR-042）：按（群，本地日期）分两组，对照组的日子只带教导、不带她自己学来的认识，
+ * 用来回答“学来的认识有没有用”。分组不落库——由群号与日期随时重算，评测脚本用同一个算法。
  */
 #include "KnowledgeLedger.h"
 
@@ -36,9 +39,16 @@ struct KnowledgeScope
 };
 
 // 纯函数：从取用池里按范围挑出至多 max 条（规则见文件头）。范围之外的（别的群的、不在场的人的）、
-// 不是 active 的、强度低于 KnowledgeRules::kUseThreshold 的不取；结果按编号升序
+// 不是 active 的、强度低于 KnowledgeRules::kUseThreshold 的不取；结果按编号升序。
+// teachingOnly 为真时先滤掉不是教导的，再照旧挑选
 std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge> &pool,
-                                            const KnowledgeScope &scope, std::size_t max);
+                                            const KnowledgeScope &scope, std::size_t max,
+                                            bool teachingOnly = false);
+
+// 纯函数：这个群在这一天（本地日期 YYYY-MM-DD）是不是对照组。键 "<群号>|<日期>" 的 FNV-1a 64 位
+// 哈希为奇数 = 对照组（只带教导），偶数 = 照常。按（群，日）分块而不是按轮次：同一段对话里两组
+// 不会互相模仿。与 scripts/affect_eval/evallib.py 的 holdout_day 必须一致
+bool holdoutDay(std::uint64_t groupId, const std::string &localDateIso);
 
 // "[你的认识]\n第一条\n第二条"；没有条目时为空串
 std::string knowledgeSection(const std::vector<KnowledgeEntry> &chosen);
@@ -53,9 +63,10 @@ struct KnowledgeCard
 };
 
 // 两条群聊路径共用的装配点：affectEnabled 为假或 ledger 为空（未接线）时全空、不碰账本；
-// 否则打开账本（与账本工具同一判据，幂等）后读一次取用池，分别按两个上限挑选
+// 否则打开账本（与账本工具同一判据，幂等）后读一次取用池，分别按两个上限挑选。
+// teachingOnly（对照组的日子，调用方用 holdoutDay 算）为真时两份都只带教导
 KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
-                               const KnowledgeScope &scope);
+                               const KnowledgeScope &scope, bool teachingOnly);
 } // namespace affect
 
 #endif // AFFECT_KNOWLEDGE_RECALL_H

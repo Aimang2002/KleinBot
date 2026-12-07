@@ -331,7 +331,7 @@ TEST(KnowledgeLedgerTest, ChecksNeedOneDecisionAreCountedApartAndStayWithinBound
     EXPECT_DOUBLE_EQ(harness.ledger.find(id)->strength, affect::KnowledgeRules::kMinStrength);
     EXPECT_EQ(harness.ledger.find(id)->status, "active");
 
-    // 取用池带检验记录：正文写定以来的次数，改写后从头数
+    // 取用池带检验记录；改写不清零，强度也不抬回初始值（ADR-042：改几个字不该把不成立的记录洗掉）
     auto pool = harness.ledger.recallPool(kGroup);
     auto found = std::find_if(pool.begin(), pool.end(), [id](const auto &item) { return item.entry.id == id; });
     ASSERT_NE(found, pool.end());
@@ -343,9 +343,10 @@ TEST(KnowledgeLedgerTest, ChecksNeedOneDecisionAreCountedApartAndStayWithinBound
     pool = harness.ledger.recallPool(kGroup);
     found = std::find_if(pool.begin(), pool.end(), [id](const auto &item) { return item.entry.id == id; });
     ASSERT_NE(found, pool.end());
-    EXPECT_EQ(found->held, 0);
-    EXPECT_EQ(found->failed, 0);
-    EXPECT_DOUBLE_EQ(found->entry.strength, affect::KnowledgeRules::kReflectionStrength);
+    EXPECT_EQ(found->held, 7);
+    EXPECT_EQ(found->failed, 8);
+    EXPECT_DOUBLE_EQ(found->entry.strength, affect::KnowledgeRules::kMinStrength);
+    EXPECT_EQ(found->entry.text, "当甲情况且人少时，我做甲");
 }
 
 // ---------- 整理（S5，ADR-041）：合并成一条全局模板，旧的放下并记下去向 ----------

@@ -11,6 +11,9 @@ std::tm localTimeOf(std::time_t value);
 // 运行机器的本地日期（YYYY-MM-DD）：注入系统提示 / 工具说明作为模型的时间锚点
 std::string currentLocalDateIso();
 
+// 某时刻的本地日期（YYYY-MM-DD）：对照分组按它算（ADR-042）
+std::string localDateIsoOf(std::time_t value);
+
 // 运行机器的本地小时（0–23）：决策层情境卡的时段字段
 int currentLocalHour();
 

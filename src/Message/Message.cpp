@@ -236,7 +236,9 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			presentPeople.push_back(current_data.user_id);
 		const affect::KnowledgeCard knowledge = isGroup
 			? affect::knowledgeCardFor(affectNow->enabled, this->knowledgeLedger,
-				{current_data.group_id, presentPeople})
+				{current_data.group_id, presentPeople},
+				// 对照组的日子只带教导（评测期，ADR-042）
+				affect::holdoutDay(current_data.group_id, currentLocalDateIso()))
 			: affect::KnowledgeCard{};
 		std::string tailNote = facts.sceneNote.empty() ? burstNote
 			: (burstNote.empty() ? facts.sceneNote : burstNote + "\n" + facts.sceneNote);

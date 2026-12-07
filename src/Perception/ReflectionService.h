@@ -100,6 +100,8 @@ struct ReflectionReport
     std::size_t checked = 0;    // 账本记下的检验（成立 + 不成立；n/a 不记，ADR-040）
     std::size_t cardWritten = 0; // 群卡写入的项（ADR-036）
     std::size_t rejected = 0;   // 读法 + 检验 + 改动 + 群卡里被挡掉的
+    std::size_t frozenChecks = 0;  // 冻结期内没落账本的检验（模型给了几条就是几条，ADR-042）
+    std::size_t frozenChanges = 0; // 冻结期内没落账本的增改
     long latencyMs = 0;
     std::int64_t backlogId = 0; // 没成时存进学习积压的编号，或这次补上的那一条（ADR-037）
 };
@@ -187,6 +189,10 @@ public:
     void setGroupCards(GroupCards *cards) { groupCards = cards; }
     // 学习积压（ADR-037）：可空 = 没成时照旧游标不动、退避 30 分钟。组合根在线程启动前接线一次；须比本对象活得久
     void setBacklog(LearningBacklog *store) { backlog = store; }
+    // 评测期冻结（ADR-042）：默认取 ReflectionRules::kLearningFrozen。只给测试用——被冻住的那段逻辑
+    // （检验改强度、增改写账本、执行整理）恢复时还要原样可用，它的回归测试靠这里解冻后照旧跑；
+    // 组合根不调它
+    void setLearningFrozen(bool frozen) { learningFrozen = frozen; }
     // 学习积压里群聊回想的种类；owner 是群号
     static constexpr const char *kBacklogKind = "reflection";
 
@@ -218,7 +224,8 @@ public:
     ConsolidationReport proposeNow();
     // 现在的方案；Ready 时记下“在哪一轮给部署者看的”（messageId = 那一轮用户消息的编号，0 = 认不出）
     ProposalView showProposal(std::int64_t messageId);
-    // 执行方案：没有方案 / 没给部署者看过 / 就是给他看的那一轮（或认不出是哪一轮）时不执行，skipped 写原因
+    // 执行方案：没有方案 / 没给部署者看过 / 就是给他看的那一轮（或认不出是哪一轮）时不执行，skipped 写原因。
+    // 评测期冻结时一律不执行（ADR-042），方案原样留着
     ConsolidationReport applyProposal(std::int64_t messageId);
     // 作废方案；返回有没有方案可作废
     bool discardProposal();
@@ -298,6 +305,7 @@ private:
     GroupCards *groupCards = nullptr;
     LearningBacklog *backlog = nullptr;
 
+    bool learningFrozen = ReflectionRules::kLearningFrozen;
     std::int64_t lastPump = 0;
     mutable std::mutex queueMutex;
     std::condition_variable queueChanged;
