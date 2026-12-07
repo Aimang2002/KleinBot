@@ -51,6 +51,7 @@ add_executable(kleinbot_tests
     PersonCardTests.cpp
     PushDeliveryTests.cpp
     ReflectionTests.cpp
+    ReplayDumpTests.cpp
     PushServerTests.cpp
     ReminderTests.cpp
     ReplyCheckTests.cpp
@@ -76,8 +77,11 @@ add_executable(transport_contract_driver TransportContractDriver.cpp)
 target_link_libraries(kleinbot_tests
     PRIVATE
         kleinbot_core
+        kleinbot_replay
         GTest::gtest_main
 )
+target_compile_definitions(kleinbot_tests PRIVATE
+    KLEINBOT_REPLAY_SCENES_DIR="${PROJECT_SOURCE_DIR}/tools/replay/scenes")
 
 # 面板页面测试依赖：GET / 从测试进程工作目录读取 panel.html；
 # 独立目标 + 文件依赖，纯页面改动在增量构建时也会同步
@@ -122,6 +126,12 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/affect_eval_outcomes_test.py
             --script ${PROJECT_SOURCE_DIR}/scripts/affect_eval/outcomes.py
+    )
+    add_test(
+        NAME AffectEvalReplayPython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/affect_eval_replay_test.py
+            --script ${PROJECT_SOURCE_DIR}/scripts/affect_eval/replay.py
     )
 else()
     message(WARNING "Python3 not found; Python contract tests will not be registered")

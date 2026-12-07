@@ -1,0 +1,261 @@
+#include <gtest/gtest.h>
+
+// 离线回放的请求导出（tools/replay）：导出的必须就是真实装配拼出来的那一份。
+// 不调模型；固定题库里的每个场景都要导得出来。
+
+#include "../tools/replay/ReplayDump.h"
+
+#include "Affect/AffectOptions.h"
+#include "Affect/FactsCard.h"
+#include "Affect/KnowledgeRecall.h"
+#include "Perception/EngagementService.h"
+#include "Perception/GroupContextStore.h"
+#include "Port/OutboundDelivery.h"
+#include "utils/Live.h"
+#include "utils/LocalDate.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace
+{
+using nlohmann::json;
+
+class TemporaryDirectory
+{
+public:
+    TemporaryDirectory()
+    {
+        std::string pattern = "/tmp/kleinbot-replay-test-XXXXXX";
+        pattern.push_back('\0');
+        char *created = mkdtemp(pattern.data());
+        if (created != nullptr)
+            directory = created;
+    }
+    ~TemporaryDirectory()
+    {
+        if (!directory.empty())
+            std::filesystem::remove_all(directory);
+    }
+    const std::string &path() const { return directory; }
+
+private:
+    std::string directory;
+};
+
+class NullSender final : public MessageSenderPort
+{
+public:
+    void deliver(OutboundDelivery) override {}
+};
+
+json dump(const json &scene)
+{
+    TemporaryDirectory directory;
+    return replay::dumpScene(scene, directory.path());
+}
+
+json line(std::uint64_t user, const std::string &nickname, const std::string &text, std::int64_t ts)
+{
+    return json{{"user", user}, {"nickname", nickname}, {"text", text}, {"ts", ts}};
+}
+
+json plainScene()
+{
+    return json{{"id", "scene-test"},
+                {"expect", "speak"},
+                {"trigger", "lull"},
+                {"bot", {{"name", "小满"}}},
+                {"soul", "她话不多，接话先接情绪。"},
+                {"lines",
+                 {line(1001, "阿青", "今天又加班到十点", 0), line(1002, "老余", "我也是，刚下地铁", 20),
+                  line(1001, "阿青", "明天还要早起，想躺平", 45)}}};
+}
+
+std::string userText(const json &request)
+{
+    std::string text;
+    for (const json &message : request.at("messages"))
+        if (message.at("role") == "user")
+            text += message.at("content").get<std::string>() + "\n";
+    return text;
+}
+} // namespace
+
+// 同一个现场，另起一套最小的真实装配直接跑会话轮：导出的 system 尾部、消息与工具表必须与它逐字相同，
+// system 的开头是人格原文
+TEST(ReplayDumpTest, RequestIsWhatTheRealTurnAssemblyProduces)
+{
+    const json scene = plainScene();
+    const json request = dump(scene);
+
+    TemporaryDirectory directory;
+    BotIdentity bot;
+    bot.id = replay::kSceneBot;
+    bot.managerId = replay::kSceneManager;
+    bot.name = "小满";
+    const Live<BotIdentity> identity{bot};
+    const Live<AffectOptions> affectOptions{AffectOptions{true}};
+    GroupContextStore store(directory.path() + "/conversation.db");
+    NullSender sender;
+    std::int64_t now = replay::sceneBaseTime();
+    EngagementService service(identity, &store, affectOptions, &sender, [&now] { return now; });
+    std::ofstream(directory.path() + "/facts.md") << "";
+    const affect::DeployerFacts facts(directory.path() + "/facts.md");
+    service.setDeployerFacts(&facts);
+    service.setSubmitTurn([](std::uint64_t) {});
+    service.setOutboundRecorder([](std::uint64_t, const OutboundMessage &, const std::string &) {});
+    service.setWorker([](const std::string &, const std::string &) { return std::string{}; });
+    std::string contract;
+    std::vector<ChatMessage> history;
+    std::vector<std::string> schemas;
+    service.setMainAgent([&](const std::string &note, const std::vector<ChatMessage> &messages,
+                             const std::vector<std::string> &tools)
+                         {
+                             contract = note;
+                             history = messages;
+                             schemas = tools;
+                             ChatResponse response;
+                             response.code = 200;
+                             response.finish_reason = "stop";
+                             return response;
+                         });
+    service.onAtActivated(replay::kSceneGroup, {});
+    std::int64_t last = 0;
+    for (const json &item : scene.at("lines"))
+    {
+        GroupMessageRecord record;
+        record.groupId = replay::kSceneGroup;
+        record.userId = item.at("user").get<std::uint64_t>();
+        record.nickname = item.at("nickname").get<std::string>();
+        record.text = item.at("text").get<std::string>();
+        last = item.at("ts").get<std::int64_t>();
+        record.timestamp = replay::sceneBaseTime() + last;
+        now = record.timestamp;
+        store.append(record);
+        service.onGroupMessage(record, false);
+    }
+    now = replay::sceneBaseTime() + last + 90;
+    service.runTurn(replay::kSceneGroup);
+    ASSERT_FALSE(history.empty()) << "对照的那一套也得真跑出一轮";
+
+    const std::string system = request.at("system").get<std::string>();
+    EXPECT_EQ(system.rfind("她话不多，接话先接情绪。", 0), 0u) << "人格在最前面";
+    ASSERT_GE(system.size(), contract.size());
+    EXPECT_EQ(system.substr(system.size() - contract.size()), contract) << "会话轮的注记原样接在后面";
+    EXPECT_GT(system.size(), std::string("她话不多，接话先接情绪。").size() + contract.size())
+        << "中间是服务契约：线上的主模型路径带它";
+    ASSERT_EQ(request.at("messages").size(), history.size());
+    for (std::size_t index = 0; index < history.size(); ++index)
+    {
+        EXPECT_EQ(request.at("messages")[index].at("role"), history[index].role);
+        EXPECT_EQ(request.at("messages")[index].at("content"), history[index].content);
+    }
+    ASSERT_EQ(request.at("tools").size(), schemas.size());
+    for (std::size_t index = 0; index < schemas.size(); ++index)
+        EXPECT_EQ(request.at("tools")[index], json::parse(schemas[index]));
+    EXPECT_NE(userText(request).find("明天还要早起，想躺平"), std::string::npos);
+}
+
+// 认识、群卡、人物卡、部署者事实都经真实的装配进到请求里；固定的现场日期不是对照组，认识照常带
+TEST(ReplayDumpTest, KnowledgeCardsAndFactsReachTheRequest)
+{
+    ASSERT_FALSE(affect::holdoutDay(replay::kSceneGroup,
+                                    localDateIsoOf(static_cast<std::time_t>(replay::sceneBaseTime()))))
+        << "现场日期要落在“照常”的一组，否则学来的认识不会带";
+    json scene = plainScene();
+    scene["facts"] = "她住在海边的小城。";
+    scene["knowledge"] = {{{"text", "当别人说加班累时，我先接一句体谅"}, {"strength", 0.8}},
+                          {{"text", "当有人聊政治时，我不接话"}, {"teaching", true}}};
+    scene["group_card"] = {{{"attribute", "常聊的话题"}, {"value", "加班与通勤"}}};
+    scene["people"] = {{{"user", 1001}, {"nickname", "阿青"}, {"notes", {"做设计的，常加班"}}}};
+    const json request = dump(scene);
+    const std::string text = userText(request) + request.at("system").get<std::string>();
+    EXPECT_NE(text.find("[你的认识]"), std::string::npos);
+    EXPECT_NE(text.find("当别人说加班累时，我先接一句体谅"), std::string::npos);
+    EXPECT_NE(text.find("当有人聊政治时，我不接话"), std::string::npos);
+    EXPECT_NE(text.find("加班与通勤"), std::string::npos);
+    EXPECT_NE(text.find("做设计的，常加班"), std::string::npos);
+    EXPECT_NE(text.find("她住在海边的小城。"), std::string::npos);
+
+    // 不带认识的同一个现场：除了认识段，别的都还在
+    scene.erase("knowledge");
+    const std::string bare = userText(dump(scene));
+    EXPECT_EQ(bare.find("[你的认识]"), std::string::npos);
+    EXPECT_NE(bare.find("加班与通勤"), std::string::npos);
+}
+
+TEST(ReplayDumpTest, MentionAndAddressTriggersNeedHerNameInTheLastLine)
+{
+    json scene = plainScene();
+    scene["trigger"] = "mention";
+    EXPECT_THROW(dump(scene), replay::DumpError);
+    scene["lines"].push_back(line(1002, "老余", "小满你怎么看", 60));
+    const json entry = dump(scene);
+    EXPECT_NE(userText(entry).find("小满你怎么看"), std::string::npos);
+    scene["trigger"] = "address";
+    EXPECT_NE(userText(dump(scene)).find("小满你怎么看"), std::string::npos);
+    EXPECT_NE(dump(scene).at("messages"), entry.at("messages")) << "入场轮与被叫到的一轮问法不同";
+}
+
+TEST(ReplayDumpTest, BadScenesAreRefusedWithAReason)
+{
+    EXPECT_THROW(dump(json::array()), replay::DumpError);
+    json scene = plainScene();
+    scene.erase("id");
+    EXPECT_THROW(dump(scene), replay::DumpError);
+    scene = plainScene();
+    scene["trigger"] = "cold_start";
+    EXPECT_THROW(dump(scene), replay::DumpError);
+    scene = plainScene();
+    scene["lines"] = json::array();
+    EXPECT_THROW(dump(scene), replay::DumpError);
+    scene = plainScene();
+    scene["lines"][1]["ts"] = -5;
+    EXPECT_THROW(dump(scene), replay::DumpError);
+}
+
+// 固定题库：30 个场景，开口与沉默各半，编号不重复，每个都导得出请求；里面不出现像真号的长数字
+TEST(ReplayDumpTest, EveryBundledSceneDumps)
+{
+    std::vector<std::filesystem::path> files;
+    for (const auto &entry : std::filesystem::directory_iterator(KLEINBOT_REPLAY_SCENES_DIR))
+        if (entry.path().extension() == ".json")
+            files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    ASSERT_EQ(files.size(), 30u);
+    std::set<std::string> ids;
+    int speak = 0;
+    int silent = 0;
+    for (const std::filesystem::path &file : files)
+    {
+        std::ifstream input(file, std::ios::binary);
+        std::stringstream buffer;
+        buffer << input.rdbuf();
+        const std::string raw = buffer.str();
+        const json scene = json::parse(raw, nullptr, false);
+        ASSERT_FALSE(scene.is_discarded()) << file;
+        EXPECT_TRUE(ids.insert(scene.value("id", "")).second) << file << " 的 id 重复";
+        const std::string expect = scene.value("expect", "");
+        ASSERT_TRUE(expect == "speak" || expect == "silent") << file;
+        ++(expect == "speak" ? speak : silent);
+        int run = 0;
+        for (const char character : raw)
+        {
+            run = (character >= '0' && character <= '9') ? run + 1 : 0;
+            ASSERT_LT(run, 6) << file << " 里有 6 位以上的数字：场景只用虚构的短编号";
+        }
+        json request;
+        ASSERT_NO_THROW(request = dump(scene)) << file;
+        EXPECT_FALSE(request.at("messages").empty()) << file;
+        EXPECT_FALSE(request.at("system").get<std::string>().empty()) << file;
+    }
+    EXPECT_EQ(speak, 15);
+    EXPECT_EQ(silent, 15);
+}

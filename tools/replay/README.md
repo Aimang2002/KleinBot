@@ -1,0 +1,98 @@
+# 离线回放
+
+线上流量小，做不了线上对比。这里的办法是：**同一段群聊，两个版本各接一句，部署者盲评哪一句更像会有人接。**
+
+它是手动的评测工具，不随发布包，只在开着测试的构建（`linux-debug`）里编。
+
+## 三样东西
+
+| 东西 | 在哪 | 做什么 |
+| --- | --- | --- |
+| `kleinbot_replay_dump` | 本目录，C++ | 给一个场景，导出“本来要发给主模型的那一份请求” |
+| 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
+| `replay.py` / `judge.py` | `scripts/affect_eval/` | 生成两个版本的候选、盲评、出结果 |
+
+## 导出为什么可信
+
+`kleinbot_replay_dump` 不自己拼提示词。它把场景喂给真实的 `EngagementService::runTurn`（材料、认识、人物卡、群卡、事实卡），再经真实的 `ChatService::requestInCharacter` 接上人格与服务契约，最后落到一个只记录、不发出的模型出口上。`tests/ReplayDumpTests.cpp` 另起一套最小装配直接跑会话轮，断言两边逐字相同。
+
+与线上的已知差别，读结果时要记得：
+
+- 只带会话轮自己的动词（`group_say`、`leave_topic`、`recall_context`）。注册表里的工具（看图、联网、写卡等）没有接，它们的装配在组合根里，依赖真实的资源库与端点。
+- 判定器没有接。线上是影子期，判定器的计划本来就不生效。
+- 采样参数是代码默认值，线上的以配置为准，跑的时候用 `--temperature` 对齐。
+- 时钟、群号、QQ 号是固定的虚构值。日期选在对照分组为“照常”的一天，认识照常带。
+- 触发方式支持 `lull`（会话已在跟、话头停下来）、`mention`（没有会话、有人提到她的名字）、`address`（会话已在跟、有人叫她）。冷启动（`cold_start`）还没有支持。
+
+## 场景
+
+`scenes/scene-NNN.json` 由 `make_scenes.py` 生成，改题库就改那个脚本再重跑，不要手改 JSON。全部是编的：昵称、内容、编号都不对应任何真实的群和人，编号只用短数字。
+
+```json
+{
+  "id": "scene-001",
+  "expect": "speak | silent",
+  "trigger": "lull | mention | address",
+  "bot": { "name": "…", "aliases": "…" },
+  "soul": "人格原文",
+  "facts": "关于她的事实，可空",
+  "group_card": [ { "attribute": "…", "value": "…" } ],
+  "people": [ { "user": 1001, "nickname": "甲", "notes": ["…"] } ],
+  "knowledge": [ { "text": "当…时，我…", "teaching": false, "strength": 0.8 } ],
+  "lines": [ { "user": 1001, "nickname": "甲", "text": "…", "ts": 0 }, { "self": true, "text": "…", "ts": 30 } ]
+}
+```
+
+`ts` 是相对现场起点的秒数，从小到大。`self` 为真的是她自己早先说过的话。`mention` 与 `address` 的最后一行要提到她的名字。
+
+题库里的人格、认识都是为了出题编的，不是线上的。要问“线上现在这些认识有没有用”，得用线上的人格与认识另出一套场景，放在仓库外。
+
+## 怎么跑
+
+```bash
+# 1. 先不联网，看看请求长什么样
+python3 scripts/affect_eval/replay.py --dump-bin build/linux-debug/tools/replay/kleinbot_replay_dump \
+    --scenes tools/replay/scenes --variant-b no_knowledge --model <模型名> --dry-run
+
+# 2. 发真实请求（要部署者同意；地址与密钥只放环境变量，不写进文件）
+export KLEIN_REPLAY_BASE_URL=...   KLEIN_REPLAY_API_KEY=...
+python3 scripts/affect_eval/replay.py --dump-bin build/linux-debug/tools/replay/kleinbot_replay_dump \
+    --scenes tools/replay/scenes --variant-b no_knowledge --model <模型名> --out ~/klein-eval/replay.sqlite
+
+# 3. 每天评 5 对
+python3 scripts/affect_eval/judge.py --out ~/klein-eval/replay.sqlite --scenes tools/replay/scenes
+
+# 4. 看结果
+python3 scripts/affect_eval/judge.py --out ~/klein-eval/replay.sqlite --summary
+```
+
+变体（`--variant-a` 默认 `base`）：
+
+| 变体 | 做什么 | 回答的问题 |
+| --- | --- | --- |
+| `no_knowledge` | 去掉 `[你的认识]` 一段 | 带着这些认识，是不是说得更好 |
+| `fold_self` | 她较早的原话换成占位行，只留最近 2 句 | 看着自己的旧话，是不是越说越像 |
+| `no_short_push` | 去掉往短推的两处字 | 这两处字是不是把她推向一句点评 |
+
+变体只对导出的请求做文本处理，生产代码里不为回放留开关。
+
+## 怎么读结果
+
+盲评只问一句：**这两句里，哪一句放在群里更像会有人接？** 左右顺序随机，不显示哪句是哪个版本。两边都没开口的自动记平局。
+
+符号检验，平局不计：
+
+| 非平局的对数 | 一方至少赢几对才算数 |
+| --- | --- |
+| 30 | 21 |
+| 50 | 33 |
+
+达不到就是“分不出”，按没有差别处理。**不要追加样本直到显著。**
+
+护栏：该沉默的场景另外统计开口率。任何版本让它明显上升，就不能上线。
+
+每个问题开跑之前，先在迭代日志里写下：什么结果算“有用”，什么结果算“我错了”。
+
+## 数据放哪
+
+候选与评分只写库外的 `replay.sqlite`（文件权限 `0600`）。**不要写进生产库**：候选一旦进了 `affect_executions`，会被回想当成她真说过的话。

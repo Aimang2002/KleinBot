@@ -1,0 +1,60 @@
+// kleinbot_replay_dump <场景.json> <输出.json>
+// 把一个虚构现场本来要发给主模型的请求导出成 JSON（见 ReplayDump.h）。日志照常打到标准输出，
+// 所以结果写文件、不走标准输出。运行时会切到一个临时目录，库文件与日志都建在里面，结束时删掉。
+#include "ReplayDump.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+
+int main(int argc, char **argv)
+{
+    if (argc != 3)
+    {
+        std::cerr << "用法：kleinbot_replay_dump <场景.json> <输出.json>" << std::endl;
+        return 2;
+    }
+    std::error_code ignored;
+    const std::filesystem::path scenePath = std::filesystem::absolute(argv[1], ignored);
+    const std::filesystem::path outputPath = std::filesystem::absolute(argv[2], ignored);
+
+    std::string pattern = (std::filesystem::temp_directory_path() / "kleinbot-replay-XXXXXX").string();
+    pattern.push_back('\0');
+    const char *created = mkdtemp(pattern.data());
+    if (created == nullptr)
+    {
+        std::cerr << "建不了临时目录" << std::endl;
+        return 1;
+    }
+    const std::string workDir = created;
+    std::filesystem::current_path(workDir, ignored);
+
+    int code = 0;
+    try
+    {
+        std::ifstream input(scenePath, std::ios::binary);
+        if (!input)
+            throw replay::DumpError("读不了场景文件：" + scenePath.string());
+        std::stringstream buffer;
+        buffer << input.rdbuf();
+        const nlohmann::json scene = nlohmann::json::parse(buffer.str(), nullptr, false);
+        if (scene.is_discarded())
+            throw replay::DumpError("场景文件不是合法的 JSON：" + scenePath.string());
+        const nlohmann::json request = replay::dumpScene(scene, workDir);
+        std::ofstream output(outputPath, std::ios::binary);
+        output << request.dump(2) << "\n";
+        if (!output)
+            throw replay::DumpError("写不了输出文件：" + outputPath.string());
+    }
+    catch (const std::exception &error)
+    {
+        std::cerr << "导出失败：" << error.what() << std::endl;
+        code = 1;
+    }
+    std::filesystem::current_path(std::filesystem::temp_directory_path(), ignored);
+    std::filesystem::remove_all(workDir, ignored);
+    return code;
+}

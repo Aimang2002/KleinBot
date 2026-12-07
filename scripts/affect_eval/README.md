@@ -25,6 +25,7 @@
 | `style.py` | 句式周表：字数分位、一句点评式占比、开头集中度、gzip 比、4 字重复、含问号；默认只算群聊（`--scope`） | 每周或随时 |
 | `label.py` | 每天 5 到 10 分钟人工标注：她开口的标“接住/没人接/被怼/看不出”，没开口的标“该说/不该说” | 每天 |
 | `report.py` | 上面三样拼成一页 Markdown 周报；带 `--holdout-start` 时按对照组/实验组分开列 | 每周 |
+| `replay.py` / `judge.py` | 离线回放与盲评：同一段群聊两个版本各接一句，部署者选哪句更像会有人接。用法见 `tools/replay/README.md` | 有问题要问时 |
 | `backup_db.py` | 在线备份生产库（WAL 下不能直接复制文件），随后 `PRAGMA integrity_check`，保留最近 14 份 | 每晚 |
 
 ## 用法
