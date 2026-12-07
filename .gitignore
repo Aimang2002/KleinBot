@@ -18,3 +18,8 @@ docs/*
 tmp/
 
 CMakeUserPresets.json
+
+# 本地评测数据（scripts/affect_eval 的 eval.sqlite 等）与 Python 字节码
+*.sqlite
+__pycache__/
+*.pyc
