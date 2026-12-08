@@ -52,7 +52,7 @@ jobs:
         run: ctest --preset linux-debug --no-tests=error
 
       # 防假通过：GTest 没被找到时 configure 只告警、GTest 用例一项都不注册，
-      # 因此要求注册的测试总数不低于保守下限（当前 824 项；Python 的 6 项靠上面显式安装 python3 保证）
+      # 因此要求注册的测试总数不低于保守下限（当前 826 项；Python 的 6 项靠上面显式安装 python3 保证）
       - name: 检查测试数量
         run: |
           total=$(ctest --preset linux-debug -N | sed -n 's/^Total Tests: //p')

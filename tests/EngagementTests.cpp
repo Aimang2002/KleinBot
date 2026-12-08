@@ -659,6 +659,51 @@ TEST(EngagementContextTest, MoodLineUpdatesEveryThreeSpeaksAndFeedsMaterial)
               std::string::npos);
 }
 
+// 预算内的材料里，情绪基调那一行只出现一次（曾经在这个分支被加了两遍）
+TEST(EngagementContextTest, MoodLineAppearsOnceInTheMaterial)
+{
+    Harness harness;
+    harness.service->setWorker([](const std::string &, const std::string &) { return "有点困但来劲"; });
+    harness.service->onAtActivated(8823, "话题");
+    harness.feed(8823, "群友开场", harness.now);
+    for (int round = 1; round <= 4; ++round)
+    {
+        harness.turnResponses.push_back(sayResponse("第" + std::to_string(round) + "句话"));
+        harness.service->runTurn(8823);
+    }
+    ASSERT_FALSE(harness.agentHistories.empty());
+    const std::string &material = harness.agentHistories.back().front().content;
+    const std::string marker = "你现在的情绪基调";
+    const std::size_t first = material.find(marker);
+    ASSERT_NE(first, std::string::npos);
+    EXPECT_EQ(material.find(marker, first + marker.size()), std::string::npos) << "基调只置顶一次";
+}
+
+// 会话轮的规定里不再把话往短推（WP4）：跟着群里的长度与语气走这半句保留，
+// group_say 的参数说明不再写“简短”。被叫到时那句“该退场了就 leave_topic 简短说明”说的是离场留言，不在此列
+TEST(EngagementContextTest, TurnContractNoLongerPushesTowardsShortLines)
+{
+    Harness harness;
+    harness.service->onAtActivated(8823, "话题");
+    harness.feed(8823, "群友开场", harness.now);
+    harness.turnResponses.push_back(sayResponse("嗯"));
+    harness.service->runTurn(8823);
+    ASSERT_FALSE(harness.agentContracts.empty());
+    const std::string &note = harness.agentContracts.back();
+    EXPECT_EQ(note.find("短反应都比一本正经的长句更像真人"), std::string::npos);
+    EXPECT_NE(note.find("群里大家怎么说话，你就差不多怎么说（长度、语气）。"), std::string::npos);
+    ASSERT_FALSE(harness.agentSchemas.empty());
+    bool sawSay = false;
+    for (const std::string &schema : harness.agentSchemas.back())
+        if (schema.find("\"group_say\"") != std::string::npos)
+        {
+            sawSay = true;
+            EXPECT_NE(schema.find("要说的那句话本身，口语、自然\""), std::string::npos);
+            EXPECT_EQ(schema.find("简短"), std::string::npos);
+        }
+    EXPECT_TRUE(sawSay);
+}
+
 TEST(EngagementSessionTest, AddressPendingTriggersImmediateTurn)
 {
     Harness harness;

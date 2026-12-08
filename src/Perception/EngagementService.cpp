@@ -104,7 +104,7 @@ const char *const kEngagementPragmatics =
     "里面有你不认识的人名、圈内梗、缩写、事件，或者你拿不准某句话的意思，就先挑出最关键的那一个："
     "直接问一句（\"lulu是谁？\"），或者查一下；弄清楚了再回看上下文，必要时先确认一句（\"你是说…？\"）。"
     "不懂装懂、靠猜给出一句看上去很正常的话，是群聊里最尴尬的事。"
-    "提问、玩梗、短反应都比一本正经的长句更像真人；群里大家怎么说话，你就差不多怎么说（长度、语气）。"
+    "群里大家怎么说话，你就差不多怎么说（长度、语气）。"
     "你的话要能看出是在接谁的哪句；接最新的那个话头，旧话头放下。"
     "人设台词不是填空用的：别为了显得有个性硬塞人设里的梗。人格决定你说话的味道，不决定你说什么。"
     "别人直接点名你、问你还没被回答的问题时，通常该回应——但先从上下文判断是不是真的在跟你说话；"
@@ -154,7 +154,7 @@ const char *const kColdEntryAsk =
     "leave_topic 同样是正确的选择。";
 
 const char *const kSaySchema =
-    R"({"type":"function","function":{"name":"group_say","description":"在群里说一句话（原样发出）。要说话时调用，绝不直接用文字回复。","parameters":{"type":"object","properties":{"text":{"type":"string","description":"要说的那句话本身，口语、自然、简短"}},"required":["text"]}}})";
+    R"({"type":"function","function":{"name":"group_say","description":"在群里说一句话（原样发出）。要说话时调用，绝不直接用文字回复。","parameters":{"type":"object","properties":{"text":{"type":"string","description":"要说的那句话本身，口语、自然"}},"required":["text"]}}})";
 
 const char *const kLeaveSchema =
     R"({"type":"function","function":{"name":"leave_topic","description":"结束这次话题跟进。话题翻页、无话可说或不该继续跟时调用。","parameters":{"type":"object","properties":{"reason":{"type":"string","description":"一句话离场理由（仅日志）"},"final_text":{"type":"string","description":"离场前想留下的最后一句话，可为空"},"step_back":{"type":"boolean","description":"有人请你别说了、先退下时为 true：之后一段时间你不会主动接话，被 @ 仍会回答；只是话题该停了就不填"}},"required":["reason"]}}})";
@@ -644,8 +644,6 @@ EngagementService::PreparedContext EngagementService::prepareContext(
         context.material = moodPrefix + context.material + "（最近的群聊原文）\n" + windowLines;
         for (const GroupMessageRecord &record : fresh)
             context.shownSeqs.push_back(record.seq);
-        if (!moodPrefix.empty())
-            context.material = moodPrefix + context.material;
         return context;
     }
 
