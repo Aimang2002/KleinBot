@@ -43,18 +43,25 @@ def pending_pairs(connection):
 
 
 def record(connection, pair_id, winner, left_side, now=None):
-    """winner：a / b / tie；left_side：评的时候摆在左边的是 a 还是 b。"""
+    """winner：a / b / tie / neither（两句都不好）；left_side：评的时候摆在左边的是 a 还是 b。"""
     connection.execute(
         "INSERT OR REPLACE INTO verdicts (pair_id, winner, left_side, judged_at) VALUES (?,?,?,?)",
         (pair_id, winner, left_side, int(now if now is not None else time.time())))
     connection.commit()
 
 
+def add_note(connection, pair_id, note, now=None):
+    """评的人自己写的一句话（为什么两句都不好、换作自己会怎么说）。只在库外的 replay.sqlite 里。"""
+    connection.execute("INSERT OR REPLACE INTO notes (pair_id, note, noted_at) VALUES (?,?,?)",
+                       (pair_id, note, int(now if now is not None else time.time())))
+    connection.commit()
+
+
 def settle_both_silent(connection, now=None):
-    """两边都没开口的那些对，没有可比的话：自动记平局。返回处理了几对。"""
+    """没有可比的那些对自动记平局：两边都没开口，或两边说的一字不差。返回处理了几对。"""
     count = 0
     for pair in pending_pairs(connection):
-        if not pair["text_a"] and not pair["text_b"]:
+        if pair["text_a"] == pair["text_b"]:
             record(connection, pair["pair_id"], "tie", "a", now)
             count += 1
     return count
@@ -108,7 +115,8 @@ def summarize(connection):
     for (variant_a, variant_b, model), members in sorted(groups.items()):
         wins_a = sum(1 for row in members if row["winner"] == "a")
         wins_b = sum(1 for row in members if row["winner"] == "b")
-        ties = sum(1 for row in members if row["winner"] == "tie")
+        neither = sum(1 for row in members if row["winner"] == "neither")
+        ties = sum(1 for row in members if row["winner"] == "tie") + neither
         unjudged = sum(1 for row in members if row["winner"] is None)
         decided = wins_a + wins_b
         threshold = sign_test_threshold(decided) if decided else None
@@ -124,6 +132,8 @@ def summarize(connection):
             variant_a, wins_a, variant_b, wins_b, ties, unjudged))
         lines.append("- 非平局 {} 对，一方至少要赢 {} 对才算数 → {}".format(
             decided, threshold if threshold is not None else "n/a", verdict))
+        if neither:
+            lines.append("- 其中两句都不好的 {} 对：这不是变体之间的差别，是两个版本共有的毛病，备注见 notes 表".format(neither))
         silent = [row for row in members if row["expect"] == "silent"]
         lines.append("- 该沉默的场景里开口的：{} {}，{} {}".format(
             variant_a, evallib.ratio_text(sum(1 for row in silent if row["text_a"]), len(silent)),
@@ -151,13 +161,18 @@ def interactive(connection, scenes_dir, count, rng=random, ask=input, show=print
         show("左：" + (left or SILENT_MARK))
         show("右：" + (right or SILENT_MARK))
         while True:
-            answer = ask(QUESTION + " [l 左 / r 右 / t 平局 / q 退出] ").strip().lower()
-            if answer in ("l", "r", "t", "q"):
+            answer = ask(QUESTION + " [l 左 / r 右 / t 平局 / n 两句都不好 / q 退出] ").strip().lower()
+            if answer in ("l", "r", "t", "n", "q"):
                 break
         if answer == "q":
             break
         if answer == "t":
             winner = "tie"
+        elif answer == "n":
+            winner = "neither"
+            note = ask("哪里不好、换作你会怎么说？（一句话，直接回车跳过）").strip()
+            if note:
+                add_note(connection, pair["pair_id"], note)
         else:
             winner = left_side if answer == "l" else ("b" if left_side == "a" else "a")
         record(connection, pair["pair_id"], winner, left_side)

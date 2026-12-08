@@ -229,7 +229,7 @@ class JudgeTest(Base):
         with open(os.path.join(self.directory.name, "s.json"), "w", encoding="utf-8") as handle:
             json.dump(scene, handle, ensure_ascii=False)
         lines = self.judge.scene_lines(self.directory.name, "s")
-        self.assertEqual(lines[2], "老余（回复 阿青：「周末去爬山吗我看天气预…」）：几点")
+        self.assertEqual(lines[2], "老余（回复 阿青：「周末去爬山吗我看天气预报…」）：几点")
         self.assertEqual(lines[3], "阿青（回复 小满（她）：「我去」）：带你")
         self.assertEqual(lines[4], "团子（回复了一条更早的消息）：啥")
         recent = self.judge.scene_lines(self.directory.name, "s", tail=2)
@@ -259,6 +259,23 @@ class JudgeTest(Base):
         self.assertNotIn("base", text)
         self.assertNotIn("no_knowledge", text)
         self.assertEqual(self.judge.pending_pairs(connection), [])
+
+    def test_identical_lines_are_settled_and_neither_is_a_tie_with_a_note(self):
+        connection = self.seed([("s1", "speak", "一样的话", "一样的话"), ("s2", "speak", "甲", "乙"),
+                                ("s3", "speak", "丙", "丁")])
+        self.addCleanup(connection.close)
+        answers = iter(["n", "有点官腔，像在打听人", "n", ""])
+        judged = self.judge.interactive(connection, self.directory.name, 5, rng=random.Random(3),
+                                        ask=lambda prompt: next(answers), show=lambda line: None)
+        self.assertEqual(judged, 2, "一字不差的那一对不用人评")
+        rows = {row["pair_id"]: row["winner"] for row in connection.execute("SELECT * FROM verdicts")}
+        self.assertEqual(rows, {1: "tie", 2: "neither", 3: "neither"})
+        notes = {row["pair_id"]: row["note"] for row in connection.execute("SELECT * FROM notes")}
+        self.assertEqual(notes, {2: "有点官腔，像在打听人"}, "空备注不记")
+        text = self.judge.summarize(connection)
+        self.assertIn("平局 3 对", text)
+        self.assertIn("两句都不好的 2 对", text)
+        self.assertIn("分不出", text)
 
     def test_silent_candidate_is_shown_as_silence(self):
         connection = self.seed([("s1", "silent", "甲", "")])

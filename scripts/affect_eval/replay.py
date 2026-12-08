@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS verdicts (
     left_side  TEXT NOT NULL,
     judged_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS notes (
+    pair_id    INTEGER PRIMARY KEY,
+    note       TEXT NOT NULL,
+    noted_at   INTEGER NOT NULL
+);
 """
 
 
