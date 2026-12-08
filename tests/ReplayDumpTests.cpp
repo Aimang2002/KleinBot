@@ -191,6 +191,40 @@ TEST(ReplayDumpTest, KnowledgeCardsAndFactsReachTheRequest)
     EXPECT_NE(bare.find("加班与通勤"), std::string::npos);
 }
 
+// 真实对话导出的场景（scripts/affect_eval/export_today.py）要用到的三个可选字段：
+// 当天的钟点、挂在群上与人上的旧认识、整张人物卡按库里的样子放进去
+TEST(ReplayDumpTest, RealShapedScenesKeepTheirClockScopedKnowledgeAndCardSlots)
+{
+    json scene = plainScene();
+    scene["end_clock"] = 9 * 3600 + 30 * 60; // 最后一行在 09:30
+    scene["knowledge"] = {{{"text", "这个群晚上才热闹"}, {"kind", "group"}},
+                          {{"text", "阿青不爱被追问工作"}, {"kind", "person"}, {"user", 1001}},
+                          {{"text", "不在场的人的认识不该带"}, {"kind", "person"}, {"user", 1009}},
+                          {{"text", "当这个群聊加班时，我少讲道理"}, {"here", true}}};
+    scene["people"] = {{{"user", 1002},
+                        {"nickname", "老余"},
+                        {"slots", {{{"predicate", "card.note1"}, {"value", "通勤要一个半小时"}}}}}};
+    const json request = dump(scene);
+    const std::string text = userText(request);
+    EXPECT_NE(text.find("[09:30]"), std::string::npos) << "最后一行落在给定的钟点";
+    EXPECT_NE(text.find("[09:29]"), std::string::npos) << "前面的行按相对秒数往回排";
+    EXPECT_EQ(text.find("[20:00]"), std::string::npos);
+    EXPECT_NE(text.find("这个群晚上才热闹"), std::string::npos);
+    EXPECT_NE(text.find("阿青不爱被追问工作"), std::string::npos);
+    EXPECT_EQ(text.find("不在场的人的认识不该带"), std::string::npos);
+    EXPECT_NE(text.find("当这个群聊加班时，我少讲道理"), std::string::npos);
+    EXPECT_NE(text.find("通勤要一个半小时"), std::string::npos);
+
+    scene["end_clock"] = 86400;
+    EXPECT_THROW(dump(scene), replay::DumpError) << "轮次不能跨到第二天：对照分组按日期算";
+    scene["end_clock"] = 9 * 3600;
+    scene["knowledge"] = {{{"text", "x"}, {"kind", "other"}}};
+    EXPECT_THROW(dump(scene), replay::DumpError);
+    scene.erase("knowledge");
+    scene["people"] = {{{"user", 1002}, {"slots", {{{"predicate", "interest"}, {"value", "y"}}}}}};
+    EXPECT_THROW(dump(scene), replay::DumpError) << "只收人物卡自己的谓词";
+}
+
 TEST(ReplayDumpTest, MentionAndAddressTriggersNeedHerNameInTheLastLine)
 {
     json scene = plainScene();

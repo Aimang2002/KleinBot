@@ -141,7 +141,17 @@ json dumpScene(const json &scene, const std::string &workDir)
         bot.aliases = textOf(*found, "aliases");
     }
     const Live<BotIdentity> identity{bot};
-    const std::int64_t base = sceneBaseTime();
+    // end_clock（可选）：最后一行落在当天的第几秒。真实对话导出的场景用它保住“几点钟说的”，
+    // 日期仍是固定的那一天（对照分组不变）
+    std::int64_t base = sceneBaseTime();
+    if (const auto found = scene.find("end_clock"); found != scene.end())
+    {
+        if (!found->is_number_integer() || found->get<std::int64_t>() < 0 || found->get<std::int64_t>() > 86400 - 120)
+            throw DumpError("end_clock 要是 0 到 86280 之间的整数（当天第几秒）");
+        const json &lastLine = linesFound->back();
+        const std::int64_t span = lastLine.is_object() ? lastLine.value("ts", std::int64_t{0}) : 0;
+        base = base - 20 * 3600 + found->get<std::int64_t>() - span;
+    }
     std::int64_t now = base;
     const std::function<std::int64_t()> clock = [&now] { return now; };
 
@@ -190,7 +200,13 @@ json dumpScene(const json &scene, const std::string &workDir)
                 throw DumpError("knowledge 的每一条都要有 text");
             const bool teaching = item.value("teaching", false);
             const double strength = item.value("strength", teaching ? 1.0 : 0.6);
-            if (seedLegacyKnowledge(conversationDb, "habit", 0, 0, "scene_" + std::to_string(++index), text, base,
+            // kind / here / user（可选）：线上还留着挂在群上、人上的旧条目，真实场景要原样带得进来
+            const std::string kind = textOf(item, "kind", "habit");
+            if (kind != "habit" && kind != "group" && kind != "person")
+                throw DumpError("knowledge 的 kind 只能是 habit / group / person");
+            const std::uint64_t scopeGroup = item.value("here", kind == "group") ? kSceneGroup : 0;
+            const std::uint64_t scopeUser = kind == "person" ? userOf(item) : 0;
+            if (seedLegacyKnowledge(conversationDb, kind, scopeGroup, scopeUser, "scene_" + std::to_string(++index), text, base,
                                     strength, teaching ? "teaching" : "reflection") == 0)
                 throw DumpError("认识种不进账本：" + text);
         }
@@ -230,6 +246,18 @@ json dumpScene(const json &scene, const std::string &workDir)
                         personCards.write(user, "note", note.is_string() ? note.get<std::string>() : std::string(), 0);
                     if (!written.ok)
                         throw DumpError("人物卡写不进去：" + written.error);
+                }
+            // slots（可选）：整张卡按库里的样子原样放进去（真实场景用；谓词须是人物卡自己的）
+            if (const auto slots = person.find("slots"); slots != person.end() && slots->is_array())
+                for (const json &slot : *slots)
+                {
+                    const std::string predicate = textOf(slot, "predicate");
+                    const std::string value = textOf(slot, "value");
+                    if (!isPersonCardPredicate(predicate) || value.empty())
+                        throw DumpError("slots 的每一项要有人物卡的谓词与非空的值");
+                    ++cardGeneration;
+                    if (!groupCardStore.store.setCardSlot(user, predicate, value, value, 0))
+                        throw DumpError("人物卡写不进去：" + predicate);
                 }
         }
 
