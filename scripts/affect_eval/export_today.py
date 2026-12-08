@@ -197,6 +197,8 @@ def build_scene(connection, scene_id, group_id, lines, moment, bot, soul, facts,
         if line["reply_to_message_id"] in seq_ids:
             entry["reply_to"] = "m{}".format(next(
                 other["seq"] for other in lines if other["message_id"] == line["reply_to_message_id"]))
+        elif line["reply_to_message_id"]:
+            entry["reply_to"] = "older"  # 被回复的那句不在这一题的现场里：她看到的是“回复了一条更早的消息”
         scene_lines.append(entry)
     if not any(not entry.get("self") for entry in scene_lines):
         return None

@@ -166,6 +166,7 @@ class ExportTest(unittest.TestCase):
         _, written, _ = self.export(max_span=40)
         self.assertEqual([line["text"] for line in written[0]["lines"]], ["@1501 你那边呢", "加件衣服"],
                          "不在这一题现场的群友，正文里提到的号也换掉")
+        self.assertEqual(written[0]["lines"][0]["reply_to"], "older", "被回复的那句不在现场里，也要留下“回复过”")
         _, written, _ = self.export(limit=1)
         self.assertEqual(len(written), 1)
         _, written, _ = self.export(since=T0 + 100, prefix="real-20261209")

@@ -24,6 +24,9 @@ QUESTION = "这两句里，哪一句放在群里更像会有人接？"
 SILENT_MARK = "（这一版没有开口）"
 
 
+# 被回复的那句摘多长：与 GroupLineFormat 的引用摘录同一个数
+REPLY_QUOTE = 12
+
 def sign_test_threshold(pairs, alpha=0.05):
     """双侧符号检验：非平局 pairs 对里，一方至少赢几对才算数（达不到返回 None）。"""
     for wins in range(pairs // 2 + 1, pairs + 1):
@@ -57,7 +60,7 @@ def settle_both_silent(connection, now=None):
     return count
 
 
-def scene_lines(scenes_dir, scene_id):
+def scene_lines(scenes_dir, scene_id, tail=0):
     """现场原文（来自场景文件，虚构的或仓库外的滚动题），只显示在终端上。"""
     path = os.path.join(scenes_dir, scene_id + ".json")
     try:
@@ -66,8 +69,28 @@ def scene_lines(scenes_dir, scene_id):
     except (OSError, ValueError):
         return ["（找不到这个场景的文件：{}）".format(scene_id)]
     bot = scene.get("bot", {}).get("name", "她")
-    return ["{}：{}".format(bot + "（她）" if line.get("self") else line.get("nickname", "?"),
-                           line.get("text", "")) for line in scene.get("lines", [])]
+    lines = scene.get("lines", [])
+
+    def speaker(line):
+        return bot + "（她）" if line.get("self") else line.get("nickname", "?")
+
+    # 谁回复了谁：她看到的材料里有这一截（GroupLineFormat），评的人也得看到，不然现场读起来是乱的
+    by_id = {line["id"]: line for line in lines if line.get("id")}
+    shown = []
+    for line in lines:
+        mark = ""
+        if line.get("reply_to"):
+            target = by_id.get(line["reply_to"])
+            if target is None:
+                mark = "（回复了一条更早的消息）"
+            else:
+                quote = " ".join(target.get("text", "").split())
+                mark = "（回复 {}：「{}」）".format(
+                    speaker(target), quote[:REPLY_QUOTE] + ("…" if len(quote) > REPLY_QUOTE else ""))
+        shown.append("{}{}：{}".format(speaker(line), mark, line.get("text", "")))
+    if tail and len(shown) > tail:
+        shown = ["（更早的 {} 行略）".format(len(shown) - tail)] + shown[-tail:]
+    return shown
 
 
 def summarize(connection):
@@ -111,7 +134,7 @@ def summarize(connection):
     return "\n".join(lines)
 
 
-def interactive(connection, scenes_dir, count, rng=random, ask=input, show=print):
+def interactive(connection, scenes_dir, count, rng=random, ask=input, show=print, tail=0):
     settle_both_silent(connection)
     judged = 0
     for pair in pending_pairs(connection):
@@ -122,7 +145,7 @@ def interactive(connection, scenes_dir, count, rng=random, ask=input, show=print
         right = pair["text_b" if left_side == "a" else "text_a"]
         show("")
         show("——— 第 {} 对 ———".format(judged + 1))
-        for line in scene_lines(scenes_dir, pair["scene_id"]):
+        for line in scene_lines(scenes_dir, pair["scene_id"], tail):
             show("  " + line)
         show("")
         show("左：" + (left or SILENT_MARK))
@@ -147,6 +170,7 @@ def main(argv=None):
     parser.add_argument("--out", required=True, help="replay.sqlite 路径（replay.py 写的那个）")
     parser.add_argument("--scenes", help="场景目录：评的时候显示现场用")
     parser.add_argument("--count", type=int, default=5, help="这次评几对，默认 5")
+    parser.add_argument("--tail", type=int, default=30, help="现场只显示最近几行（她看到的也只是最近一段），0 为全显示")
     parser.add_argument("--summary", action="store_true", help="不评，只输出结果")
     args = parser.parse_args(argv)
 
@@ -157,7 +181,7 @@ def main(argv=None):
             return 0
         if not args.scenes:
             parser.error("评的时候要给 --scenes")
-        judged = interactive(connection, args.scenes, args.count)
+        judged = interactive(connection, args.scenes, args.count, tail=args.tail)
         left = len(pending_pairs(connection))
         print("这次评了 {} 对，还剩 {} 对没评".format(judged, left))
     finally:

@@ -219,6 +219,24 @@ class JudgeTest(Base):
         connection.commit()
         return connection
 
+    def test_scene_lines_show_who_replied_to_whom_and_only_the_recent_part(self):
+        scene = {"bot": {"name": "小满"}, "lines": [
+            {"user": 1001, "nickname": "阿青", "text": "周末去爬山吗我看天气预报说是晴天", "id": "m1"},
+            {"self": True, "text": "我去", "id": "m2"},
+            {"user": 1002, "nickname": "老余", "text": "几点", "reply_to": "m1"},
+            {"user": 1001, "nickname": "阿青", "text": "带你", "reply_to": "m2"},
+            {"user": 1003, "nickname": "团子", "text": "啥", "reply_to": "older"}]}
+        with open(os.path.join(self.directory.name, "s.json"), "w", encoding="utf-8") as handle:
+            json.dump(scene, handle, ensure_ascii=False)
+        lines = self.judge.scene_lines(self.directory.name, "s")
+        self.assertEqual(lines[2], "老余（回复 阿青：「周末去爬山吗我看天气预…」）：几点")
+        self.assertEqual(lines[3], "阿青（回复 小满（她）：「我去」）：带你")
+        self.assertEqual(lines[4], "团子（回复了一条更早的消息）：啥")
+        recent = self.judge.scene_lines(self.directory.name, "s", tail=2)
+        self.assertEqual(recent[0], "（更早的 3 行略）")
+        self.assertEqual(len(recent), 3)
+        self.assertIn("回复 小满", recent[1], "被回复的那句被略掉了，引用仍然在")
+
     def test_sign_test_thresholds_match_the_plan(self):
         self.assertEqual(self.judge.sign_test_threshold(30), 21)
         self.assertEqual(self.judge.sign_test_threshold(50), 33)
