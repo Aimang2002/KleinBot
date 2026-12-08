@@ -277,6 +277,19 @@ class JudgeTest(Base):
         self.assertIn("两句都不好的 2 对", text)
         self.assertIn("分不出", text)
 
+    def test_variant_filter_only_serves_that_question(self):
+        connection = self.seed([("s1", "speak", "甲", "乙")])
+        self.addCleanup(connection.close)
+        connection.execute(
+            "INSERT INTO pairs (scene_id, expect, variant_a, variant_b, text_a, text_b, model, created_at)"
+            " VALUES ('s1','speak','base','no_short_push','丙','丁','m',1)")
+        connection.commit()
+        judged = self.judge.interactive(connection, self.directory.name, 5, rng=random.Random(3),
+                                        ask=lambda prompt: "l", show=lambda line: None, variant="no_short_push")
+        self.assertEqual(judged, 1)
+        self.assertEqual([row["pair_id"] for row in self.judge.pending_pairs(connection)], [1])
+        self.assertEqual(self.judge.pending_pairs(connection, "no_short_push"), [])
+
     def test_silent_candidate_is_shown_as_silence(self):
         connection = self.seed([("s1", "silent", "甲", "")])
         self.addCleanup(connection.close)

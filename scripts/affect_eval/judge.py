@@ -36,10 +36,11 @@ def sign_test_threshold(pairs, alpha=0.05):
     return None
 
 
-def pending_pairs(connection):
+def pending_pairs(connection, variant=None):
+    """还没评的对；variant 给了就只要 variant_b 是它的那一组（一个库里可以攒着几个问题）。"""
     return list(connection.execute(
         "SELECT p.* FROM pairs p LEFT JOIN verdicts v ON v.pair_id = p.pair_id"
-        " WHERE v.pair_id IS NULL ORDER BY p.pair_id"))
+        " WHERE v.pair_id IS NULL AND (?1 IS NULL OR p.variant_b = ?1) ORDER BY p.pair_id", (variant,)))
 
 
 def record(connection, pair_id, winner, left_side, now=None):
@@ -144,10 +145,10 @@ def summarize(connection):
     return "\n".join(lines)
 
 
-def interactive(connection, scenes_dir, count, rng=random, ask=input, show=print, tail=0):
+def interactive(connection, scenes_dir, count, rng=random, ask=input, show=print, tail=0, variant=None):
     settle_both_silent(connection)
     judged = 0
-    for pair in pending_pairs(connection):
+    for pair in pending_pairs(connection, variant):
         if judged >= count:
             break
         left_side = rng.choice(("a", "b"))
@@ -186,6 +187,7 @@ def main(argv=None):
     parser.add_argument("--scenes", help="场景目录：评的时候显示现场用")
     parser.add_argument("--count", type=int, default=5, help="这次评几对，默认 5")
     parser.add_argument("--tail", type=int, default=30, help="现场只显示最近几行（她看到的也只是最近一段），0 为全显示")
+    parser.add_argument("--variant", help="只评这个变体的那一组（variant_b），不给就按先后都评")
     parser.add_argument("--summary", action="store_true", help="不评，只输出结果")
     args = parser.parse_args(argv)
 
@@ -196,8 +198,8 @@ def main(argv=None):
             return 0
         if not args.scenes:
             parser.error("评的时候要给 --scenes")
-        judged = interactive(connection, args.scenes, args.count, tail=args.tail)
-        left = len(pending_pairs(connection))
+        judged = interactive(connection, args.scenes, args.count, tail=args.tail, variant=args.variant)
+        left = len(pending_pairs(connection, args.variant))
         print("这次评了 {} 对，还剩 {} 对没评".format(judged, left))
     finally:
         connection.close()
