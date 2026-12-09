@@ -3,7 +3,7 @@
 
 #include <iostream>
 #include <string>
-#include "../../../Library/nlohmann/json.hpp"
+#include "../../../Library/nlohmann/json_fwd.hpp"
 
 class CloudMusicID
 {

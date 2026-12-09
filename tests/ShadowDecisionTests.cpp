@@ -6,9 +6,11 @@
 #include "Application/ShadowDecision.h"
 #include "utils/UniqueId.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace

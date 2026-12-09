@@ -5,8 +5,12 @@
 #include "Affect/DecisionRecorder.h"
 #include "Affect/DecisionStore.h"
 
+#include "../Library/nlohmann/json.hpp"
+
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 namespace

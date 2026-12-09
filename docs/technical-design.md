@@ -1406,7 +1406,7 @@ KleinBot/
 
 ## 17. 日志和可观测性
 
-`Log` 采用单例 + 队列 + 专用线程。`warning`、`error`、`fatal` 进入文件队列，`info` 和 DEBUG 主要输出终端；DEBUG 日志只在 `DEBUG` 宏下编译。
+`Log` 采用单例 + 队列 + 专用线程（pimpl：`Log.h` 只暴露接口，文件、队列、锁与后台线程藏在 `Log.cpp` 的 `Log::Impl` 里）。`warning`、`error`、`fatal` 进入文件队列，`info` 和 DEBUG 主要输出终端；DEBUG 日志只在 `DEBUG` 宏下编译。
 
 日志文件位于当前工作目录的 `logs/`，按日期命名。消息超过最大长度时做粗略截断。错误日志可能包含请求内容、模型响应或 URL，因此生产环境应避免 DEBUG 构建，并进一步脱敏 API key、用户内容和图片地址。
 
@@ -1670,7 +1670,7 @@ lock → 判断 empty → move front → pop → unlock
 | 群卡缓存 | `GroupCards` 的 mutex（只护按群的缓存；调后端读写库时不持它，库经记忆库自己的 `dbMutex`） | 消息工作线程（@ 回复、写群卡工具、`forget_guidance`）、群 lane、回想线程 |
 | 群缓冲镜像 | `GroupContextStore::mutex`（SQLite 写在锁外） | 消息工作线程、定时线程、群 lane、瞥视 worker（findText/updateText） |
 | 定时提醒队列与 reminders 连接 | `ReminderService::queueMutex` + `ReminderStore::dbMutex` | 消息工作线程（工具调用）、定时线程 |
-| 日志队列 | `Log::mutex_ + condition_variable` | 所有线程、日志线程 |
+| 日志队列 | `Log::Impl::mutex_ + condition_variable` | 所有线程、日志线程 |
 | `running` | `std::atomic<bool>` | 主线程及长生命周期线程 |
 | 退出信号编号 | `sig_atomic_t` | 信号处理器、主线程 |
 

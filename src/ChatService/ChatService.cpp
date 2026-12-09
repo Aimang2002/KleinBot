@@ -13,6 +13,8 @@
 #include "../Log/Log.h"
 #include "../ModelApiCaller/ModelFailover.h"
 
+#include <iostream>
+
 ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
                              std::optional<ChatImageContent> currentImage,
                              const std::string &situationNote,

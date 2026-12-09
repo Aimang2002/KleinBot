@@ -3,6 +3,8 @@
 
 #include "DecisionPolicy.h"
 
+#include <string>
+
 namespace affect
 {
 // 基线策略：复现 v2.4.1 的决策口径（与 makeBaselineDecision 同一份计划）。

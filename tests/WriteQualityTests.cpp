@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 // 写入质量（S3c，ADR-038）：写之前先查（已有的主体与相关的已有记忆列给提取模型）、别名只增不减并在召回时

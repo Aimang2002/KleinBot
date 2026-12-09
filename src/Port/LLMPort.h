@@ -2,8 +2,8 @@
 #define LLMPORT_H
 
 #include <iostream>
+#include <string>
 #include "../ModelRegistry/ChatModel.h"
-#include "../../Library/nlohmann/json.hpp"
 #include "ChatResponse.h"
 #include "VisionResponse.h"
 #include "ImageResponse.h"

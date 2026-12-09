@@ -1,6 +1,9 @@
 #include "InTheMoment.h"
 
 #include "../utils/Utils.hpp"
+#include "../../Library/nlohmann/json.hpp"
+
+#include <optional>
 
 namespace affect
 {

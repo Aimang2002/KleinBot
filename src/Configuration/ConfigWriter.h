@@ -2,7 +2,7 @@
 #define CONFIG_WRITER_H
 
 #include "ConfigDiagnostic.h"
-#include "../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 
 #include <mutex>
 #include <string>

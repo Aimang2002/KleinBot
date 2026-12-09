@@ -3,7 +3,7 @@
 
 #include "SchemaConfig.h"
 #include "ConfigDiagnostic.h"
-#include "../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 
 #include <memory>
 #include <string>

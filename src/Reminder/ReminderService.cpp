@@ -1,6 +1,8 @@
 #include "ReminderService.h"
 #include "../Log/Log.h"
 
+#include <utility>
+
 ReminderService::ReminderService(ReminderStore &store) : store(store)
 {
     const int64_t now = nowSeconds();

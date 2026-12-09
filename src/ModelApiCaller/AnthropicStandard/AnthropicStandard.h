@@ -9,7 +9,10 @@
 #include "../../utils/Live.h"
 #include "../DockOptions.h"
 #include <atomic>
+#include <cstddef>
 #include <curl/curl.h>
+#include <string>
+#include <utility>
 
 class AnthropicStandard : public LLMPort
 {

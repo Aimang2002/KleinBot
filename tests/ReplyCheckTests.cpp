@@ -4,8 +4,10 @@
 #include "Affect/PlanTask.h"
 #include "Affect/ReplyCheck.h"
 
+#include <cstddef>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // 经历层 E1（ADR-027）：结构核对（后核）与本轮任务句（再说）的纯函数

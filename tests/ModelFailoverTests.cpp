@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 // 按顺序换模型（ADR-037）：首选没成或超时就改用下一个；取消立即停；长期记忆提取用同一套

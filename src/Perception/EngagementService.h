@@ -59,11 +59,12 @@
 #include "../Application/BotIdentity.h"
 #include "../utils/Live.h"
 #include "GroupContextStore.h"
-#include "../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 #include "../Port/ChatRequest.h"
 #include "../Port/ChatResponse.h"
 #include "../Port/MessageSenderPort.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -71,6 +72,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace affect

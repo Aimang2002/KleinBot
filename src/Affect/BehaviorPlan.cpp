@@ -1,7 +1,11 @@
 #include "BehaviorPlan.h"
+#include "../../Library/nlohmann/json.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
+#include <utility>
 
 namespace affect
 {

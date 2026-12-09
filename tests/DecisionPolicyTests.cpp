@@ -8,12 +8,16 @@
 #include "Affect/SwitchingPolicy.h"
 #include "utils/Live.h"
 
+#include "../Library/nlohmann/json.hpp"
+
 #include <chrono>
+#include <cstddef>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace

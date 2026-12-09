@@ -3,6 +3,8 @@
 #include "Configuration/ConfigLoader.h"
 #include "Configuration/ConfigTemplate.h"
 
+#include "../Library/nlohmann/json.hpp"
+
 #include <chrono>
 #include <filesystem>
 #include <fstream>

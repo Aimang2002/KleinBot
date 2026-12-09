@@ -3,6 +3,7 @@
 #include "../Tool/ToolArgumentParser.h"
 #include "../utils/TextTokenize.h"
 #include "../utils/Utils.hpp"
+#include "../../Library/nlohmann/json.hpp"
 
 namespace
 {

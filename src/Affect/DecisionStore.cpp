@@ -2,10 +2,15 @@
 
 #include "../Log/Log.h"
 #include "../utils/FsUtil.h"
+#include "../../Library/nlohmann/json.hpp"
 
 #include <sqlite3.h>
 
 #include <cmath>
+#include <cstddef>
+#include <exception>
+#include <mutex>
+#include <optional>
 #include <utility>
 
 namespace affect

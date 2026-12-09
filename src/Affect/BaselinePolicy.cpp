@@ -2,6 +2,8 @@
 
 #include "DecisionRecord.h"
 
+#include <string>
+
 namespace affect
 {
 BehaviorPlan BaselinePolicy::planFor(const SituationCard &card)

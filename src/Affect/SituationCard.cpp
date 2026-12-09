@@ -1,4 +1,5 @@
 #include "SituationCard.h"
+#include "../../Library/nlohmann/json.hpp"
 
 namespace affect
 {

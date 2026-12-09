@@ -1,5 +1,9 @@
 #include "JsonParse.h"
 #include "../Log/Log.h"
+#include "../../Library/nlohmann/json.hpp"
+
+#include <exception>
+#include <iostream>
 
 std::string JsonParse::getJsonKeyValue(const nlohmann::json &data, const std::string &key)
 {

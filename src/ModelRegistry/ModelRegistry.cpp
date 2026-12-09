@@ -1,8 +1,14 @@
 #include "ModelRegistry.h"
 #include "../JsonParse/JsonParse.h"
 #include "../Log/Log.h"
+#include "../../Library/nlohmann/json.hpp"
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <optional>
+#include <system_error>
+#include <utility>
 
 std::optional<ChatModel> ModelRegistry::find(const std::string &modelName) const
 {

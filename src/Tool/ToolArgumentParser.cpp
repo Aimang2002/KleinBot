@@ -1,5 +1,8 @@
 #include "ToolArgumentParser.h"
+#include "../../Library/nlohmann/json.hpp"
 #include <cctype>
+#include <cstddef>
+#include <exception>
 #include <stdexcept>
 #include <vector>
 

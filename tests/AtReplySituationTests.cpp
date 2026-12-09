@@ -2,6 +2,8 @@
 
 #include "Application/AtReplySituation.h"
 
+#include "../Library/nlohmann/json.hpp"
+
 #include <string>
 #include <vector>
 

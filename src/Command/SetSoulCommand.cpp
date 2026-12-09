@@ -1,6 +1,8 @@
 #include "SetSoulCommand.h"
 #include "../JsonParse/JsonParse.h"
 
+#include <string>
+
 CommandResult SetSoulCommand::execute(const CommandContext &ctx)
 {
     if (ctx.data.plain_text == "#人格还原")

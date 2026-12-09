@@ -2,7 +2,7 @@
 #define CHAT_PAYLOAD_BUILDER_H
 
 #include "../Port/ChatRequest.h"
-#include "../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 #include <cstddef>
 #include <string>
 

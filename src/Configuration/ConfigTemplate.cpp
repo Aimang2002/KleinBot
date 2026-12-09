@@ -2,7 +2,9 @@
 #include "ConfigDiagnostic.h"
 #include "ConfigWriter.h"
 #include "SchemaConfig.h"
+#include "../../Library/nlohmann/json.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>

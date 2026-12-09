@@ -4,12 +4,15 @@
 #include <curl/curl.h>
 #include <sqlite3.h>
 #include <cctype>
+#include <cstddef>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <random>
 #include <sstream>
+#include <system_error>
+#include <utility>
 
 namespace
 {

@@ -4,7 +4,10 @@
 #include "Bootstrap/ConfigSnapshotStore.h"
 #include "Configuration/ConfigLoader.h"
 
+#include "../Library/nlohmann/json.hpp"
+
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <string>

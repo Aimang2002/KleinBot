@@ -4,6 +4,7 @@
 #include "../utils/FsUtil.h"
 #include <algorithm>
 #include <unordered_map>
+#include <utility>
 
 namespace
 {

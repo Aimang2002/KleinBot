@@ -2,6 +2,9 @@
 #include "../Log/Log.h"
 #include "../utils/FsUtil.h"
 
+#include <cstddef>
+#include <ctime>
+
 ReminderStore::ReminderStore(const std::string &dbPath)
 {
     utils::ensureParentDirectories(dbPath);

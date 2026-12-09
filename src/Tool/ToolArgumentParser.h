@@ -1,7 +1,7 @@
 #ifndef TOOL_ARGUMENT_PARSER_H
 #define TOOL_ARGUMENT_PARSER_H
 
-#include "../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 #include <string>
 
 nlohmann::json parseToolArguments(const std::string &arguments);

@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 // 可追溯（S3d，ADR-039）：一次回应拿到的条目编号怎么合并、怎么存，召回怎么报出它返回了哪些条目。

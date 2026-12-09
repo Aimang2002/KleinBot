@@ -5,6 +5,8 @@
  *  生成图片命令
  */
 #include <iostream>
+#include <string>
+#include <utility>
 #include "Command.h"
 #include "../ModelApiCaller/Dock.hpp"
 #include "../ModelApiCaller/ModelEndpointOptions.h"

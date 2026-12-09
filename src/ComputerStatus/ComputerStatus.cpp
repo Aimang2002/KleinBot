@@ -1,5 +1,8 @@
 #include "ComputerStatus.h"
 #include "../Log/Log.h"
+#include <cstddef>
+#include <string>
+#include <utility>
 #include <vector>
 #include <sstream>
 #include <curl/curl.h>

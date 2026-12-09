@@ -1,6 +1,7 @@
 #include "DecisionRecord.h"
 
 #include "JudgePolicy.h"
+#include "../../Library/nlohmann/json.hpp"
 
 namespace affect
 {

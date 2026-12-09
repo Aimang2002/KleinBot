@@ -1,6 +1,7 @@
 #include "SearchSongsCommand.h"
 #include "../submodules/CloudMusicID/CloudMusicID.h"
 #include "../utils/Utils.hpp"
+#include "../../Library/nlohmann/json.hpp"
 
 bool SearchSongsCommand::canHandle(const std::string &message)
 {

@@ -4,6 +4,7 @@
 #include "DecisionRecord.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>

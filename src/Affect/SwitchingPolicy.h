@@ -5,6 +5,9 @@
 #include "DecisionPolicy.h"
 #include "../utils/Live.h"
 
+#include <string>
+#include <vector>
+
 namespace affect
 {
 // 决策策略的稳定外壳（ADR-023，配置实时生效）：组合根里始终存在的唯一策略，两条群回应路径

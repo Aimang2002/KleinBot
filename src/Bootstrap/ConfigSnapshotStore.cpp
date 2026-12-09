@@ -2,6 +2,9 @@
 
 #include "../Configuration/ConfigLoader.h"
 
+#include <memory>
+#include <mutex>
+#include <string>
 #include <utility>
 
 ConfigSnapshotStore::ConfigSnapshotStore(

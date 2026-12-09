@@ -1,6 +1,8 @@
 #include "GeneratePictureCommand.h"
 #include "../utils/Utils.hpp"
 
+#include <string>
+
 bool GeneratePictureCommand::canHandle(const std::string &message)
 {
     if (utils::check_command_exists(message, "#图片生成") || utils::check_command_exists(message, "#生成图片"))

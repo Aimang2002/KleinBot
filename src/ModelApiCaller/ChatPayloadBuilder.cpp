@@ -1,7 +1,10 @@
 #include "ChatPayloadBuilder.h"
+#include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
+#include <utility>
 
 namespace
 {

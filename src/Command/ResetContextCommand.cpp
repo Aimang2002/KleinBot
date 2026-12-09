@@ -1,6 +1,8 @@
 #include "ResetContextCommand.h"
 #include "../Log/Log.h"
 
+#include <exception>
+
 CommandResult ResetContextCommand::execute(const CommandContext &ctx)
 {
     try

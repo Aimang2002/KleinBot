@@ -1,5 +1,9 @@
 #include "PlanTask.h"
 
+#include <optional>
+#include <string>
+#include <vector>
+
 namespace affect
 {
 std::string moveLabel(const std::string &move)

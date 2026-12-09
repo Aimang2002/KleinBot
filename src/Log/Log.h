@@ -1,14 +1,11 @@
 #ifndef LOG_H
 #define LOG_H
 
-#include <iostream>
-#include <mutex>
-#include <queue>
-#include <condition_variable>
-#include <thread>
-#include <fstream>
-#include <mutex>
+#include <memory>
+#include <string>
 
+// 异步文件日志单例。实现（队列、互斥量、后台线程、文件）藏在 Log.cpp 的
+// Log::Impl 里，头文件只暴露接口，使用者不需要为它引入线程/文件相关头文件。
 class Log
 {
 public:
@@ -26,31 +23,9 @@ private:
     Log();
     Log(const Log &) = delete;
     Log &operator=(const Log &) = delete;
-    bool initThread();
 
-    /**
-     * @brief 获取格式化的当前时间
-     * @param ch 模式："y"(年月日), "h"(时分秒), "y+h"(完整日期时间)
-     * @param split 分隔符 (如 "-" 或 ":")
-     * @return 格式化后的时间字符串
-     */
-    std::string getCurrentTime(std::string ch = "h", std::string split = ":");
-
-private:
-    std::string messageLengthCheck(std::string message);
-    void addMessage(const std::string message);
-    void record(const std::string message);
-
-private:
-    int maxLength;
-    bool isRunning;                       // 线程运行状态
-    std::ofstream logFile;                // 日志文件对象
-    std::queue<std::string> messageQueue; // 消息队列
-    std::mutex mutex_;                    // 消息队列静态锁
-    std::thread logThread;                // 负责日志写入的线程实例
-    std::condition_variable cv;           // 条件变量
-    std::once_flag initFlag;
-    bool initialized = false;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 #ifdef DEBUG

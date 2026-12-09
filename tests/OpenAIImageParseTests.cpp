@@ -2,6 +2,8 @@
 
 #include "ModelApiCaller/OpenAIStandard/OpenAIStandard.h"
 
+#include <string>
+
 // 生图响应解析（真机 2026-10-30：中转站默认只回 url，不回 b64_json）
 TEST(OpenAIImageParseTest, ReadsB64OrFallsBackToUrl)
 {

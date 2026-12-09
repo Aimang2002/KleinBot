@@ -1,9 +1,10 @@
 #ifndef JSONPARSE_H
 #define JSONPARSE_H
 
-#include "../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 #include <iostream>
 #include <mutex>
+#include <string>
 
 class JsonParse
 {

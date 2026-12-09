@@ -4,6 +4,8 @@
 #include "Configuration/ConfigLoader.h"
 #include "Network/TransportConfig.h"
 
+#include "../Library/nlohmann/json.hpp"
+
 #include <filesystem>
 #include <fstream>
 

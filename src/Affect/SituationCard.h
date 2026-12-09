@@ -1,7 +1,7 @@
 #ifndef AFFECT_SITUATION_CARD_H
 #define AFFECT_SITUATION_CARD_H
 
-#include "../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 
 #include <cstdint>
 #include <string>

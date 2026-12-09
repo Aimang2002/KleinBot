@@ -5,10 +5,18 @@
 #include "PlanTask.h"
 #include "../Log/Log.h"
 #include "../utils/Utils.hpp"
+#include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <ctime>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <utility>
 
 namespace affect
 {

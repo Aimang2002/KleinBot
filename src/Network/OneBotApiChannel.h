@@ -3,7 +3,7 @@
 
 #include "../Protocol/OneBot/OneBotApiResult.h"
 
-#include "../../../Library/nlohmann/json.hpp"
+#include "../../Library/nlohmann/json_fwd.hpp"
 
 #include <chrono>
 #include <string>

@@ -1,6 +1,8 @@
 #include "ResetChatCommand.h"
 #include "../Log/Log.h"
 
+#include <exception>
+
 CommandResult ResetChatCommand::execute(const CommandContext &ctx)
 {
     try

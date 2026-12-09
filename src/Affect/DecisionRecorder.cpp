@@ -3,7 +3,12 @@
 #include "../Log/Log.h"
 #include "../utils/UniqueId.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <ctime>
+#include <functional>
+#include <string>
+#include <utility>
 
 namespace affect
 {

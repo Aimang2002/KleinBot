@@ -5,8 +5,12 @@
 #include "ModelApiCaller/ChatPayloadBuilder.h"
 #include "ModelRegistry/ModelRegistry.h"
 
+#include "../Library/nlohmann/json.hpp"
+
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <utility>
 
 namespace
 {

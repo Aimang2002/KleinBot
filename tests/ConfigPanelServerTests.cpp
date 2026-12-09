@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include "../../Library/nlohmann/json.hpp"
+#include "../Library/nlohmann/json.hpp"
 
 using json = nlohmann::json;
 

@@ -1,8 +1,10 @@
 #include "Voice.h"
 #include "../../Library/nlohmann/json.hpp"
 #include "../../Network/CurlRequestControl.h"
+#include <cstddef>
 #include <ctime>
 #include <filesystem>
+#include <system_error>
 
 Voice::Voice(const Live<VoiceOptions> &config, const std::atomic<bool> *running)
     : config(config), running(running) {}

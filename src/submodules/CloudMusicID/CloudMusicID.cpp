@@ -1,5 +1,10 @@
 #include "../../Log/Log.h"
 #include "CloudMusicID.h"
+#include "../../../Library/nlohmann/json.hpp"
+#include <cctype>
+#include <exception>
+#include <iostream>
+#include <new>
 #include <sstream>
 #include <curl/curl.h>
 
