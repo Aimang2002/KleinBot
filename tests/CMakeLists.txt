@@ -49,10 +49,8 @@ add_executable(kleinbot_tests
     OutboundInfrastructureTests.cpp
     PerceptionChannelTests.cpp
     PersonCardTests.cpp
-    PushDeliveryTests.cpp
     ReflectionTests.cpp
     ReplayDumpTests.cpp
-    PushServerTests.cpp
     ReminderTests.cpp
     ReplyCheckTests.cpp
     ReplyConstraintsTests.cpp

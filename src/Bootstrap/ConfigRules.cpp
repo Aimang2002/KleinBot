@@ -259,15 +259,6 @@ constexpr ConfigRule kProductRules[] = {
     {"webui.bind",         restart(), field<&SchemaConfig::webUi, &WebUiSchema::bind>},
     {"webui.port",         restart(), field<&SchemaConfig::webUi, &WebUiSchema::port>},
     {"webui.access_token", restart(), field<&SchemaConfig::webUi, &WebUiSchema::accessToken>},
-
-    // push（推送门运行时搁置中）
-    {"push.enabled",        restart(), field<&SchemaConfig::push, &PushSchema::enabled>},
-    {"push.bind",           restart(), field<&SchemaConfig::push, &PushSchema::bind>},
-    {"push.port",           restart(), field<&SchemaConfig::push, &PushSchema::port>},
-    {"push.access_token",   restart(), field<&SchemaConfig::push, &PushSchema::accessToken>},
-    {"push.allowed_groups", restart(), field<&SchemaConfig::push, &PushSchema::allowedGroups>},
-    {"push.allowed_users",  restart(), field<&SchemaConfig::push, &PushSchema::allowedUsers>},
-    {"push.max_per_hour",   restart(), field<&SchemaConfig::push, &PushSchema::maxPerHour>},
 };
 }
 

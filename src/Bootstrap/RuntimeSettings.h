@@ -13,7 +13,6 @@
 #include "../ModelApiCaller/Voice/VoiceOptions.h"
 #include "../Network/TransportConfig.h"
 #include "../Perception/GlanceOptions.h"
-#include "../Push/PushSettings.h"
 #include "../WebFetch/WebFetchOptions.h"
 #include "../WebSearch/WebSearchOptions.h"
 
@@ -58,7 +57,6 @@ struct RuntimeSettings
     StorageRuntimeSettings storage;
     TransportConfig transport;
     WebUiSettings webUi;
-    PushSettings push;
 };
 
 RuntimeSettings buildRuntimeSettings(const SchemaConfig &schema);

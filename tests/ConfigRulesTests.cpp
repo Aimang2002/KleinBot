@@ -23,10 +23,10 @@ void applyNothing(LiveSettings &, const RuntimeSettings &)
 }
 }
 
-// 改造前 90 个；chat.top_p 删除后 89 个
-TEST(ConfigRulesTest, ProductTableHasEightyNineKeys)
+// 改造前 90 个；chat.top_p 删除后 89 个；推送门移除后 82 个
+TEST(ConfigRulesTest, ProductTableHasEightyTwoKeys)
 {
-    EXPECT_EQ(productConfigRules().size(), 89U);
+    EXPECT_EQ(productConfigRules().size(), 82U);
 }
 
 TEST(ConfigRulesTest, PathsAreUniqueAndEveryRowIsComplete)
@@ -122,10 +122,8 @@ TEST(ConfigRulesTest, EveryOtherRowIsRestartOnly)
         "communication.defaults.connect_timeout_ms", "communication.defaults.request_timeout_ms",
         "communication.defaults.max_event_body_bytes",
         "webui.enabled", "webui.bind", "webui.port", "webui.access_token",
-        "push.enabled", "push.bind", "push.port", "push.access_token", "push.allowed_groups",
-        "push.allowed_users", "push.max_per_hour",
     };
-    EXPECT_EQ(restartOnly.size(), 35U);
+    EXPECT_EQ(restartOnly.size(), 28U);
     EXPECT_EQ(restartOnly, expected);
 }
 
@@ -142,21 +140,19 @@ TEST(ConfigRulesTest, EffectFactoriesTieImpactToApplyFunction)
     EXPECT_TRUE(live.apply() == &applyNothing);
 }
 
-// field<成员指针链> 只看自己那一个字段，嵌套、optional、数组字段都按值比较
+// field<成员指针链> 只看自己那一个字段，嵌套、optional 字段都按值比较
 TEST(ConfigRulesTest, FieldComparesOnlyItsOwnMember)
 {
     const SchemaConfig base;
     ConfigFieldChanged *visionModel =
         field<&SchemaConfig::models, &ModelSchema::vision, &ModelEndpointSchema::model>;
     ConfigFieldChanged *workerThreads = field<&SchemaConfig::chat, &ChatSchema::workerThreads>;
-    ConfigFieldChanged *allowedGroups = field<&SchemaConfig::push, &PushSchema::allowedGroups>;
     ConfigFieldChanged *proxy = field<&SchemaConfig::proxy>;
 
     SchemaConfig candidate = base;
     candidate.models.vision.model = "vision-next";
     EXPECT_TRUE(visionModel(base, candidate));
     EXPECT_FALSE(workerThreads(base, candidate));
-    EXPECT_FALSE(allowedGroups(base, candidate));
     EXPECT_FALSE(proxy(base, candidate));
 
     candidate = base;
@@ -166,10 +162,6 @@ TEST(ConfigRulesTest, FieldComparesOnlyItsOwnMember)
     candidate = base;
     candidate.chat.workerThreads = 8;
     EXPECT_TRUE(workerThreads(base, candidate));
-
-    candidate = base;
-    candidate.push.allowedGroups = {123456};
-    EXPECT_TRUE(allowedGroups(base, candidate));
 
     candidate = base;
     candidate.proxy = "http://127.0.0.1:7890";

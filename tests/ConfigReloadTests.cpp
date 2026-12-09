@@ -592,79 +592,10 @@ TEST(WebUiSchemaTest, MissingTokenEnvironmentDisablesPanelWithoutBlockingStartup
     }
 }
 
-TEST(PushSchemaTest, SectionMissingKeepsDefaultsDisabled)
+TEST(ConfigLoaderPushTest, ResidualSectionIsUnknownWarningOnly)
 {
-    ConfigLoader loader;
-    const ConfigLoadResult result = loader.loadText(validConfig);
-
-    ASSERT_TRUE(result.canStart());
-    ASSERT_NE(result.config, nullptr);
-    EXPECT_FALSE(result.config->push.enabled);
-    EXPECT_EQ(result.config->push.bind, "127.0.0.1");
-    EXPECT_EQ(result.config->push.port, kDefaultPushPort);
-    EXPECT_EQ(result.config->push.maxPerHour, 60);
-    EXPECT_TRUE(result.config->push.allowedGroups.empty());
-    EXPECT_TRUE(result.config->push.allowedUsers.empty());
-}
-
-TEST(PushSchemaTest, MissingTokenOrEmptyWhitelistDisablesPushWithoutBlockingStartup)
-{
-    // 与 webui 同语义：令牌缺失或白名单为空时降级关闭推送门，不阻断启动
-    const char *missingToken = R"({
-    "schema_version": 1,
-    "bot": {"id": 10001},
-    "chat": {"default_model": "test-model"},
-    "models": {"registry_path": "ModelsName.json"},
-    "communication": {
-        "protocol": {"type": "onebot"},
-        "active_transport": "local",
-        "transports": {
-            "local": {"type": "reverse_websocket", "bind": "127.0.0.1", "port": 8600}
-        }
-    },
-    "push": {
-        "enabled": true,
-        "access_token": {"from_env": "KLEIN_ABSENT_PUSH_TOKEN_FOR_TEST"},
-        "allowed_groups": [123456]
-    }
-})";
-    const char *emptyWhitelist = R"({
-    "schema_version": 1,
-    "bot": {"id": 10001},
-    "chat": {"default_model": "test-model"},
-    "models": {"registry_path": "ModelsName.json"},
-    "communication": {
-        "protocol": {"type": "onebot"},
-        "active_transport": "local",
-        "transports": {
-            "local": {"type": "reverse_websocket", "bind": "127.0.0.1", "port": 8600}
-        }
-    },
-    "push": {
-        "enabled": true,
-        "access_token": {"literal": "push-token"},
-        "allowed_groups": [],
-        "allowed_users": []
-    }
-})";
-
-    ConfigLoader loader;
-    for (const char *config : {missingToken, emptyWhitelist})
-    {
-        const ConfigLoadResult result = loader.loadText(config);
-        EXPECT_TRUE(result.canStart()) << config;
-        ASSERT_NE(result.config, nullptr) << config;
-        EXPECT_FALSE(result.config->push.enabled) << config;
-        for (const ConfigDiagnostic &diagnostic : result.diagnostics)
-        {
-            EXPECT_NE(diagnostic.severity, ConfigSeverity::Error) << config;
-            EXPECT_NE(diagnostic.severity, ConfigSeverity::Fatal) << config;
-        }
-    }
-}
-
-TEST(PushSchemaTest, LoadsWhitelistAndSkipsInvalidElements)
-{
+    // 推送门已移除（Issue #14）：老配置里残留的 push 段按顶层未知字段提示后忽略，
+    // 加载照常成功，不产生其他 Unknown 诊断
     const char *config = R"({
     "schema_version": 1,
     "bot": {"id": 10001},
@@ -679,8 +610,8 @@ TEST(PushSchemaTest, LoadsWhitelistAndSkipsInvalidElements)
     },
     "push": {
         "enabled": true,
-        "access_token": {"literal": "push-token"},
-        "allowed_groups": [123456, "bad", 0],
+        "access_token": {"literal": "legacy-push-token"},
+        "allowed_groups": [123456],
         "allowed_users": [654321],
         "max_per_hour": 120
     }
@@ -691,34 +622,17 @@ TEST(PushSchemaTest, LoadsWhitelistAndSkipsInvalidElements)
 
     EXPECT_TRUE(result.canStart());
     ASSERT_NE(result.config, nullptr);
-    EXPECT_TRUE(result.config->push.enabled);
-    EXPECT_EQ(result.config->push.accessToken, "push-token");
-    ASSERT_EQ(result.config->push.allowedGroups.size(), 1U);
-    EXPECT_EQ(result.config->push.allowedGroups[0], 123456);
-    ASSERT_EQ(result.config->push.allowedUsers.size(), 1U);
-    EXPECT_EQ(result.config->push.allowedUsers[0], 654321);
-    EXPECT_EQ(result.config->push.maxPerHour, 120);
-}
-
-TEST(PushConfigDiffTest, ClassifiesAllPushKeysAsRestart)
-{
-    SchemaConfig current;
-    SchemaConfig candidate = current;
-    candidate.push.enabled = true;
-    candidate.push.bind = "0.0.0.0";
-    candidate.push.port = 60000;
-    candidate.push.accessToken = "next";
-    candidate.push.allowedGroups = {111111};
-    candidate.push.allowedUsers = {222222};
-    candidate.push.maxPerHour = 30;
-
-    const ConfigDiff diff = compareConfig(current, candidate);
-
-    EXPECT_EQ(diff.size(), 7U);
-    EXPECT_EQ(diff.count(ConfigChangeImpact::Restart), 7U);
-    for (const char *path : {"push.enabled", "push.bind", "push.port", "push.access_token",
-                             "push.allowed_groups", "push.allowed_users", "push.max_per_hour"})
-        EXPECT_TRUE(containsChange(diff, path, ConfigChangeImpact::Restart)) << path;
+    std::vector<ConfigDiagnostic> unknowns;
+    for (const ConfigDiagnostic &diagnostic : result.diagnostics)
+    {
+        EXPECT_NE(diagnostic.severity, ConfigSeverity::Error);
+        EXPECT_NE(diagnostic.severity, ConfigSeverity::Fatal);
+        if (diagnostic.category == ConfigErrorCategory::Unknown)
+            unknowns.push_back(diagnostic);
+    }
+    ASSERT_EQ(unknowns.size(), 1U);
+    EXPECT_EQ(unknowns.front().path, "$.push");
+    EXPECT_EQ(unknowns.front().severity, ConfigSeverity::Warning);
 }
 
 // bot.aliases：她也会答应的另一个名字（2026-10-30 引入；2026-11-08 用户定规改为单个字符串）。

@@ -99,7 +99,7 @@ TEST(ConfigTemplateTest, CreateIfMissingGeneratesLoadableConfig)
     // manager_id 为 0（未设置），不预置假管理员
     for (const char *section : {"bot", "chat", "models", "voice", "memory", "affect", "glance",
                                 "web_search", "web_fetch", "storage", "network", "communication",
-                                "webui", "push"})
+                                "webui"})
         EXPECT_TRUE(document.contains(section)) << section;
     EXPECT_EQ(document["affect"]["enabled"], false);
     EXPECT_EQ(document["affect"]["policy"], "baseline");
@@ -115,10 +115,6 @@ TEST(ConfigTemplateTest, CreateIfMissingGeneratesLoadableConfig)
     // bot.aliases 骨架为空串（单个名字，留空表示没有；面板首跑即可见该键）
     EXPECT_EQ(document["bot"]["aliases"], "");
     EXPECT_TRUE(loaded.config->bot.aliases.empty());
-    // 推送门骨架默认关闭（无外部脚本依赖时不应意外启用 HTTP 端点）
-    EXPECT_EQ(document["push"]["enabled"], false);
-    EXPECT_EQ(document["push"]["port"], kDefaultPushPort);
-    EXPECT_EQ(document["push"]["max_per_hour"], 60);
 
 #if !defined(_WIN32)
     using std::filesystem::perms;

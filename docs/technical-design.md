@@ -380,7 +380,6 @@ flowchart TB
 | `QueuedMessageSender` | `OutboundMessage`、协议无关 target、`OutboundMessageQueue` | OneBot/Milky/Satori JSON、socket、模型调用 |
 | `OneBotMessageEncoder` | `OutboundDelivery`、OneBot action 名称 | WebSocket/HTTP 生命周期、业务路由、队列所有权 |
 | `WebUI::ConfigPanelServer` | `ConfigLoader`/`ConfigWriter`（配置校验与写回）、`ConfigSnapshotStore`（只读当前快照，const 引用）、`ConfigReloader`（保存后的重载，与 `#刷新配置文件` 同一入口，ADR-023）、`BearerAuth`、工作目录下的 `panel.html` | 消息队列、业务服务、通信传输、SQLite |
-| `Push::PushServer` / `PushDelivery` | `PushDelivery`（校验/润色/投递接缝）、`MessageSenderPort`、`BearerAuth`、`PushSettings` | 消息队列所有权、配置系统、业务服务内部状态 |
 
 反方向的约束：`Bootstrap/`（运行时设置映射、规则表、活值集合、重载入口）只允许组合根 `src/main.cpp` 与面板 `WebUI/` 包含，任何业务模块都不得包含（ADR-023，2026-11-15 起由 `ArchitectureDependencyPython` 机检）。
 
@@ -543,7 +542,6 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 | 定时任务线程 | 每 3 秒检查提醒、处理每日早安消息，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道落库（`PerceptionChannel::flushDue`，内部 30s 或累计 delta≥100 才真正写） | `running=false` 后退出 |
 | 活动通信线程 | 按 `communication.active_transport` 运行服务器模式 WS、客户端模式 WS 或 HTTP 组合模式；WS 模式下每秒清扫未兑现的业务投递回执（R0.2，60s 未兑现记 unknown） | `running=false`，取消 socket/curl 并 join；HTTP 模式内部含 API sender 子线程 |
 | 配置面板线程 | `webui.enabled` 时运行嵌入式 HTTP 服务器（cpp-httplib），提供配置读写接口 | 看门狗观察到 `running=false` 后调用 `Server::stop()` 使 `listen()` 返回，主清理流程 join |
-| 推送门线程 | **2026-10-25 起运行时搁置**：`main.cpp` 组合根接线以 `#if 0` 停用，不创建该线程；恢复后仅在 `push.enabled` 时运行嵌入式 HTTP 服务器（cpp-httplib），接收外部投递并经 `PushDelivery` 接缝润色投递（`src/Push/` 模块与测试保留） | 当前无该线程；恢复后看门狗观察到 `running=false` 后调用 `Server::stop()` 使 `listen()` 返回，主清理流程 join |
 | 群聊瞥视线程（R1.1） | 观察通道启动时开着（群内容库已建）且组合根设置了视觉 seam 时由 `GlanceService::start()` 启动（2026-11-15 L2.b 起与 `glance.enabled` 无关，视觉 seam 无条件设置；`glance.enabled` 与视觉就绪在每张图入队时判断）：消费观察路径入队的群图片，按每群每分钟预算与字节去重调用视觉模型，把一行描述写回群缓冲占位符 | `GlanceService::shutdown()`：丢弃 pending（不写标记），进行中的视觉 HTTP 随 `running=false` 取消，返回后不写回 |
 | 长期记忆线程 | 记忆库可用即启动（2026-11-15 L2.b 起与 `memory.enabled` 无关，开关在入队与召回处读，关掉后已入队的批次照常提取完）；选择已达到批量或空闲阈值的用户批次并提取记忆 | `MemoryService::shutdown()` |
 | 回想线程（经历层 E3，ADR-030） | 组合根在启动 `pollingThread` 之前调 `ReflectionService::start()`，始终存在（`affect.enabled` 在每次到期判断与回想开头读）：从按群去重的队列里一次取一个群，装配材料、调用模型、写反馈与账本；`pollingThread` 只做节流后的到期判断与入队 | `ReflectionService::shutdown()`：丢弃队列、置停止标志并 join；进行中的模型调用随 `running=false` 取消，这次回想不写反馈与认识 |
@@ -561,8 +559,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 6. 等待定时任务线程；
 7. 等待唯一活动通信线程；
 8. 等待配置面板线程（仅 `webui.enabled` 时存在）；
-9. 等待推送门线程（2026-10-25 起运行时搁置，组合根未启动，此步实际为空；恢复后仅 `push.enabled` 时存在）；
-10. 调用日志单例的 `shutdown()`，刷新并关闭日志线程。
+9. 调用日志单例的 `shutdown()`，刷新并关闭日志线程。
 
 消息执行器必须先于长期记忆服务与群聊瞥视服务退出，因为活动聊天任务可能在完成回复后调用 `MemoryService::enqueueTurn()`，观察路径会调用 `GlanceService::enqueue()`。`Dock` 内的 OpenAI、Anthropic 适配器和 `Voice` 都观察同一个进程 `running` 状态；外部请求使用 300 秒连接超时、300 秒单次请求超时和 libcurl progress callback，收到停止信号后主动返回 `CURLE_ABORTED_BY_CALLBACK`。取消状态会继续传递到模型响应、图像工具和 ChatService，停止路径不会解析空响应或继续工具调用。SQLite 对象由栈对象析构顺序最终释放，日志在所有主要线程完成后再关闭。
 
@@ -1294,7 +1291,7 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 
 `ConfigSnapshotStore` 持有当前不可变 `ConfigSnapshot{SchemaConfig, RuntimeSettings}`。重载时 Store 从启动时指定的同一路径重新加载候选配置，在锁外完成读取和校验，随后生成 `ConfigDiff` 并在临界区整体替换快照；多个 reload 通过独立互斥量串行化。候选不能启动（文件打不开、JSON 解析失败，或诊断里有任何 Error/Fatal）时不发布，返回 success=false 与加载器的全部诊断，调用方继续获得旧快照。2026-11-15 之前 `reload()` 先把诊断移进结果再判 `canStart()`，“能解析但带 Error/Fatal 诊断”的候选也会被发布；L0.d 已修复（§21）。
 
-2026-11-15 起（ADR-023）`#刷新配置文件` 与 Web 配置面板（16.3 节）保存都经唯一的入口 `ConfigReloader::reload()`：它串行化整个“重载并应用”，取旧快照、调 Store 的 `reload()`，发布成功后按规则表（`Bootstrap/ConfigRules.cpp`）逐行比较新旧配置，把变化的键归为已应用（`applies` 行，应用函数把新值换进组合根的 `LiveSettings`）与需重启（`restart()` 行）两类，`#刷新配置文件` 的反馈按这两类如实生成（“配置已刷新：N 项变化，已生效 X 项。需重启才能生效 Y 项：路径…”），面板返回的 JSON 字段不变。`ConfigDiff` 只记录字段路径和影响等级，不记录 API key 或 Token 值；档位只来自规则表，实际只产生 `Dynamic` 与 `Restart`（`Rebuild` 枚举值保留、不再产生）。**现状（L2.e）**：下列键重载即生效（规则表行数与各档位键数见[卷04 §5 规则表与影响等级](tech-max/04-配置系统.md#规则表与影响等级configrulescpp-全表)）——chat 组 6 个（没手动 `#切换模型` 的用户跟随新的默认模型）、三个专用模型端点 12 个、voice 5 个（`voice.enabled` 与 `#激活语音`/`#冻结语音` 后写者生效）、memory 5 个、`web_search` 除 `provider` 外 9 个、`web_fetch` 7 个、`network.proxy`、`bot.name`/`bot.aliases`/`bot.group_chat_enabled`、affect 4 个、glance 2 个；持活值的模块从下一次操作起用新值。其余键只能重启：`schema_version`、`bot.id`、`bot.manager_id`、`chat.worker_threads`、`web_search.provider`、`storage` 2 个、communication 17 个、`webui` 4 个、`push` 7 个。`chat.top_p` 已删除（L2.e，从未送进模型请求）：旧配置里还写着它时按未知字段告警后忽略，启动、重载、面板保存照常。默认模型不在注册表里时加载与重载都不报诊断，跟随默认的用户请求按原有路径报“当前模型未注册”。
+2026-11-15 起（ADR-023）`#刷新配置文件` 与 Web 配置面板（16.3 节）保存都经唯一的入口 `ConfigReloader::reload()`：它串行化整个“重载并应用”，取旧快照、调 Store 的 `reload()`，发布成功后按规则表（`Bootstrap/ConfigRules.cpp`）逐行比较新旧配置，把变化的键归为已应用（`applies` 行，应用函数把新值换进组合根的 `LiveSettings`）与需重启（`restart()` 行）两类，`#刷新配置文件` 的反馈按这两类如实生成（“配置已刷新：N 项变化，已生效 X 项。需重启才能生效 Y 项：路径…”），面板返回的 JSON 字段不变。`ConfigDiff` 只记录字段路径和影响等级，不记录 API key 或 Token 值；档位只来自规则表，实际只产生 `Dynamic` 与 `Restart`（`Rebuild` 枚举值保留、不再产生）。**现状（L2.e）**：下列键重载即生效（规则表行数与各档位键数见[卷04 §5 规则表与影响等级](tech-max/04-配置系统.md#规则表与影响等级configrulescpp-全表)）——chat 组 6 个（没手动 `#切换模型` 的用户跟随新的默认模型）、三个专用模型端点 12 个、voice 5 个（`voice.enabled` 与 `#激活语音`/`#冻结语音` 后写者生效）、memory 5 个、`web_search` 除 `provider` 外 9 个、`web_fetch` 7 个、`network.proxy`、`bot.name`/`bot.aliases`/`bot.group_chat_enabled`、affect 4 个、glance 2 个；持活值的模块从下一次操作起用新值。其余键只能重启：`schema_version`、`bot.id`、`bot.manager_id`、`chat.worker_threads`、`web_search.provider`、`storage` 2 个、communication 17 个、`webui` 4 个。`chat.top_p` 已删除（L2.e，从未送进模型请求）：旧配置里还写着它时按未知字段告警后忽略，启动、重载、面板保存照常。默认模型不在注册表里时加载与重载都不报诊断，跟随默认的用户请求按原有路径报“当前模型未注册”。
 
 ### 16.2 配置领域
 
@@ -1311,7 +1308,6 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 | SQLite 和资源路径 | 组合根专用 `StorageRuntimeSettings`、`ResourceRuntimeSettings` |
 | 协议和传输 Profile | `TransportConfig` |
 | Web 配置面板 | `WebUiSettings`（Bootstrap 映射） |
-| 推送门 | `PushSettings`（`src/Push` 模块自有，Bootstrap 映射） |
 | 决策层（affect） | `AffectOptions`（`src/Affect` 模块自有，Bootstrap 映射；2026-11-15 L1.f 由 `Bootstrap/RuntimeSettings.h` 的 `AffectSettings` 迁来） |
 | 群聊瞥视 | `GlanceOptions`（`src/Perception` 模块自有，Bootstrap 映射；Perception 不 include Configuration，由依赖测试机检） |
 
@@ -1331,19 +1327,11 @@ Token 和 API key 接受 `{"literal": "..."}` 或 `{"from_env": "ENV_NAME"}`。�
 
 密钥边界：`maskSecrets` 按键名（`api_key` / `access_token` / `secret`）递归掩码，浏览器端永远拿不到明文和 secret 的原始结构；面板对密钥字段提供“留空保持原值”语义。鉴权复用 `BearerAuth`（常数时间比较），`/api/*` 统一要求 `webui.access_token`，面板页本身不含数据可匿名下发。`webui.enabled` 且令牌缺失时加载器发 FeatureDisabled 诊断并关闭面板；绑定非回环地址发 Warning/Security 诊断。
 
-接口契约：`GET /api/config` 返回掩码后的完整配置 JSON；`POST /api/config` 提交完整候选文档，校验失败（含上述 Type 诊断）返回 422 与诊断数组（severity/path/message，path 可映射到表单字段），成功返回 reload 的 diff 列表、影响等级计数和诊断。前端另有两道：数组文本框 JSON 解析失败时标红并回传渲染时的原值（不产出 null），`saveConfig` 见到标红字段即在横幅列出并中止、不发请求；`panel.html` 的 `ARRAY_PATHS` 登记表里的数组键（`push.allowed_groups/allowed_users`），值被写坏成 null 时仍渲染为数组，可在面板直接修复。`bot.aliases` 是单个名字字符串（2026-11-08 起，旧数组形态读取时取第一项并告警），走普通文本框。模型注册表走独立接口：`GET /api/models` 返回注册表路径、文件是否存在与掩码后的注册表（文件缺失时返回空骨架）；`POST /api/models` 提交候选注册表，经结构校验（Models 数组、模型名非空且全局唯一、端点非空、APIStandard ∈ {OpenAI, Anthropic}）后原子写回，随后调用 `ModelRegistry::reload()` 热重载进程内副本并响应 `hotReloaded`（写盘成功但重载失败时为 `false`，旧表继续服务，需重启恢复）。另有面板代理的 `POST /api/models/available`：入参 `{api_endpoint, APIStandard, index?, api_key?}`，密钥明文优先、掩码/缺省时按 `index` 从已存注册表回退；`ModelCatalog::deriveModelsUrl` 从对话端点推导列表地址（去结尾 `/chat/completions` 或 `/messages` 拼 `/models`），curl 短超时外呼（仅 http/https、限响应大小），上游失败 502 带原因，成功返回去重排序的 `{models[]}`——该接口只读端点、不写任何文件。`POST /api/models/check-vision` 同理代理视觉探测：向指定模型发 1x1 图片多模态请求，响应分类为 `vision`/`no-vision`/`unknown` 三态（失败不算"不支持"，`detail` 带原因），恒 200 返回。`webui` 节自身四个字段在规则表中均为 `restart()`。保存成功后的重载经注入的 `ConfigReloader`（与 `#刷新配置文件` 同一入口，面板只持 `ConfigSnapshotStore` 的 const 引用）。`GET /api/config/effects`（2026-11-15 L2.e）按产品规则表逐键返回生效方式 `{"effects": {路径: "applies" | "restart"}}`，面板先取它再渲染：字段说明末尾写“保存后立即生效”或“需重启生效”，分区里的键一致时分区说明补一句；页面里的说明表不再手写生效方式（`ConfigPanelServerTests` 机检“重启”“生效”不出现在说明表里、`FIELD_HINTS` 的路径都对得上规则表）。保存后的通知按 `counts` 写“N 项已生效，M 项需重启后生效”，与规则表同源；重载失败时写“尚未生效”。旧配置里残留的 `chat.top_p` 面板不显示（`HIDDEN_KEYS`），保存后随收集从文件里消失。
+接口契约：`GET /api/config` 返回掩码后的完整配置 JSON；`POST /api/config` 提交完整候选文档，校验失败（含上述 Type 诊断）返回 422 与诊断数组（severity/path/message，path 可映射到表单字段），成功返回 reload 的 diff 列表、影响等级计数和诊断。前端另有两道：数组文本框 JSON 解析失败时标红并回传渲染时的原值（不产出 null），`saveConfig` 见到标红字段即在横幅列出并中止、不发请求。`bot.aliases` 是单个名字字符串（2026-11-08 起，旧数组形态读取时取第一项并告警），走普通文本框。模型注册表走独立接口：`GET /api/models` 返回注册表路径、文件是否存在与掩码后的注册表（文件缺失时返回空骨架）；`POST /api/models` 提交候选注册表，经结构校验（Models 数组、模型名非空且全局唯一、端点非空、APIStandard ∈ {OpenAI, Anthropic}）后原子写回，随后调用 `ModelRegistry::reload()` 热重载进程内副本并响应 `hotReloaded`（写盘成功但重载失败时为 `false`，旧表继续服务，需重启恢复）。另有面板代理的 `POST /api/models/available`：入参 `{api_endpoint, APIStandard, index?, api_key?}`，密钥明文优先、掩码/缺省时按 `index` 从已存注册表回退；`ModelCatalog::deriveModelsUrl` 从对话端点推导列表地址（去结尾 `/chat/completions` 或 `/messages` 拼 `/models`），curl 短超时外呼（仅 http/https、限响应大小），上游失败 502 带原因，成功返回去重排序的 `{models[]}`——该接口只读端点、不写任何文件。`POST /api/models/check-vision` 同理代理视觉探测：向指定模型发 1x1 图片多模态请求，响应分类为 `vision`/`no-vision`/`unknown` 三态（失败不算"不支持"，`detail` 带原因），恒 200 返回。`webui` 节自身四个字段在规则表中均为 `restart()`。保存成功后的重载经注入的 `ConfigReloader`（与 `#刷新配置文件` 同一入口，面板只持 `ConfigSnapshotStore` 的 const 引用）。`GET /api/config/effects`（2026-11-15 L2.e）按产品规则表逐键返回生效方式 `{"effects": {路径: "applies" | "restart"}}`，面板先取它再渲染：字段说明末尾写“保存后立即生效”或“需重启生效”，分区里的键一致时分区说明补一句；页面里的说明表不再手写生效方式（`ConfigPanelServerTests` 机检“重启”“生效”不出现在说明表里、`FIELD_HINTS` 的路径都对得上规则表）。保存后的通知按 `counts` 写“N 项已生效，M 项需重启后生效”，与规则表同源；重载失败时写“尚未生效”。旧配置里残留的 `chat.top_p` 面板不显示（`HIDDEN_KEYS`），保存后随收集从文件里消失。
 
-### 16.4 推送门（Push Door，契约草案）
+### 16.4 推送门（已移除）
 
-> **2026-10-25 起暂时搁置**：`main.cpp` 中推送门运行时接线（头文件、`PushDelivery` 构造、`PushServer` 线程启动）已用 `#if 0` 停用，进程不会监听 `push.port`。`src/Push/` 模块、测试与 `push` 配置节保留以便恢复；当前即使 `push.enabled=true` 也不会启动门，且不阻断启动。恢复时移除 `main.cpp` 的三处 `#if 0` 即可。
-
-推送门是 Klein 的自有外置投递契约（**草案状态**，转正条件与三条窄腰纪律见 `AGENTS.md`；转正要求 ≥2 真实消费者 + 一次未破坏契约的扩展）：外部脚本以 HTTP POST 把「目标 + 类型化内容块」递进来，Klein 以自己的出站管线投递——消息是「她说的」，不是通知机器人。模块 `src/Push/` 三个组件：
-
-- **`PushDelivery`（接缝，边界规则唯一执行点）**：目标白名单（`allowed_groups`/`allowed_users`，fail-closed）、按目标滑动小时窗频率帽（`max_per_hour`）、内容大小上限（text 4KB / image base64 6MB）、人格润色（`replyInCharacter`，管理员会话装配人格，与话题会话同源；渲染失败或 `skip_render` 时兜底原文直发，与提醒线程同语义）。任何一项校验失败整次原子拒绝，不产生部分投递。阶段 2 的 MCP 门（`poll_due_tasks` 约定 + `tools/call` 内容翻译）将把结果送入同一个 `deliver()`——两门共享接缝与边界规则，不在接缝之外另写一套校验/润色/投递。
-- **`PushServer`（HTTP 门）**：唯一路由 `POST /push`，Bearer 鉴权（常数时间比较；独立令牌，不复用面板令牌），payload 上限 10MB；生命周期与 `ConfigPanelServer` 同款（独立线程 + 200ms 看门狗 + 先 bind 成功再报启动 + 监听失败 10 秒重试，失败日志带 `bind:port`）。错误语义：400 坏 JSON；422 缺字段/未知内容类型（响应携带 `supported: ["text","image"]` 能力声明，向后兼容地扩容）；403 白名单外目标；413 内容超限；429 频率帽；200 表示「已受理进队列」，不等于已送达（业务投递无对账，与聊天路径一致）。
-- **配置节 `push`**（字段表见卷04 §1.13）：语义与 webui 镜像——令牌缺失或白名单为空时 FeatureDisabled 降级关闭而非阻断启动；全部键为 Restart 级；骨架默认关闭。
-
-内容块契约与 MCP `tools/call` 的 content blocks 同构（语法只认 `type`/`data`，语义永远住在调用方）：text 用 `data`，image 用 `data_base64`，voice 为阶段 2 预留（base64 → 临时文件 → `VoiceMessage`，复用语音附件清理）。扩容纪律：新增内容类型 = 接缝加一个映射分支 + `supported` 清单更新 + 一条测试，契约形状不变。
+推送门（外部脚本经 HTTP 投递消息的入口）曾作为契约草案引入，自 2026-10-25 起运行时搁置；2026-12-09 起从主干移除（Issue #14）：`src/Push/` 模块与测试、`push` 配置节、规则表条目、首跑骨架/示例与面板字段一并删除。老配置里残留的 `push` 段按顶层未知字段发一条 Warning/Unknown（路径 `$.push`）后忽略，启动与重载照常。以后若需外部投递入口，另立契约，不原样恢复。
 
 ### 16.5 运行目录
 
@@ -1435,7 +1423,6 @@ KleinBot/
 - 群消息默认需要 @ 机器人，降低误触发；
 - 管理命令在注册层层校验管理员 QQ；
 - Web 配置面板默认仅绑定回环地址，`/api/*` 使用常数时间 Bearer 校验，密钥值以掩码哨兵下发且写回统一经过完整校验与原子替换；
-- 推送门默认仅绑定回环地址，独立 Bearer 令牌 + 目标白名单 + 按目标频率帽 + 内容大小上限，全部在 `PushDelivery` 接缝处强制；令牌缺失或白名单为空时功能整体关闭（fail-closed）——**该门自 2026-10-25 起运行时搁置，见 §16.4**；
 - WebSocket 断线后等待并重连，避免忙循环；
 - WebSocket Token 不写入连接成功或认证失败日志；
 - 退出时等待工作线程，避免数据库和服务对象被提前析构。

@@ -31,11 +31,6 @@
 #include "Application/TypingIndicator.h"
 #include "Event/FriendRequestNotifier.h"
 #include "WebUI/ConfigPanelServer.h"
-// 推送门暂时搁置（2026-10-25）：保留 src/Push 模块与测试，恢复时移除 #if 0。
-#if 0
-#include "Push/PushDelivery.h"
-#include "Push/PushServer.h"
-#endif
 #include "Affect/BaselinePolicy.h"
 #include "Affect/DecisionRecorder.h"
 #include "Affect/DecisionStore.h"
@@ -269,7 +264,7 @@ void resourceCleanup(std::atomic<bool> &running, KeyedTaskScheduler &messageWork
 					 GlanceService &glanceService, MemoryService &memoryService,
 					 affect::ReflectionService &reflectionService,
 					 std::thread &timingThread, std::thread &transportThread,
-					 std::thread &panelThread, std::thread &pushThread)
+					 std::thread &panelThread)
 {
 	running.store(false);
 	LOG_INFO("正在停止消息执行器并等待活动任务退出...");
@@ -302,11 +297,6 @@ void resourceCleanup(std::atomic<bool> &running, KeyedTaskScheduler &messageWork
 	{
 		LOG_INFO("正在等待配置面板线程退出...");
 		panelThread.join();
-	}
-	if (pushThread.joinable())
-	{
-		LOG_INFO("正在等待推送门线程退出...");
-		pushThread.join();
 	}
 	LOG_INFO("资源回收完成，Klein 已安全退出");
 }
@@ -678,14 +668,6 @@ int main(int argc, char **argv)
 	DeliveryReceiptRegistry deliveryReceipts(&receiptFanout);
 	// 决策记录器始终在扇出里：决策库没打开过时它对回执 no-op
 	receiptFanout.addSink(&decisionRecorder);
-	// 推送门暂时搁置（2026-10-25）：接缝构造一并停用，恢复时移除 #if 0。
-#if 0
-	// 推送门接缝：润色器以管理员会话装配人格（与话题会话同源），失败由接缝兜底直发
-	PushDelivery pushDelivery(settings.push, messageSender,
-							  [&chatService, personaSourceId = settings.bot.managerId](
-								  const std::string &prompt)
-		{ return chatService.replyInCharacter(personaSourceId, prompt); });
-#endif
 	OneBotEventDecoder oneBotEventDecoder;
 	OneBotMessageEncoder oneBotMessageEncoder;
 	// API 通道（T1 echo 关联）：WS 模式共用 WebSocketApiChannel，HTTP 模式用同步 HttpApiChannel
@@ -954,17 +936,6 @@ int main(int argc, char **argv)
 			std::ref(models), groupListService.get(), std::cref(running), &activeApiChannel);
 	}
 
-	// 推送门暂时搁置（2026-10-25）：保留空线程对象供清理链复用，不再启动 HTTP 门。
-	std::thread pushThread;
-#if 0
-	if (settings.push.enabled)
-	{
-		pushThread = std::thread(
-			PushServer::run,
-			settings.push, std::ref(pushDelivery), std::cref(running));
-	}
-#endif
-
 	// 入站连发合并（R2.2，私聊范围）：纯文本私聊连发先攒桶，静默 1.5s / 满 5 条 / 首条后 10s
 	// 整桶放行；命令、图片/附件、群聊与事件直通（先放行同用户已攒的桶，保证顺序）。
 	// 一个 Burst 提交为该用户 lane 上的一个任务，任务内逐条处理、逐条回复（N 进 N 出），
@@ -1025,7 +996,7 @@ int main(int argc, char **argv)
 	}
 
 	resourceCleanup(running, messageWorkers, glanceService, memoryService, reflectionService,
-					timingThread, transportThread, panelThread, pushThread);
+					timingThread, transportThread, panelThread);
 	Log::getInstance().shutdown();
 
 	return 0;
