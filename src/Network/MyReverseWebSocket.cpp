@@ -5,6 +5,8 @@
 
 #include <boost/system/system_error.hpp>
 
+#include <sstream>
+
 namespace
 {
 bool waitForReconnect(const std::atomic<bool> &running, std::chrono::seconds duration)
@@ -113,13 +115,18 @@ void MyReverseWebSocket::connectReverseWebSocket(
                     beast::http::request<beast::http::string_body> request;
                     beast::error_code requestError;
                     bool requestCompleted = false;
+                    // 只给读升级请求这一段加时限：协议端连上后不发数据、或只发半截
+                    // 请求头时，不能让监听器唯一的服务位被无限占住。
+                    const auto handshakeDeadline =
+                        std::chrono::steady_clock::now() + config.handshakeTimeout;
                     beast::http::async_read(socket, requestBuffer, request,
                         [&](beast::error_code error, std::size_t) {
                             requestError = error;
                             requestCompleted = true;
                         });
 
-                    while (running.load() && !requestCompleted)
+                    while (running.load() && !requestCompleted &&
+                           std::chrono::steady_clock::now() < handshakeDeadline)
                     {
                         ioc.run_for(std::chrono::milliseconds(100));
                         ioc.restart();
@@ -127,11 +134,28 @@ void MyReverseWebSocket::connectReverseWebSocket(
 
                     if (!running.load())
                     {
+                        // 先 close 再 run：close 会取消挂起的读，回调里再发起的读也会立刻
+                        // 以 bad_descriptor 失败；反过来（先 run）可能卡在没人取消的读上。
                         beast::error_code ignoredError;
-                        socket.cancel(ignoredError);
-                        ioc.run();
                         socket.close(ignoredError);
+                        ioc.run();
                         break;
+                    }
+
+                    // 握手读超时：同样先 close 再 run（理由同上），把回调跑完再回到内层
+                    // 循环接下一个连接；不抛给外层，避免为此重建监听器。
+                    if (!requestCompleted)
+                    {
+                        beast::error_code ignoredError;
+                        socket.close(ignoredError);
+                        ioc.run();
+                        std::ostringstream timeoutSeconds;
+                        timeoutSeconds << std::chrono::duration<double>(config.handshakeTimeout)
+                                              .count();
+                        LOG_WARNING("WebSocket（客户端模式）握手在 " + timeoutSeconds.str() +
+                                    " 秒内未完成（监听 " + endpoint +
+                                    "），已断开该连接，继续监听");
+                        continue;
                     }
 
                     if (requestError)

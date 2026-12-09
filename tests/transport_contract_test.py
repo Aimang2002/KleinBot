@@ -230,6 +230,29 @@ def assert_listener_survives_failed_connections(port):
             leftover = b""
         assert leftover == b"", leftover
 
+    # 防的是读升级请求没有时限：沉默与半截请求头的连接会一直占住唯一的服务位，后续连接永远排不上。
+    idle = connect_with_retry(port)
+    with idle:
+        idle.settimeout(2)
+        started = time.monotonic()
+        assert_rejected(port)
+        elapsed = time.monotonic() - started
+        assert elapsed < 3, f"listener stalled {elapsed:.2f}s on a silent connection"
+        try:
+            leftover = idle.recv(1)
+        except ConnectionResetError:
+            leftover = b""
+        assert leftover == b"", leftover
+
+    half_request = connect_with_retry(port)
+    with half_request:
+        half_request.settimeout(2)
+        half_request.sendall(b"GET /onebot HTTP/1.1\r\nHost: x\r\n")
+        started = time.monotonic()
+        assert_rejected(port)
+        elapsed = time.monotonic() - started
+        assert elapsed < 3, f"listener stalled {elapsed:.2f}s on a partial request"
+
 
 def run_reverse(driver):
     port = free_port()
@@ -249,7 +272,7 @@ def run_reverse(driver):
         elapsed = time.monotonic() - started
         with connection:
             assert response.startswith("HTTP/1.1 101"), response
-            assert elapsed < 2, f"listener stalled {elapsed:.2f}s after a non-HTTP connection"
+            assert elapsed < 2, f"listener stalled {elapsed:.2f}s after the failed connections above"
             assert_action(json.loads(receive_websocket_frame(connection)))
             connection.sendall(websocket_frame(json.dumps(EVENT), masked=True))
             assert_driver_result(process, "reverse_websocket")

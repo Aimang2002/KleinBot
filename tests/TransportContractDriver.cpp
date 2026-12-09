@@ -50,6 +50,8 @@ int main(int argc, char **argv)
         config.reverseWebSocket.bindPort = static_cast<unsigned short>(std::stoul(primaryPort));
         config.reverseWebSocket.path = "/onebot";
         config.reverseWebSocket.authToken = "contract-token";
+        // 契约测试要覆盖沉默/半截请求头，把读升级请求的时限调短，免得等满 10 秒
+        config.reverseWebSocket.handshakeTimeout = std::chrono::milliseconds(500);
     }
     else if (mode == "http" && argc >= 4)
     {

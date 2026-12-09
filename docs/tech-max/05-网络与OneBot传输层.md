@@ -106,7 +106,7 @@ while (running) {                                        // 一个监听周期
             acceptor.async_accept(socket)（泵 acceptorIoc，100ms 一拍；停止时 cancel+close 后退出两层循环）
             accept 出错 → throw，交给外层重建监听
             try {
-                async_read HTTP 升级请求（泵 ioc，同样可取消）
+                async_read HTTP 升级请求（泵 ioc，同样可取消；默认 10 秒截止，超时先关连接（关即取消读）再排干 ioc，然后 continue）
                 ① Bearer 校验：isAuthorized 不匹配 → 写 401 (WWW-Authenticate: Bearer) → 关连接 → Warning → continue
                 ② 路径校验：request.target() != path → 404 → Warning → continue
                 websocket::stream ws{move(socket)}; ws.accept(request);     // 完成 WS 升级
@@ -128,7 +128,7 @@ while (running) {                                        // 一个监听周期
 
 **io_context 生命周期**：acceptor 用自己的长寿命 io_context，每个连接仍用新的 io_context 构造 socket（Asio 允许 accept 到属于另一个执行上下文的 socket）。读请求和会话循环（§2）的回调按引用捕获局部变量，连接异常退出时可能留下已取消、未执行的回调；连接作用域结束时它的 io_context 一并析构，这些回调只被销毁、不被调用。若与 acceptor 共用一个长寿命 io_context，它们会在下一个连接的 `run_for` 里对着已销毁的变量执行。
 
-细节：鉴权先于路径（401 优先于 404）；`Server: KleinBot` 响应头；keep_alive(false)。`bind()` 抛 `address_in_use` 时单独走一条日志，明确写出被占用的 `bind:port` 并提示协议端服务器模式与 Klein 监听不能共用同一地址；该分支仍保持 10 秒重试，不退出进程。停止（`running=false`）时取消等待中的 accept 或请求读取、关闭后退出；会话中途停止由会话循环自行取消收尾。握手阶段没有超时，见 §10。
+细节：鉴权先于路径（401 优先于 404）；`Server: KleinBot` 响应头；keep_alive(false)。`bind()` 抛 `address_in_use` 时单独走一条日志，明确写出被占用的 `bind:port` 并提示协议端服务器模式与 Klein 监听不能共用同一地址；该分支仍保持 10 秒重试，不退出进程。停止（`running=false`）时取消等待中的 accept 或请求读取、关闭后退出；会话中途停止由会话循环自行取消收尾。读升级请求有时限（代码默认 10 秒，不是配置键，见 §10）：超时先关闭该连接（关闭即取消挂起的读，回调里再发起的读也会立刻失败）、把回调跑完、记 Warning，然后继续接下一个，不重建监听器。
 
 ## 5. HTTP 传输（OneBotHttpTransport.cpp）
 
@@ -278,7 +278,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | 边界 | 说明 |
 | --- | --- |
 | 业务出站无重试无对账 | 投递离队后失败即丢（HTTP sender 记日志；WS 写失败断线重连但那条消息已消费）；API 通道（§9）有对账，但业务投递不走它 |
-| 客户端模式单连接 | 同一时刻只服务一个连接：监听器常驻，会话期间第二个协议端连上来只会滞留内核 backlog，当前连接结束后按序被接受（不再因 acceptor 析构被重置）。握手阶段无超时：连上不发数据的连接会占住唯一的服务位，直到对端断开或进程停止 |
+| 客户端模式单连接 | 同一时刻只服务一个连接：监听器常驻，会话期间第二个协议端连上来只会滞留内核 backlog，当前连接结束后按序被接受（不再因 acceptor 析构被重置）。读升级请求有时限（代码默认 10 秒，不是配置键）：连上不发数据、或只发半截请求头的连接会在时限到时被断开，监听器随即服务下一个 |
 | 入站多图简化 | 一条消息多张图只留最后一张的 URL |
 | 事件服务明文 HTTP | 无 TLS；公网部署须由反向代理终止 TLS |
 | 心跳/notice/request 进队列 | decode 只滤 meta_event；notice/request 进入队列后在 `workingThread` 交给 `EventRouter` 路由（v2.4.1 起，无订阅者静默丢弃） |
@@ -298,7 +298,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | `src/Network/WebSocketHead.h` | Boost.Beast/Asio 统一 include 与命名空间别名 |
 | `src/Network/OneBotWebSocketSession.h/.cpp` | 共享 WS 会话循环 |
 | `src/Network/MyWebSocket.h/.cpp` | 服务器模式（Klein 作为客户端连出）+ 5s 重连 |
-| `src/Network/MyReverseWebSocket.h/.cpp` | 客户端模式（Klein 作为服务端监听）+ 401/404 + 常驻监听（仅监听失败时 10s 后重建） |
+| `src/Network/MyReverseWebSocket.h/.cpp` | 客户端模式（Klein 作为服务端监听）+ 401/404 + 读升级请求超时 + 常驻监听（仅监听失败时 10s 后重建） |
 | `src/Network/OneBotHttpTransport.h/.cpp` | API sender + 事件服务 |
 | `src/Network/DeliveryReceiptRegistry.h/.cpp` | 业务投递回执：echo 高段分配、超时/断连按 unknown 兑现、sink 扇出 |
 | `src/Network/BearerAuth.h/.cpp` | Bearer 构造/常数时间校验 |

@@ -1,6 +1,7 @@
 #ifndef TRANSPORT_CONFIG_H
 #define TRANSPORT_CONFIG_H
 
+#include <chrono>
 #include <cstddef>
 #include <string>
 
@@ -25,6 +26,8 @@ struct ReverseWebSocketConfig
     unsigned short bindPort = 0;
     std::string path = "/";
     std::string authToken;
+    // 读完 WebSocket 升级请求的时限；代码默认值，不是配置键（测试驱动会把它调短）
+    std::chrono::milliseconds handshakeTimeout{10000};
 };
 
 struct HttpTransportConfig
