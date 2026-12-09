@@ -52,6 +52,21 @@ std::string libcVersion()
     return "N/A";
 }
 
+std::string versionString()
+{
+    return KLEINBOT_VERSION_STRING;
+}
+
+std::string gitHash()
+{
+    return KLEINBOT_GIT_HASH;
+}
+
+std::string buildType()
+{
+    return KLEINBOT_BUILD_TYPE;
+}
+
 std::string summary()
 {
     // 标签按显示宽度对齐（中文与全角冒号占 2 个半角宽，KleinBot版本：共 14 个半角宽，

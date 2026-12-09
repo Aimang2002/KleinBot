@@ -71,6 +71,8 @@ cmake --preset linux-release
 cmake --build --preset linux-release
 ```
 
+Linux 预设默认 4 路并行编译；装了 ccache 时 configure 会自动启用（`-DKLEINBOT_USE_CCACHE=OFF` 可关闭）。
+
 产物：`build/linux-release/KleinBot`（文件名不含版本号，版本与构建信息用 `--version` 查看）
 
 ### Windows

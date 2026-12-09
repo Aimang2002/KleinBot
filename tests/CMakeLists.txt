@@ -97,7 +97,8 @@ target_compile_features(kleinbot_tests PRIVATE cxx_std_17)
 target_compile_features(transport_contract_driver PRIVATE cxx_std_17)
 
 include(GoogleTest)
-gtest_discover_tests(kleinbot_tests)
+# 编译后不再立即运行测试程序列清单，改在 ctest 启动时收集，省掉每次编译末尾那一步
+gtest_discover_tests(kleinbot_tests DISCOVERY_MODE PRE_TEST)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)

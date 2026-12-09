@@ -95,6 +95,8 @@ cmake ..
 make
 ~~~
 
+If `ccache` is installed, CMake uses it automatically for compilation; pass `-DKLEINBOT_USE_CCACHE=OFF` to disable it.
+
 
 
 ## 3. Resources

@@ -1356,11 +1356,11 @@ build/
 
 `#帮助` 的文本硬编码于 `src/Command/HelpText.h`（独立文件，不混入命令逻辑），随源码编译进可执行文件；TTS 音频写入系统临时目录（`temp_directory_path()/kleinbot/`，Linux 为 `/tmp/kleinbot/`、Windows 为 `%TEMP%\kleinbot\`），由 transport 层在投递落定后删除，不再进入 `source/`。
 
-可执行文件名固定为 `KleinBot`（Debug 构建的输出名为 `KleinBot_debug`），版本号、架构与短哈希不进文件名，统一通过 `--version` 查询。版本号唯一来源是 `CMakeLists.txt` 的 `project(KleinBot VERSION ...)`；`cmake/RefreshVersion.cmake` 在 configure 时和每次构建时重新生成 `generated/KleinVersion.h`，内容不变不落盘，因此哈希未变不会触发重编，commit 后也无需手动重新 configure。头文件提供 `KLEINBOT_VERSION`、`KLEINBOT_VERSION_STRING`（渠道后缀由 `KLEINBOT_VERSION_SUFFIX` 缓存变量控制，正式版置空）、`KLEINBOT_GIT_HASH`、`KLEINBOT_ARCH`、`KLEINBOT_BUILD_TYPE`、`KLEINBOT_COMPILER` 六个宏；构建时间使用 `__DATE__`/`__TIME__` 编译期宏（由 `VersionInfo::formatBuildTime` 重排为 `YYYY-MM-DD HH:MM:SS`），不进头文件，避免每次构建触发重编。
+可执行文件名固定为 `KleinBot`（Debug 构建的输出名为 `KleinBot_debug`），版本号、架构与短哈希不进文件名，统一通过 `--version` 查询。版本号唯一来源是 `CMakeLists.txt` 的 `project(KleinBot VERSION ...)`；`cmake/RefreshVersion.cmake` 在 configure 时和每次构建时重新生成 `generated/KleinVersion.h`，内容不变不落盘，因此哈希未变不会触发重编，commit 后也无需手动重新 configure。头文件提供 `KLEINBOT_VERSION`、`KLEINBOT_VERSION_STRING`（渠道后缀由 `KLEINBOT_VERSION_SUFFIX` 缓存变量控制，正式版置空）、`KLEINBOT_GIT_HASH`、`KLEINBOT_ARCH`、`KLEINBOT_BUILD_TYPE`、`KLEINBOT_COMPILER` 六个宏；只有 `src/Version/VersionInfo.cpp` 直接包含这个生成头（`tests/VersionInfoTests.cpp` 为校验宏本身保留包含），启动日志、帮助文本与面板改经 `VersionInfo::versionString()` / `gitHash()` / `buildType()` 取用，短哈希变化只重编这一个编译单元；构建时间使用 `__DATE__`/`__TIME__` 编译期宏（由 `VersionInfo::formatBuildTime` 重排为 `YYYY-MM-DD HH:MM:SS`），不进头文件，避免每次构建触发重编。
 
 短哈希取 `git rev-parse --short HEAD`；存在已跟踪文件的未提交修改时（`git diff-index --quiet HEAD --` 检测，未跟踪文件不算）追加 `-dirty`；无 git 环境回退为 `unknown`。架构由 `CMAKE_SYSTEM_PROCESSOR` 归一化得出（`x86_64`/`i686`/`arm64`/`arm`），该变量为空的手动交叉配置回退到编译器 `-dumpmachine` 三元组前缀。
 
-`--version` / `-V` 命令行参数打印版本号、git 提交、构建时间、构建类型、编译器、运行时 libc 版本与架构后直接退出，不初始化配置与网络；libc 版本在 glibc 环境下经 `gnu_get_libc_version()` 运行时查询（反映实际运行环境而非构建机），其他平台显示 `N/A`。实现位于 `src/Version/VersionInfo`，启动日志与帮助文本的版本行统一消费同一组宏，源码不手写版本字符串。源码使用带 `CONFIGURE_DEPENDS` 的 glob 收集，CMake 会在构建阶段检查新增或删除的 `.cpp`。
+`--version` / `-V` 命令行参数打印版本号、git 提交、构建时间、构建类型、编译器、运行时 libc 版本与架构后直接退出，不初始化配置与网络；libc 版本在 glibc 环境下经 `gnu_get_libc_version()` 运行时查询（反映实际运行环境而非构建机），其他平台显示 `N/A`。实现位于 `src/Version/VersionInfo`，启动日志、帮助文本与面板的版本行统一经 `VersionInfo` 的访问函数消费同一组宏，源码不手写版本字符串。源码使用带 `CONFIGURE_DEPENDS` 的 glob 收集，CMake 会在构建阶段检查新增或删除的 `.cpp`。
 
 Windows 当前正式支持带 POSIX 线程模型的 MinGW-w64，并通过 `windows-mingw-debug`、`windows-mingw-release` 公共 Preset 构建。Windows 默认启用 `KLEINBOT_USE_BUNDLED_DEPS`：使用仓库内经 `bcp asio beast` 生成的 Boost 1.91.0 最小头文件归档，配置阶段下载并校验 SQLite 3.53.3 amalgamation 和 curl 8.21.0 源码，curl 只启用 HTTP/HTTPS 并使用 Schannel。Release 默认静态链接 MinGW 的 GCC、C++ 和 pthread 运行时，最终 EXE 只保留 Windows 系统 DLL 依赖。
 
@@ -2042,6 +2042,8 @@ Linux 发布构建：
 cmake --preset linux-release
 cmake --build --preset linux-release
 ```
+
+Linux 预设的 buildPreset 默认 `jobs: 4`；配置阶段检测到 ccache 时会自动用于 C/C++ 编译（`-DKLEINBOT_USE_CCACHE=OFF` 可关闭），找不到时照常构建、只打一条 STATUS 提示。
 
 Windows MinGW 发布构建：
 

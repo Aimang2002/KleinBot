@@ -14,7 +14,7 @@ using json = nlohmann::json;
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupListService.h"
 #include "WebUI/ConfigPanelServer.h"
-#include "KleinVersion.h"
+#include "Version/VersionInfo.h"
 #include "../Library/httplib/httplib.h"
 
 #include <chrono>
@@ -1171,8 +1171,8 @@ TEST_F(PanelServerFixture, GetBotInfoReturnsVersionAndLoginInfo)
     EXPECT_EQ(body["connected"], true);
     EXPECT_EQ(body["user_id"], 123456);
     EXPECT_EQ(body["nickname"], "Klein");
-    EXPECT_EQ(body["version"], KLEINBOT_VERSION_STRING);
-    EXPECT_EQ(body["git_hash"], KLEINBOT_GIT_HASH);
+    EXPECT_EQ(body["version"], VersionInfo::versionString());
+    EXPECT_EQ(body["git_hash"], VersionInfo::gitHash());
     EXPECT_TRUE(body["uptime_seconds"].is_number());
     // 实现端未返回签名字段 → 省略该键（"签名如果有的话"）
     EXPECT_FALSE(body.contains("signature"));
@@ -1189,7 +1189,7 @@ TEST_F(PanelServerFixture, GetBotInfoWithoutChannelDegradesGracefully)
     EXPECT_EQ(body["connected"], false);
     EXPECT_FALSE(body.contains("user_id"));
     EXPECT_FALSE(body.contains("nickname"));
-    EXPECT_EQ(body["version"], KLEINBOT_VERSION_STRING);
+    EXPECT_EQ(body["version"], VersionInfo::versionString());
 }
 
 // 观察通道状态端点：总开关与单群监控直接落库并即时生效（不再走配置）

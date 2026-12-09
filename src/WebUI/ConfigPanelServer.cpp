@@ -8,8 +8,8 @@
 #include "../Network/OneBotApiChannel.h"
 #include "../Network/TransportConfig.h"
 #include "../Perception/GroupListService.h"
+#include "../Version/VersionInfo.h"
 #include "../../Library/httplib/httplib.h"
-#include "KleinVersion.h"
 
 #include <algorithm>
 #include <chrono>
@@ -297,9 +297,9 @@ json buildBotInfoResponse(const ConfigSnapshotStore &store, OneBotApiChannel *ap
     const RuntimeSettings &settings = store.current()->runtime;
 
     json response = {
-        {"version", KLEINBOT_VERSION_STRING},
-        {"git_hash", KLEINBOT_GIT_HASH},
-        {"build_type", KLEINBOT_BUILD_TYPE},
+        {"version", VersionInfo::versionString()},
+        {"git_hash", VersionInfo::gitHash()},
+        {"build_type", VersionInfo::buildType()},
         {"uptime_seconds",
          std::chrono::duration_cast<std::chrono::seconds>(uptime).count()},
         {"transport", transportModeName(settings.transport.mode)},

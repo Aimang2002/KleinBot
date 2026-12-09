@@ -3,7 +3,8 @@
 
 /*
  *  #帮助 的正文：硬编码编译进可执行文件，独立成文件避免大段文字混入命令逻辑。
- *  版本行不在此处：HelpCommand 运行时从 CMake 生成的 KleinVersion.h 拼接，
+ *  版本行不在此处：HelpCommand 运行时经 VersionInfo 取版本串拼接
+ *  （VersionInfo.cpp 消费 CMake 生成的 KleinVersion.h），
  *  版本号唯一来源是 CMakeLists.txt 的 project(... VERSION ...)。
  */
 inline constexpr const char *kHelpText = R"(欢迎使用克莱茵QQ机器人，当前支持的功能有：

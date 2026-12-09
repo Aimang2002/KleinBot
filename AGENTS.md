@@ -75,7 +75,7 @@ KleinBot is a C++17 QQ bot built with CMake. Core source lives in `src/`, groupe
 
 ## Build, Test, and Development Commands
 
-Prefer committed CMake Presets rather than developer-specific paths.
+Prefer committed CMake Presets rather than developer-specific paths. The Linux presets build with 4 parallel jobs. If `ccache` is installed, configure uses it automatically; pass `-DKLEINBOT_USE_CCACHE=OFF` to disable it.
 
 Linux Debug and tests:
 

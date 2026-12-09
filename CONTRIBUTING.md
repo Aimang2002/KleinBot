@@ -35,6 +35,8 @@ cmake --build --preset linux-debug
 ctest --preset linux-debug
 ```
 
+Linux 预设默认 4 路并行；装了 ccache 会自动启用（`-DKLEINBOT_USE_CCACHE=OFF` 关闭）。
+
 只跑一组测试：
 
 ```bash

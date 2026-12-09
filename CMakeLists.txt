@@ -1,6 +1,31 @@
 cmake_minimum_required(VERSION 3.21)
 project(KleinBot VERSION 2.4.2 LANGUAGES C CXX)
 
+# ccache 按预处理内容命中缓存：切分支、打补丁或重新 configure 后，没变的文件直接复用
+# 上次的编译结果，不必重编。找不到 ccache 或 -DKLEINBOT_USE_CCACHE=OFF 时照常构建。
+option(KLEINBOT_USE_CCACHE "Use ccache to speed up rebuilds when available" ON)
+if(KLEINBOT_USE_CCACHE)
+    # find_program 的结果会记进缓存；装过又卸掉时缓存里的路径已失效，
+    # 先清掉重新找，避免拿一个不存在的启动器去编译
+    if(CCACHE_EXECUTABLE AND NOT EXISTS "${CCACHE_EXECUTABLE}")
+        unset(CCACHE_EXECUTABLE CACHE)
+    endif()
+    find_program(CCACHE_EXECUTABLE ccache)
+    if(NOT CCACHE_EXECUTABLE)
+        message(STATUS "未找到 ccache，跳过 ccache 加速（构建照常进行）")
+    elseif(CMAKE_C_COMPILER_LAUNCHER OR CMAKE_CXX_COMPILER_LAUNCHER)
+        # 命令行显式指定的 launcher 优先，不覆盖
+        message(STATUS "已使用命令行指定的编译器启动器，跳过 ccache")
+    else()
+        set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_EXECUTABLE}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_EXECUTABLE}")
+        # 把 ccache 本身登记为配置依赖：之后它被卸掉时，下一次构建会自动重新配置、
+        # 改回直接调用编译器，而不是因为启动器不存在而编译失败
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CCACHE_EXECUTABLE}")
+        message(STATUS "ccache 已启用：${CCACHE_EXECUTABLE}")
+    endif()
+endif()
+
 # 版本号唯一来源：上方的 project(... VERSION ...)；渠道后缀单独控制，
 # 发布正式版时 -DKLEINBOT_VERSION_SUFFIX="" 或改默认值即可，无需动源码
 set(KLEINBOT_VERSION_SUFFIX "_betaVersion" CACHE STRING "版本渠道后缀，正式版置空")

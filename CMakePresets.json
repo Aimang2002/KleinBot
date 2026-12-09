@@ -55,12 +55,12 @@
     {
       "name": "linux-debug",
       "configurePreset": "linux-debug",
-      "jobs": 2
+      "jobs": 4
     },
     {
       "name": "linux-release",
       "configurePreset": "linux-release",
-      "jobs": 2
+      "jobs": 4
     },
     {
       "name": "windows-mingw-debug",

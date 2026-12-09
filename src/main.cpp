@@ -97,7 +97,6 @@
 #include "Memory/GroupCard.h"
 #include "Memory/PersonCard.h"
 #include "utils/KeyedTaskScheduler.h"
-#include "KleinVersion.h"
 
 namespace
 {
@@ -322,7 +321,7 @@ void init(int schemaVersion)
 			  << Klein_logo << "\n"
 			  << "\033[0m" << std::endl; // 显示logo
 
-	LOG_INFO("当前Klein版本：" + std::string(KLEINBOT_VERSION_STRING));
+	LOG_INFO("当前Klein版本：" + VersionInfo::versionString());
 	LOG_INFO("当前配置Schema版本：" + std::to_string(schemaVersion));
 }
 
