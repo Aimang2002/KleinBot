@@ -2,13 +2,53 @@
 #include "../JsonParse/JsonParse.h"
 #include "../Log/Log.h"
 #include "../../Library/nlohmann/json.hpp"
+#include <algorithm>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
+#include <vector>
+
+namespace
+{
+// 注册表条目的取名规则（唯一实现，见头文件说明）：有 ModelName 数组就只读它，
+// 否则读 name 数组。非字符串条目跳过——格式问题由面板的 validateModelRegistry 报出
+void appendModelNames(const nlohmann::json &provider,
+                      std::unordered_set<std::string> &names)
+{
+    for (const char *key : {"ModelName", "name"})
+    {
+        if (!provider.contains(key) || !provider[key].is_array())
+            continue;
+        for (const nlohmann::json &entry : provider[key])
+            if (entry.is_string())
+                names.insert(entry.get<std::string>());
+        return; // 有 ModelName 数组时不再看 name
+    }
+}
+}
+
+std::vector<std::string> registryModelNames(const nlohmann::json &document)
+{
+    std::vector<std::string> names;
+    if (!document.is_object() || !document.contains("Models") ||
+        !document["Models"].is_array())
+        return names;
+    std::unordered_set<std::string> unique;
+    for (const nlohmann::json &provider : document["Models"])
+    {
+        if (provider.is_object())
+            appendModelNames(provider, unique);
+    }
+    names.assign(unique.begin(), unique.end());
+    std::sort(names.begin(), names.end());
+    return names;
+}
 
 std::optional<ChatModel> ModelRegistry::find(const std::string &modelName) const
 {
@@ -27,6 +67,17 @@ std::vector<ChatModel> ModelRegistry::all() const
 {
     std::lock_guard<std::mutex> lock(this->mutex);
     return this->chatModels;
+}
+
+std::vector<std::string> ModelRegistry::modelNames() const
+{
+    std::lock_guard<std::mutex> lock(this->mutex);
+    std::vector<std::string> names;
+    for (const ChatModel &chatModel : this->chatModels)
+        names.insert(names.end(), chatModel.modelList.begin(), chatModel.modelList.end());
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
 }
 
 bool ModelRegistry::reload()
@@ -79,23 +130,8 @@ bool ModelRegistry::reload()
     {
         const nlohmann::json &model = models[i];
         ChatModel cm;
-        // 提取 ModelName 或 name 字段
-        if (model.contains("ModelName") && model["ModelName"].is_array())
-        {
-            const nlohmann::json &modelNamesArray = model["ModelName"];
-            for (int j = 0; j < modelNamesArray.size(); j++)
-            {
-                cm.modelList.insert(modelNamesArray[j]);
-            }
-        }
-        else if (model.contains("name") && model["name"].is_array())
-        {
-            const nlohmann::json &modelNamesArray = model["name"];
-            for (int j = 0; j < modelNamesArray.size(); j++)
-            {
-                cm.modelList.insert(modelNamesArray[j]);
-            }
-        }
+        // 提取 ModelName 或 name 字段（规则与 registryModelNames 共用）
+        appendModelNames(model, cm.modelList);
 
         // 提取其余字段
         cm.api_key = model.value("api_key", "");

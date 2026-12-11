@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <fstream>
 #include <sstream>
+#include <string>
 
 namespace
 {
@@ -167,13 +168,29 @@ void UserSessionService::resetContext(const uint64_t user_id)
         user->second.system_prompt = this->loadSoulFallback(*bot);
 }
 
+std::string UserSessionService::resolveModelNameUnlock(uint64_t user_id, Person &person,
+                                                       const ChatOptions &chat)
+{
+    // 手动选的模型后来从注册表删掉：清空选择、回落当前默认模型，只提示一次。
+    // 默认模型本身也未注册时不在这里报错，仍由 buildChatRequest 按原逻辑返回失败
+    if (person.current_model.has_value() && !person.current_model->empty() &&
+        !this->registry.find(*person.current_model))
+    {
+        LOG_WARNING("用户 " + std::to_string(user_id) + " 手动选择的模型 " +
+                    *person.current_model + " 已不在模型注册表中，已回落当前默认模型 " +
+                    chat.defaultModel + "；current_model 已清空，此后跟随默认模型");
+        person.current_model.reset();
+    }
+    return resolveModelName(person, chat);
+}
+
 std::string UserSessionService::getModelName(uint64_t user_id)
 {
     const Live<ChatOptions>::Snapshot chat = this->chatOptions.get();
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
     this->ensureUserExistsUnlock(user_id, *bot);
-    return resolveModelName(this->user_messages->find(user_id)->second, *chat);
+    return resolveModelNameUnlock(user_id, this->user_messages->find(user_id)->second, *chat);
 }
 
 void UserSessionService::setPersonality(const uint64_t user_id, const std::string &Personality)
@@ -306,8 +323,8 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const uint64_
     this->ensureUserExistsUnlock(user_id, *bot);
     Person &p = this->user_messages->find(user_id)->second;
 
-    // 模型查找：找不到直接返回 nullopt，让上层报错
-    const std::string modelName = resolveModelName(p, *chat);
+    // 模型查找：手动选的模型已被删掉时先回落默认模型；仍然找不到才返回 nullopt，让上层报错
+    const std::string modelName = resolveModelNameUnlock(user_id, p, *chat);
     std::optional<ChatModel> model = registry.find(modelName);
     if (!model)
     {

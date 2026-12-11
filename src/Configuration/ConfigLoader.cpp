@@ -552,6 +552,23 @@ std::string configSeverityName(ConfigSeverity severity)
     return "unknown";
 }
 
+std::string configErrorCategoryName(ConfigErrorCategory category)
+{
+    switch (category)
+    {
+    case ConfigErrorCategory::Source: return "source";
+    case ConfigErrorCategory::Syntax: return "syntax";
+    case ConfigErrorCategory::Version: return "version";
+    case ConfigErrorCategory::Missing: return "missing";
+    case ConfigErrorCategory::Type: return "type";
+    case ConfigErrorCategory::Range: return "range";
+    case ConfigErrorCategory::Unknown: return "unknown";
+    case ConfigErrorCategory::Security: return "security";
+    case ConfigErrorCategory::Dependency: return "dependency";
+    }
+    return "unknown";
+}
+
 bool ConfigLoadResult::canStart() const
 {
     if (!config)

@@ -31,8 +31,12 @@ struct ConfigDiagnostic
     ConfigErrorCategory category;
     std::string path;
     std::string message;
+    // 由 Configuration/ModelReferenceCheck 产出的“配置引用的模型不在注册表”诊断：
+    // 面板据此把它从其它同 category 的诊断里挑出来，保存成功时也显示
+    bool modelReference = false;
 };
 
 std::string configSeverityName(ConfigSeverity severity);
+std::string configErrorCategoryName(ConfigErrorCategory category);
 
 #endif

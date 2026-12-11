@@ -459,6 +459,224 @@ TEST_F(PanelServerFixture, PostInvalidConfigReturns422AndKeepsFile)
     EXPECT_EQ(store->current()->schema->bot.name, "Klein");
 }
 
+// 面板保存配置：新配置里的模型名引用对照当前注册表。注册表非空时，
+// 硬引用 chat.default_model 指向不存在的模型 → 422，文件与当前快照都不变
+TEST_F(PanelServerFixture, PostConfigRejectsUnregisteredDefaultModelWhenRegistryHasModels)
+{
+    httplib::Client client("127.0.0.1", port);
+    const nlohmann::json registryDocument = nlohmann::json::parse(R"({
+        "Models": [
+            {"ModelName": ["test-model"], "api_endpoint": "https://api.example.com/v1",
+             "api_key": "sk-test", "APIStandard": "OpenAI"}
+        ]
+    })");
+    const auto created = client.Post("/api/models", authHeaders(),
+                                     registryDocument.dump(), "application/json");
+    ASSERT_TRUE(created != nullptr);
+    ASSERT_EQ(created->status, 200);
+    const std::string before = readFile();
+
+    const auto fetched = client.Get("/api/config", authHeaders());
+    ASSERT_TRUE(fetched != nullptr);
+    ASSERT_EQ(fetched->status, 200);
+    nlohmann::json candidate = nlohmann::json::parse(fetched->body);
+    candidate["chat"]["default_model"] = "missing-default";
+    const auto posted = client.Post("/api/config", authHeaders(), candidate.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    EXPECT_EQ(posted->status, 422);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    bool found = false;
+    for (const auto &diagnostic : body["diagnostics"])
+    {
+        if (diagnostic["path"] == "chat.default_model" &&
+            diagnostic["severity"] == "error" &&
+            diagnostic["modelReference"].get<bool>() &&
+            diagnostic["message"].get<std::string>().find("missing-default") != std::string::npos)
+            found = true;
+    }
+    EXPECT_TRUE(found);
+    EXPECT_EQ(readFile(), before);
+    EXPECT_EQ(store->current()->schema->chat.defaultModel, "test-model");
+}
+
+// 与保存注册表对称：只有本次改动了的硬引用才 Error。视觉模型原本就失效（配置没动它），
+// 改温度这类无关保存照常通过，只带一条 warning——旧的失效引用不该挡住任何保存
+TEST_F(PanelServerFixture, PostConfigUnrelatedSaveKeepsAlreadyBrokenVisionAsWarning)
+{
+    httplib::Client client("127.0.0.1", port);
+    const nlohmann::json registryDocument = nlohmann::json::parse(R"({
+        "Models": [
+            {"ModelName": ["test-model"], "api_endpoint": "https://api.example.com/v1",
+             "api_key": "sk-test", "APIStandard": "OpenAI"}
+        ]
+    })");
+    const auto created = client.Post("/api/models", authHeaders(),
+                                     registryDocument.dump(), "application/json");
+    ASSERT_TRUE(created != nullptr);
+    ASSERT_EQ(created->status, 200);
+
+    // 磁盘配置里视觉是注册表形态，引用一个从未注册的模型
+    nlohmann::json broken = nlohmann::json::parse(panelConfig);
+    broken["models"] = nlohmann::json{{"vision", {{"model", "old-vision"}}}};
+    writeFile(broken.dump(4));
+    ASSERT_TRUE(store->reload().success);
+
+    const auto fetched = client.Get("/api/config", authHeaders());
+    ASSERT_TRUE(fetched != nullptr);
+    ASSERT_EQ(fetched->status, 200);
+    nlohmann::json candidate = nlohmann::json::parse(fetched->body);
+    candidate["chat"]["temperature"] = 0.4;
+    const auto posted = client.Post("/api/config", authHeaders(), candidate.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    ASSERT_EQ(posted->status, 200);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    EXPECT_TRUE(body["reloadSuccess"].get<bool>());
+    bool warned = false;
+    for (const auto &warning : body["warnings"])
+    {
+        if (warning["path"] == "models.vision.model")
+        {
+            EXPECT_EQ(warning["severity"], "warning");
+            EXPECT_EQ(warning["category"], "dependency");
+            EXPECT_TRUE(warning["modelReference"].get<bool>());
+            EXPECT_NE(warning["message"].get<std::string>().find("本次保存前就已失效"),
+                      std::string::npos);
+            warned = true;
+        }
+    }
+    EXPECT_TRUE(warned);
+    EXPECT_DOUBLE_EQ(store->current()->schema->chat.temperature, 0.4);
+}
+
+// 掩码密钥候选：先 restoreMaskedSecrets 再检查引用，写盘仍保留原密钥。
+// 配置里的默认模型故意指向未注册的名字：能让引用检查跑起来，说明检查看到的是恢复后的
+// 配置而不是满是哨兵的候选；同时哨兵不应被误判成“残留”警告
+TEST_F(PanelServerFixture, PostConfigWithMaskedSecretChecksRestoredConfiguration)
+{
+    httplib::Client client("127.0.0.1", port);
+    const nlohmann::json registryDocument = nlohmann::json::parse(R"({
+        "Models": [
+            {"ModelName": ["test-model"], "api_endpoint": "https://api.example.com/v1",
+             "api_key": "sk-test", "APIStandard": "OpenAI"}
+        ]
+    })");
+    ASSERT_TRUE(client.Post("/api/models", authHeaders(), registryDocument.dump(),
+                            "application/json") != nullptr);
+
+    nlohmann::json broken = nlohmann::json::parse(panelConfig);
+    broken["chat"]["default_model"] = "missing-default";
+    writeFile(broken.dump(4));
+    ASSERT_TRUE(store->reload().success);
+
+    const auto fetched = client.Get("/api/config", authHeaders());
+    ASSERT_TRUE(fetched != nullptr);
+    ASSERT_EQ(fetched->status, 200);
+    nlohmann::json candidate = nlohmann::json::parse(fetched->body);
+    ASSERT_EQ(candidate["web_search"]["api_key"], kConfigMaskedSentinel);
+    candidate["chat"]["temperature"] = 0.35;
+    const auto posted = client.Post("/api/config", authHeaders(), candidate.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    ASSERT_EQ(posted->status, 200);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    bool sawReference = false;
+    for (const auto &warning : body["warnings"])
+    {
+        if (warning["path"] == "chat.default_model" &&
+            warning["severity"] == "warning" &&
+            warning["modelReference"].get<bool>())
+            sawReference = true;
+    }
+    EXPECT_TRUE(sawReference) << "引用检查应跑在恢复后的配置上";
+
+    const nlohmann::json written = nlohmann::json::parse(readFile());
+    EXPECT_EQ(written["web_search"]["api_key"],
+              nlohmann::json::parse(R"({"literal": "sk-panel-plain-secret"})"));
+    EXPECT_DOUBLE_EQ(store->current()->schema->chat.temperature, 0.35);
+}
+
+// 候选本身校验不过（缺必填项）：跳过引用检查，交还 ConfigWriter 按原有路径返回诊断
+TEST_F(PanelServerFixture, PostConfigInvalidCandidateKeepsWriterDiagnostics)
+{
+    httplib::Client client("127.0.0.1", port);
+    const auto fetched = client.Get("/api/config", authHeaders());
+    ASSERT_TRUE(fetched != nullptr);
+    ASSERT_EQ(fetched->status, 200);
+    nlohmann::json candidate = nlohmann::json::parse(fetched->body);
+    // 同时埋一个“改坏了”的模型引用：候选本身不合格时不该抢在 writer 前面报
+    candidate["chat"]["default_model"] = "missing-default";
+    candidate["bot"].erase("id");
+    const auto posted = client.Post("/api/config", authHeaders(), candidate.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    EXPECT_EQ(posted->status, 422);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    bool sawBotId = false;
+    for (const auto &diagnostic : body["diagnostics"])
+    {
+        EXPECT_NE(diagnostic["path"], "chat.default_model")
+            << "候选不合格时应交还 writer 的诊断";
+        if (diagnostic["path"] == "bot.id")
+            sawBotId = true;
+    }
+    EXPECT_TRUE(sawBotId);
+
+    // Type 类诊断（加载器会丢弃/替换的值）同样由 writer 拒绝，面板按 path 标红
+    nlohmann::json typeBroken = nlohmann::json::parse(fetched->body);
+    typeBroken["chat"]["default_model"] = "missing-default";
+    typeBroken["bot"]["aliases"] = nlohmann::json::array({"旧数组形态"});
+    const auto postedType = client.Post("/api/config", authHeaders(), typeBroken.dump(),
+                                        "application/json");
+    ASSERT_TRUE(postedType != nullptr);
+    EXPECT_EQ(postedType->status, 422);
+
+    bool sawAliases = false;
+    // 先存进具名变量：range-for 不会延长 parse(...) 这个临时对象的生命周期，
+    // 直接遍历它的 ["diagnostics"] 会读到已销毁的对象（C++17 下未定义行为）
+    const nlohmann::json typeBody = nlohmann::json::parse(postedType->body);
+    for (const auto &diagnostic : typeBody["diagnostics"])
+    {
+        EXPECT_NE(diagnostic["path"], "chat.default_model")
+            << "Type 诊断同样应交还 writer";
+        if (diagnostic["path"] == "bot.aliases")
+            sawAliases = true;
+    }
+    EXPECT_TRUE(sawAliases);
+}
+
+// 首次部署注册表一个模型都没有：只给 Warning，不拒绝保存
+TEST_F(PanelServerFixture, PostConfigWarnsUnregisteredDefaultModelWhenRegistryEmpty)
+{
+    httplib::Client client("127.0.0.1", port);
+    const auto fetched = client.Get("/api/config", authHeaders());
+    ASSERT_TRUE(fetched != nullptr);
+    ASSERT_EQ(fetched->status, 200);
+    nlohmann::json candidate = nlohmann::json::parse(fetched->body);
+    candidate["chat"]["default_model"] = "missing-default";
+    const auto posted = client.Post("/api/config", authHeaders(), candidate.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    ASSERT_EQ(posted->status, 200);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    EXPECT_TRUE(body["reloadSuccess"].get<bool>());
+    bool warned = false;
+    for (const auto &warning : body["warnings"])
+    {
+        if (warning["path"] == "chat.default_model" &&
+            warning["severity"] == "warning")
+            warned = true;
+    }
+    EXPECT_TRUE(warned);
+    EXPECT_EQ(store->current()->schema->chat.defaultModel, "missing-default");
+}
+
 // 面板保存走注入的“重载并应用”入口（ADR-023）：换一张带 applies 行的小表注入，
 // 保存后对应活值被替换；返回给前端的字段不变，diff 与 counts 来自产品规则表
 // （chat.temperature 自 L1.a 起接通实时生效，档位为 dynamic）
@@ -541,6 +759,12 @@ TEST_F(PanelServerFixture, RootServesPageFileWithoutAuth)
     // chat.top_p 已删除：旧配置里的残留不渲染，保存后随收集从文件里消失
     EXPECT_NE(result->body.find("chat: [\"top_p\"]"), std::string::npos);
     EXPECT_EQ(result->body.find("\"chat.top_p\":"), std::string::npos);
+    // 保存成功时模型引用提示（modelReference 标记）要看得见：两个保存函数各弹一条通知，
+    // 不再只读 counts/hotReloaded 把 warnings 丢掉
+    EXPECT_NE(result->body.find("function modelReferenceNotices"), std::string::npos);
+    EXPECT_NE(result->body.find("function showModelReferenceNotices"), std::string::npos);
+    EXPECT_NE(result->body.find("showModelReferenceNotices(modelReferenceNotices(body))"),
+              std::string::npos);
 }
 
 // 字段说明里的生效方式由规则表推出（L2.e）：/api/config/effects 逐键给出规则表的生效方式
@@ -667,7 +891,7 @@ TEST_F(PanelServerFixture, ModelsPostCreatesFileAndMaskedRoundtripKeepsKey)
     // 首次保存：文件不存在，明文密钥直接创建
     const nlohmann::json creation = nlohmann::json::parse(R"({
         "Models": [
-            {"ModelName": ["gpt-test"], "api_endpoint": "https://api.example.com/v1",
+            {"ModelName": ["gpt-test", "test-model"], "api_endpoint": "https://api.example.com/v1",
              "api_key": "sk-models-secret", "APIStandard": "OpenAI",
              "Capabilities": {"vision": true}}
         ]
@@ -710,7 +934,7 @@ TEST_F(PanelServerFixture, PostModelsHotReloadsInProcessRegistry)
 
     const nlohmann::json creation = nlohmann::json::parse(R"({
         "Models": [
-            {"ModelName": ["gpt-hot"], "api_endpoint": "https://api.example.com/v1",
+            {"ModelName": ["gpt-hot", "test-model"], "api_endpoint": "https://api.example.com/v1",
              "api_key": "sk-hot", "APIStandard": "OpenAI"}
         ]
     })");
@@ -731,7 +955,7 @@ TEST_F(PanelServerFixture, PostModelsRejectsDuplicatesAndKeepsFile)
     httplib::Client client("127.0.0.1", port);
     const nlohmann::json initial = nlohmann::json::parse(R"({
         "Models": [
-            {"ModelName": ["dup-model"], "api_endpoint": "https://a.example.com",
+            {"ModelName": ["dup-model", "test-model"], "api_endpoint": "https://a.example.com",
              "api_key": "sk-a", "APIStandard": "OpenAI"}
         ]
     })");
@@ -740,7 +964,7 @@ TEST_F(PanelServerFixture, PostModelsRejectsDuplicatesAndKeepsFile)
 
     const nlohmann::json duplicate = nlohmann::json::parse(R"({
         "Models": [
-            {"ModelName": ["dup-model"], "api_endpoint": "https://a.example.com",
+            {"ModelName": ["dup-model", "test-model"], "api_endpoint": "https://a.example.com",
              "api_key": "sk-a", "APIStandard": "OpenAI"},
             {"ModelName": ["dup-model"], "api_endpoint": "https://b.example.com",
              "api_key": "sk-b", "APIStandard": "Anthropic"}
@@ -756,6 +980,124 @@ TEST_F(PanelServerFixture, PostModelsRejectsDuplicatesAndKeepsFile)
     EXPECT_EQ(readRegistry(), before);
 }
 
+// 面板保存注册表：删掉当前配置正在引用的硬引用模型 → 422，不写盘、不热重载
+TEST_F(PanelServerFixture, PostModelsRejectsRemovingDefaultModelReference)
+{
+    httplib::Client client("127.0.0.1", port);
+    const nlohmann::json initial = nlohmann::json::parse(R"({
+        "Models": [
+            {"ModelName": ["test-model"], "api_endpoint": "https://a.example.com",
+             "api_key": "sk-a", "APIStandard": "OpenAI"}
+        ]
+    })");
+    const auto created = client.Post("/api/models", authHeaders(), initial.dump(),
+                                     "application/json");
+    ASSERT_TRUE(created != nullptr);
+    ASSERT_EQ(created->status, 200);
+    const std::string before = readRegistry();
+
+    nlohmann::json candidate = nlohmann::json::parse(before);
+    candidate["Models"][0]["ModelName"] = nlohmann::json{"other-model"};
+    const auto posted = client.Post("/api/models", authHeaders(), candidate.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    EXPECT_EQ(posted->status, 422);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    bool found = false;
+    for (const auto &diagnostic : body["diagnostics"])
+    {
+        if (diagnostic["path"] == "chat.default_model" &&
+            diagnostic["severity"] == "error" &&
+            diagnostic["modelReference"].get<bool>())
+            found = true;
+    }
+    EXPECT_TRUE(found);
+    EXPECT_EQ(readRegistry(), before);
+    EXPECT_TRUE(registry->find("test-model").has_value()) << "拒绝保存时进程内副本不变";
+}
+
+// 保存前默认模型就已失效（线上现状）：保存一份不含旧名字、但增加了新模型的注册表
+// 不应该被旧的失效引用挡住——200、带 warning、文件已写；部署者随后即可去配置页改默认模型
+TEST_F(PanelServerFixture, PostModelsSavesWhenDefaultModelWasAlreadyUnregistered)
+{
+    httplib::Client client("127.0.0.1", port);
+    // 注册表初始为空，配置里的 test-model 从一开始就不在表里
+    const nlohmann::json creation = nlohmann::json::parse(R"({
+        "Models": [
+            {"ModelName": ["fresh-model"], "api_endpoint": "https://api.example.com/v1",
+             "api_key": "sk-fresh", "APIStandard": "OpenAI"}
+        ]
+    })");
+    const auto posted = client.Post("/api/models", authHeaders(), creation.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    ASSERT_EQ(posted->status, 200);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    EXPECT_TRUE(body["hotReloaded"].get<bool>());
+    bool warned = false;
+    for (const auto &warning : body["warnings"])
+    {
+        if (warning["path"] == "chat.default_model")
+        {
+            EXPECT_EQ(warning["severity"], "warning");
+            EXPECT_NE(warning["message"].get<std::string>().find("本次保存前就已失效"),
+                      std::string::npos);
+            warned = true;
+        }
+    }
+    EXPECT_TRUE(warned);
+
+    const nlohmann::json written = nlohmann::json::parse(readRegistry());
+    EXPECT_EQ(written["Models"][0]["ModelName"], nlohmann::json{"fresh-model"});
+    EXPECT_TRUE(registry->find("fresh-model").has_value());
+}
+
+// 删掉只被软引用（affect.judge_model）引用的模型：照常保存并带 warning
+TEST_F(PanelServerFixture, PostModelsDeletingSoftlyReferencedModelWarnsAndSaves)
+{
+    // judge_model 只在 affect 打开且策略选 judge 时才检查（与组合根一致）
+    nlohmann::json config = nlohmann::json::parse(panelConfig);
+    config["affect"] = nlohmann::json{{"enabled", true}, {"policy", "judge"},
+                                      {"judge_model", "judge-soft"}};
+    writeFile(config.dump(4));
+    ASSERT_TRUE(store->reload().success);
+
+    httplib::Client client("127.0.0.1", port);
+    const nlohmann::json initial = nlohmann::json::parse(R"({
+        "Models": [
+            {"ModelName": ["test-model", "judge-soft"],
+             "api_endpoint": "https://a.example.com",
+             "api_key": "sk-a", "APIStandard": "OpenAI"}
+        ]
+    })");
+    const auto created = client.Post("/api/models", authHeaders(), initial.dump(),
+                                     "application/json");
+    ASSERT_TRUE(created != nullptr);
+    ASSERT_EQ(created->status, 200);
+
+    nlohmann::json candidate = initial;
+    candidate["Models"][0]["ModelName"] = nlohmann::json{"test-model"};
+    const auto posted = client.Post("/api/models", authHeaders(), candidate.dump(),
+                                    "application/json");
+    ASSERT_TRUE(posted != nullptr);
+    ASSERT_EQ(posted->status, 200);
+
+    const nlohmann::json body = nlohmann::json::parse(posted->body);
+    bool warned = false;
+    for (const auto &warning : body["warnings"])
+    {
+        if (warning["path"] == "affect.judge_model" &&
+            warning["severity"] == "warning")
+            warned = true;
+    }
+    EXPECT_TRUE(warned);
+    const nlohmann::json written = nlohmann::json::parse(readRegistry());
+    EXPECT_EQ(written["Models"][0]["ModelName"], nlohmann::json{"test-model"});
+    EXPECT_FALSE(registry->find("judge-soft").has_value());
+}
+
 TEST_F(PanelServerFixture, PostModelsDeleteProviderDoesNotLeakKeyAcross)
 {
     httplib::Client client("127.0.0.1", port);
@@ -763,7 +1105,7 @@ TEST_F(PanelServerFixture, PostModelsDeleteProviderDoesNotLeakKeyAcross)
         "Models": [
             {"ModelName": ["model-a"], "api_endpoint": "https://a.example.com",
              "api_key": "sk-a", "APIStandard": "OpenAI"},
-            {"ModelName": ["model-b"], "api_endpoint": "https://b.example.com",
+            {"ModelName": ["model-b", "test-model"], "api_endpoint": "https://b.example.com",
              "api_key": "sk-b", "APIStandard": "OpenAI"}
         ]
     })");
@@ -802,7 +1144,7 @@ TEST_F(PanelServerFixture, PostModelsRestoresMaskedKeyByOriginIndex)
     httplib::Client client("127.0.0.1", port);
     const nlohmann::json initial = nlohmann::json::parse(R"({
         "Models": [
-            {"ModelName": ["model-a"], "api_endpoint": "https://a.example.com",
+            {"ModelName": ["model-a", "test-model"], "api_endpoint": "https://a.example.com",
              "api_key": "sk-a", "APIStandard": "OpenAI", "describe": "A"}
         ]
     })");
@@ -813,7 +1155,7 @@ TEST_F(PanelServerFixture, PostModelsRestoresMaskedKeyByOriginIndex)
     ASSERT_TRUE(fetched != nullptr);
     ASSERT_EQ(fetched->status, 200);
     nlohmann::json candidate = nlohmann::json::parse(fetched->body)["models"];
-    candidate["Models"][0]["ModelName"] = nlohmann::json{"model-a2", "model-a3"};
+    candidate["Models"][0]["ModelName"] = nlohmann::json{"model-a2", "model-a3", "test-model"};
     candidate["Models"][0]["describe"] = "A(改名)";
     // 与前端 collectModels 一致：带回各卡片的注册表原始下标
     candidate["originIndexes"] = nlohmann::json{0};
@@ -828,7 +1170,7 @@ TEST_F(PanelServerFixture, PostModelsRestoresMaskedKeyByOriginIndex)
     const nlohmann::json written = nlohmann::json::parse(readRegistry());
     EXPECT_EQ(written["Models"][0]["api_key"], "sk-a");
     EXPECT_EQ(written["Models"][0]["ModelName"],
-              (nlohmann::json{"model-a2", "model-a3"}));
+              (nlohmann::json{"model-a2", "model-a3", "test-model"}));
     EXPECT_EQ(written["Models"][0]["describe"], "A(改名)");
     // originIndexes 是请求辅助字段，不能落盘
     EXPECT_EQ(written["Models"][0].contains("originIndexes"), false);
@@ -1055,7 +1397,7 @@ TEST_F(PanelServerFixture, PostModelsValidatesVisionCapabilityForms)
 
     const nlohmann::json badType = nlohmann::json::parse(R"({
         "Models": [
-            {"ModelName": ["model-a"], "api_endpoint": "https://a.example.com",
+            {"ModelName": ["model-a", "test-model"], "api_endpoint": "https://a.example.com",
              "api_key": "sk-a", "APIStandard": "OpenAI",
              "Capabilities": {"vision": "yes"}}
         ]
@@ -1067,9 +1409,9 @@ TEST_F(PanelServerFixture, PostModelsValidatesVisionCapabilityForms)
 
     const nlohmann::json withTypo = nlohmann::json::parse(R"({
         "Models": [
-            {"ModelName": ["model-a"], "api_endpoint": "https://a.example.com",
+            {"ModelName": ["model-a", "test-model"], "api_endpoint": "https://a.example.com",
              "api_key": "sk-a", "APIStandard": "OpenAI",
-             "Capabilities": {"vision": ["model-a", "typo-model"]}}
+             "Capabilities": {"vision": ["model-a", "test-model", "typo-model"]}}
         ]
     })");
     const auto accepted = client.Post("/api/models", authHeaders(),

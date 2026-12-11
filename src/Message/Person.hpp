@@ -39,7 +39,8 @@ struct Person
 
     // 用户手动选的模型（#切换模型）；空 = 没选过，跟随当前默认模型 chat.default_model
     // （用户定规 2026-11-15：默认模型改了老用户跟）。实际用哪个模型一律经
-    // resolveModelName（UserSessionService.h）解析。只在内存，重启即空
+    // UserSessionService 解析（resolveModelName 是其中的默认选择规则）；手动选的模型
+    // 后来从注册表删掉时，服务会清空它并回落当前默认模型。只在内存，重启即空
     std::optional<std::string> current_model;
 
     // 其他信息

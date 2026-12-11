@@ -15,6 +15,7 @@
 #include "Bootstrap/RuntimeSettings.h"
 #include "Configuration/ConfigLoader.h"
 #include "Configuration/ConfigTemplate.h"
+#include "Configuration/ModelReferenceCheck.h"
 #include "Message/Message.h"
 #include "Log/Log.h"
 #include "MessageQueue/InboundMessageQueue.h"
@@ -396,6 +397,15 @@ int main(int argc, char **argv)
 		LOG_INFO("面板访问令牌：" + settings.webUi.accessToken);
 	}
 	ModelRegistry models(kModelRegistryPath);
+	// 配置引用的模型名对照注册表（启动）：硬引用 LOG_ERROR、软引用 LOG_WARNING，
+	// 只记录、不阻止启动。注册表一个模型都没有（首次部署还没建表）时不重复刷：
+	// ModelRegistry 构造时已提示去面板添加，这里没有可对照的名字
+	{
+		const std::vector<std::string> registeredModels = models.modelNames();
+		if (!registeredModels.empty())
+			logConfigDiagnostics(checkModelReferences(*configStore.current()->schema,
+													  registeredModels));
+	}
 	const std::string &dbPath = settings.storage.conversationDatabase;
 	ConversationStore conversationStore(dbPath);
 	// M1 决策记录（影子）：默认关闭；开启后写决策/执行/反馈表。记录本身不改变回应行为
@@ -507,10 +517,18 @@ int main(int argc, char **argv)
 	// AdminControlAction（#激活语音/#冻结语音）与配置重载（voice.enabled 变化时）都会改它，
 	// 后写者生效。send_voice 只读（2026-11-16 起没有每人语音模式，用不用语音由她决定）
 	AdminControlAction adminControlAction(adminComputerStatus,
-		liveSettings.globalVoice, [&configReloader]()
+		liveSettings.globalVoice, [&configReloader, &models]()
 		{
 			const ConfigReloadReport report = configReloader.reload();
 			logConfigDiagnostics(report.result.diagnostics);
+			// 配置文件热重载：引用的模型名同样对照当前注册表，只记日志、不阻止重载
+			if (report.result.success && report.result.snapshot)
+			{
+				const std::vector<std::string> registeredModels = models.modelNames();
+				if (!registeredModels.empty())
+					logConfigDiagnostics(checkModelReferences(
+						*report.result.snapshot->schema, registeredModels));
+			}
 			for (const ConfigChange &change : report.result.diff.changes())
 			{
 				LOG_INFO("配置变化：" + change.path + " [" +
@@ -648,12 +666,8 @@ int main(int argc, char **argv)
 					},
 					target.modelLabel};
 		});
-	// 启动时用得上 judge 才提示（与改造前相同）；之后改的 judge_model 没注册时同样回退 worker，
-	// 记录里的 judge_model 如实反映实际调用的模型
-	if (settings.affect.enabled && settings.affect.policy == "judge" &&
-		!settings.affect.judgeModel.empty() && !models.find(settings.affect.judgeModel))
-		LOG_WARNING("affect.judge_model 未在模型注册表找到：" + settings.affect.judgeModel +
-					"，judge 将改用 worker 模型（models.worker）");
+	// 启动时 judge_model 未注册的提示已并入上面的“配置引用注册表”检查：
+	// 硬引用 LOG_ERROR、软引用 LOG_WARNING，同一件事不报两遍
 	judgePolicy.setFactsSource([&deployerFacts]() { return deployerFacts.read(); });
 	judgePolicy.setSoulSource([&deployerSoul]() { return deployerSoul.read(); });
 	affect::SwitchingPolicy decisionPolicy(liveSettings.affect, baselinePolicy, judgePolicy);

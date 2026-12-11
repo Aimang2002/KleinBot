@@ -4401,7 +4401,8 @@
 
     // 非模态通知：右下角（窄屏在保存栏上方）淡入，最多同时 3 条。
     // 成功通知 TOAST_MS 后消失，鼠标悬停或焦点在上面时暂停计时；错误通知要手动关闭。
-    // options.action = {label, run}：附带一个文字按钮（例如“撤销”）
+    // options.action = {label, run}：附带一个文字按钮（例如“撤销”）；
+    // options.persistent = true：内容需要慢慢读完的提示（模型引用问题）不自动消失，手动关闭
     const TOAST_MS = 6000;
 
     function showToast(title, body, isError, options) {
@@ -4447,7 +4448,7 @@
       }
       toast.append(main, close);
       close.addEventListener("click", dismiss);
-      if (!isError) {
+      if (!isError && !opts.persistent) {
         const start = () => { clearTimeout(timer); timer = setTimeout(dismiss, TOAST_MS); };
         const pause = () => clearTimeout(timer);
         toast.addEventListener("mouseenter", pause);
@@ -4462,6 +4463,25 @@
     // 诊断给人看的形式：“路径：说明”，不带英文 severity
     function diagnosticsText(items) {
       return (items || []).map((d) => (d.path ? d.path + "：" : "") + (d.message || "")).join("\n");
+    }
+
+    // 模型引用提示：服务端标了 modelReference 的那些（配置引用的模型不在注册表里）。
+    // 保存成功时它们同样值得看见——有的说明"原本就失效、本次保存没有修复"，
+    // 有的说明"有个模型从现在起用不上了"，都不该悄悄丢掉。
+    // 只认这个标记、不按 category 猜：其它 Dependency 诊断（语音缺字段等）不在这里显示
+    function modelReferenceNotices(body) {
+      const warnings = body && Array.isArray(body.warnings) ? body.warnings : [];
+      return warnings.filter((item) => item && item.modelReference === true);
+    }
+
+    // 与成功通知分开一条：不改动现有的生效摘要，只把引用提示醒目地摆出来。
+    // 含 error 级（本次保存弄坏/改坏了硬引用）时按错误通知展示，不自动消失；否则普通通知。
+    function showModelReferenceNotices(items) {
+      if (!items.length) return;
+      const hard = items.some((item) => item.severity === "error" || item.severity === "fatal");
+      // 引用提示可能好几行（每个失效引用一条），不自动消失，留给部署者读完再关
+      showToast(hard ? "有模型引用问题" : "请留意模型引用",
+                diagnosticsText(items), hard, { persistent: true });
     }
 
     /* ---------- 主配置：侧边导航 + 面板 ---------- */
@@ -5762,6 +5782,8 @@
           parts.body.replace(/。$/, "").replace(/；/g, "，");
         updateSaveStatus();
         showToast(parts.title, parts.body, parts.isError);
+        // 成功保存后仍有模型引用提示（原本就失效、注册表为空等）：单独一条通知
+        showModelReferenceNotices(modelReferenceNotices(body));
       } catch (error) {
         if (error.message !== "unauthorized")
           setBannerNotice("配置未保存：" + CONNECTION_ERROR_TEXT, error.message);
@@ -6543,6 +6565,8 @@
                   (hotReloaded ? "模型注册表已换用新表，不需要重启。"
                                : "重启机器人后会读取新表。") + (kept ? "\n" + kept : ""),
                   !hotReloaded);
+        // 成功保存后仍有模型引用提示（本次删掉了引用中的模型、原本就失效等）：单独一条通知
+        showModelReferenceNotices(modelReferenceNotices(body));
       } catch (error) {
         if (error.message !== "unauthorized")
           setBannerNotice("模型注册表未保存：" + CONNECTION_ERROR_TEXT, error.message);

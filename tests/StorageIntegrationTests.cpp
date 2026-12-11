@@ -765,6 +765,48 @@ TEST(UserSessionLiveConfigTest, UnregisteredDefaultModelKeepsTheExistingErrorPat
     EXPECT_TRUE(session.buildChatRequest(20).has_value());
 }
 
+// 手动选的模型后来从注册表删掉：回落当前默认模型继续服务，current_model 被清空；
+// #查询模型（getModelName）与请求装配用的是同一个实际模型，都不再报“当前模型未注册”
+TEST(UserSessionLiveConfigTest, ManualModelDeletedFromRegistryFallsBackToDefault)
+{
+    TemporaryDirectory temporaryDirectory;
+    ConversationStore store(temporaryDirectory.path() + "/conversation.db");
+    const std::string registryPath = temporaryDirectory.path() + "/models.json";
+    const auto writeRegistry = [&registryPath](const std::string &models)
+    {
+        std::ofstream output(registryPath);
+        output << models;
+    };
+    writeRegistry(R"({"Models":[{"ModelName":["default-model","manual-pick"],)"
+                  R"("api_key":"key","api_endpoint":"https://example.test/chat",)"
+                  R"("APIStandard":"OpenAI"}]})");
+    ModelRegistry registry(registryPath);
+    ChatOptions options;
+    options.defaultModel = "default-model";
+    Live<BotIdentity> bot{BotIdentity{}};
+    Live<ChatOptions> liveChat(options);
+    UserSessionService session(registry, store, bot, liveChat);
+
+    session.switchModel(20, "manual-pick");
+    EXPECT_EQ(session.getModelName(20), "manual-pick");
+    const std::optional<ChatCallBundle> before = session.buildChatRequest(20);
+    ASSERT_TRUE(before.has_value());
+    EXPECT_EQ(before->model_name, "manual-pick");
+
+    // 注册表里删掉 manual-pick（默认模型仍在）
+    writeRegistry(R"({"Models":[{"ModelName":["default-model"],)"
+                  R"("api_key":"key","api_endpoint":"https://example.test/chat",)"
+                  R"("APIStandard":"OpenAI"}]})");
+    ASSERT_TRUE(registry.reload());
+
+    EXPECT_EQ(session.getModelName(20), "default-model");
+    EXPECT_FALSE(session.getUserConfig(20).current_model.has_value())
+        << "回落时清空手动选择，此后跟随默认模型";
+    const std::optional<ChatCallBundle> after = session.buildChatRequest(20);
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ(after->model_name, "default-model");
+}
+
 TEST(ResetCommandsIntegrationTest, MapsTriggersToLightAndHeavyResets)
 {
     TemporaryDirectory temporaryDirectory;

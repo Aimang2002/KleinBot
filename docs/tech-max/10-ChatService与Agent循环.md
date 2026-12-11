@@ -45,7 +45,7 @@ flowchart TD
 - user 消息先**写穿**（内存与 SQLite 同步落库，锁内先内存后库，id 回填）——**模型调用失败时会留下没有对应 assistant 回复的 user 行**，这是有意的取舍（保证持久化账目的完整性）。上下文模式对所有用户开放（2026-09-19 缺陷修正：曾以管理员身份为唯一门槛，非管理员始终单轮、不落库不入记忆）。
 - `requestContext` 是请求级临时上下文（群背景等），只由 `appendTransientUserContext` 附在请求副本最后一条 user 消息尾部；`text` 才是落库、`recallForMessage` 和 `enqueueTurn` 的输入（M0 边界，2026-10-25）。
 - `buildChatRequest`（[卷12 §4](12-用户会话与上下文.md#4-buildchatrequesttoken-水位裁切与滚动摘要)）返回 `ChatCallBundle{model, model_name, request, evicted_lines, digest_before}` 快照：锚点这一轮前移时，`evicted_lines` 是被移出窗口的原文。`ChatService` 在锁外交 `digestWorker`（组合根 `makeWorkerSeam(workerEndpoint, 20000)` 注入）经 `mergeDigest` 合并成新摘要并写回；之后在自动召回之后用 `attachDigestContext` 把摘要前插到最后一条 user 消息（位于召回块之前）。`replyInCharacter`/`requestInCharacter` 以 `trimWindow=false` 调用，不前移锚点、不注入摘要。history 是**值拷贝**，之后外部 HTTP 期间不持有 USS 锁。
-- 模型未注册（`resolveModelName` 解析出的模型——手动选的或当前默认模型——不在注册表）→ 提示返回（**这条 user 消息已落库**，见上）。
+- 模型未注册（`resolveModelName` 解析出的模型不在注册表——手动选的模型已被删时先回落默认，默认模型也缺才走到这里）→ 提示返回（**这条 user 消息已落库**，见上）。
 
 ## 3. 系统提示词的组装规则（工具自带规则 + composeToolGuidance，掌握 Agent 行为的关键）
 

@@ -1,7 +1,9 @@
 #include "ConfigPanelServer.h"
 #include "ModelCatalog.h"
 #include "../Bootstrap/ConfigRules.h"
+#include "../Configuration/ConfigLoader.h"
 #include "../Configuration/ConfigWriter.h"
+#include "../Configuration/ModelReferenceCheck.h"
 #include "../Log/Log.h"
 #include "../ModelRegistry/ModelRegistry.h"
 #include "../Network/BearerAuth.h"
@@ -15,9 +17,12 @@
 #include <chrono>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -26,12 +31,16 @@ using json = nlohmann::json;
 // 面板页面路径：相对进程工作目录，与 HelpCommand 读 help.txt 同一约定
 const char *const kPanelPagePath = "panel.html";
 
+// category 一并下发：面板据此把模型引用提示（dependency）从其它写回告警里挑出来
+// 在成功保存时也显示出来（见 panel.html 的 modelReferenceNotices）
 json diagnosticsToArray(const std::vector<ConfigDiagnostic> &diagnostics)
 {
     json array = json::array();
     for (const ConfigDiagnostic &diagnostic : diagnostics)
     {
         array.push_back({{"severity", configSeverityName(diagnostic.severity)},
+                         {"category", configErrorCategoryName(diagnostic.category)},
+                         {"modelReference", diagnostic.modelReference},
                          {"path", diagnostic.path},
                          {"message", diagnostic.message}});
     }
@@ -185,6 +194,40 @@ std::vector<ConfigDiagnostic> validateModelRegistry(const json &document)
     return diagnostics;
 }
 
+bool hasModelReferenceErrors(const std::vector<ConfigDiagnostic> &diagnostics)
+{
+    return std::any_of(diagnostics.begin(), diagnostics.end(),
+                       [](const ConfigDiagnostic &diagnostic)
+                       {
+                           return diagnostic.severity == ConfigSeverity::Error ||
+                                  diagnostic.severity == ConfigSeverity::Fatal;
+                       });
+}
+
+// 保存成功时返回给面板的模型引用提示也进一份日志：面板里是 toast，关掉就没了；
+// 排障要看“保存后配置还引用着哪些没注册的模型”。一次保存一条，级别口径与启动检查一致
+// （有 Error/Fatal 记 ERROR，否则 WARNING）
+void logModelReferenceDiagnostics(const char *where,
+                                  const std::vector<ConfigDiagnostic> &diagnostics)
+{
+    if (diagnostics.empty())
+        return;
+    bool hasError = false;
+    std::string text;
+    for (const ConfigDiagnostic &diagnostic : diagnostics)
+    {
+        if (!text.empty())
+            text += "；";
+        text += diagnostic.path + " - " + diagnostic.message;
+        hasError = hasError || diagnostic.severity == ConfigSeverity::Error ||
+                   diagnostic.severity == ConfigSeverity::Fatal;
+    }
+    if (hasError)
+        LOG_ERROR(std::string(where) + "：" + text);
+    else
+        LOG_WARNING(std::string(where) + "：" + text);
+}
+
 // 兜底清理：current 缺失导致哨兵残留时替换为空值并给出警告
 void sanitizeSentinels(json &document, std::vector<ConfigDiagnostic> &warnings)
 {
@@ -327,6 +370,12 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
 {
     auto server = std::make_unique<httplib::Server>();
     const std::shared_ptr<ConfigWriter> writer = std::make_shared<ConfigWriter>();
+    // 保存注册表与保存配置共用一把锁：两边都是“检查引用 → 写盘 → 热重载/重载”，
+    // 各挡各的锁时两个页面同时保存会互相漏检——例如配置刚改成新模型、注册表同时被删，
+    // 两边都读到对方的旧状态，两个检查都放行，落盘后配置引用着一个不存在的模型。
+    // 锁只包保存路径（GET 不参与）。用 shared_ptr 按值捕获：锁的生命周期跟 handler
+    // 走，不会出现 server 析构时还在用已销毁的栈上 mutex
+    const std::shared_ptr<std::mutex> saveMutex = std::make_shared<std::mutex>();
 
     server->set_payload_max_length(1024 * 1024);
 
@@ -379,8 +428,9 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         response.set_content(maskSecrets(document).dump(), "application/json");
     });
 
-    server->Post("/api/config", [configPath, &reloader, writer, groups](const httplib::Request &request,
-                                                                       httplib::Response &response) {
+    server->Post("/api/config", [configPath, &store, &reloader, &models, writer, groups,
+                                 saveMutex](const httplib::Request &request,
+                                            httplib::Response &response) {
         json candidate;
         try
         {
@@ -395,6 +445,73 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
             return;
         }
 
+        // 与保存注册表共用一把锁：检查、写盘、重载整段串行，避免两个页面同时保存时互相漏检
+        std::lock_guard<std::mutex> saveLock(*saveMutex);
+
+        // 配置里的模型名引用对照当前注册表（进程内活动副本，热重载后即为最新）：
+        // 只有本次保存改动了的硬引用、且新值不在注册表里才 422；值没变、原本就失效的
+        // 降为 warning（旧的失效引用不该挡住改温度这类无关保存）。软引用只带回提示。
+        // 注册表一个模型都没有（首次部署还没建表）时没有可对照的名字，只提示、不拒绝，
+        // 免得卡住首次保存。候选按 ConfigWriter 写盘时的同一份合并配置解析；候选本身
+        // 校验不过时跳过这里，交给 writer 按原有路径返回诊断。
+        // 修复路径：把默认模型换成一个新模型，要先到「模型供应商」页把它加进注册表
+        // 保存（保存注册表只拦本次弄坏的引用，旧的失效引用不挡），再回这里改配置；
+        // 反过来先改配置会被这条检查拒绝
+        std::vector<ConfigDiagnostic> referenceDiagnostics;
+        {
+            json current;
+            std::vector<ConfigDiagnostic> currentDiagnostics;
+            if (readJsonFile(configPath, current, currentDiagnostics))
+            {
+                const json merged = restoreMaskedSecrets(candidate, current);
+                const ConfigLoadResult referenceConfig = ConfigLoader().loadDocument(merged);
+                // 候选会被 ConfigWriter 拒绝（Error/Fatal，或加载器会丢弃/替换的 Type 值）时
+                // 跳过引用检查，交还 writer 按原有路径返回诊断——那才是部署者要改的地方
+                const bool writerRejects = std::any_of(
+                    referenceConfig.diagnostics.begin(), referenceConfig.diagnostics.end(),
+                    [](const ConfigDiagnostic &diagnostic)
+                    {
+                        return diagnostic.severity == ConfigSeverity::Error ||
+                               diagnostic.severity == ConfigSeverity::Fatal ||
+                               diagnostic.category == ConfigErrorCategory::Type;
+                    });
+                if (referenceConfig.canStart() && referenceConfig.config && !writerRejects)
+                {
+                    const std::vector<std::string> registeredNames = models.modelNames();
+                    // 保存前参照当前生效快照：同一个键的值没变、新值又不在注册表里，
+                    // 就是“原本就失效”，不再算本次改坏
+                    const std::shared_ptr<const ConfigSnapshot> previousSnapshot = store.current();
+                    const SchemaConfig *previousSchema =
+                        previousSnapshot != nullptr ? previousSnapshot->schema.get() : nullptr;
+                    const ModelReferenceBaseline baseline{previousSchema, nullptr};
+                    referenceDiagnostics =
+                        checkModelReferences(*referenceConfig.config, registeredNames, baseline);
+                    if (registeredNames.empty())
+                    {
+                        for (ConfigDiagnostic &diagnostic : referenceDiagnostics)
+                        {
+                            if (diagnostic.severity == ConfigSeverity::Error ||
+                                diagnostic.severity == ConfigSeverity::Fatal)
+                                diagnostic.severity = ConfigSeverity::Warning;
+                        }
+                        if (!referenceDiagnostics.empty())
+                        {
+                            referenceDiagnostics.push_back(
+                                {ConfigSeverity::Warning, ConfigErrorCategory::Dependency, "$",
+                                 "模型注册表还是空的（首次部署属正常）：以上模型名暂时无法对照，"
+                                 "请先在面板「模型供应商」页添加模型", true});
+                        }
+                    }
+                    if (hasModelReferenceErrors(referenceDiagnostics))
+                    {
+                        response.status = 422;
+                        response.set_content(errorBody(referenceDiagnostics), "application/json");
+                        return;
+                    }
+                }
+            }
+        }
+
         const ConfigWriter::Result written = writer->write(configPath, candidate);
         if (!written.success)
         {
@@ -405,14 +522,19 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
 
         // 与 #刷新配置文件 同一个“重载并应用”入口；返回字段与改造前相同
         const ConfigReloadReport report = reloader.reload();
+        // 面板只在 toast 里短暂显示这些提示，日志里留一份供排障（口径与启动检查一致）
+        logModelReferenceDiagnostics("面板保存配置后仍有模型引用问题", referenceDiagnostics);
         const ConfigReloadResult &reload = report.result;
+        std::vector<ConfigDiagnostic> warnings = written.diagnostics;
+        warnings.insert(warnings.end(), referenceDiagnostics.begin(),
+                        referenceDiagnostics.end());
         const json body = {{"diff", diffToArray(reload.diff)},
                            {"counts", {{"dynamic", reload.diff.count(ConfigChangeImpact::Dynamic)},
                                        {"rebuild", reload.diff.count(ConfigChangeImpact::Rebuild)},
                                        {"restart", reload.diff.count(ConfigChangeImpact::Restart)}}},
                            {"reloadSuccess", reload.success},
                            {"diagnostics", diagnosticsToArray(reload.diagnostics)},
-                           {"warnings", diagnosticsToArray(written.diagnostics)}};
+                           {"warnings", diagnosticsToArray(warnings)}};
         response.set_content(body.dump(), "application/json");
     });
 
@@ -452,8 +574,9 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         response.set_content(body.dump(), "application/json");
     });
 
-    server->Post("/api/models", [configPath, &store, &models, writer](const httplib::Request &request,
-                                                                      httplib::Response &response) {
+    server->Post("/api/models", [configPath, &store, &models, writer,
+                                 saveMutex](const httplib::Request &request,
+                                            httplib::Response &response) {
         json candidate;
         try
         {
@@ -467,6 +590,9 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
                                  "application/json");
             return;
         }
+
+        // 与保存配置共用一把锁：检查、写盘、热重载整段串行，避免两个页面同时保存时互相漏检
+        std::lock_guard<std::mutex> saveLock(*saveMutex);
 
         const std::string registryPath = kModelRegistryPath;
         json current = json::object();
@@ -527,6 +653,26 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
             return;
         }
 
+        // 新表里的模型名对照当前生效的配置快照：配置还在引用、新表却删掉的模型
+        // 会让聊天或功能在无提示的情况下失效。只拦“本次保存弄坏的”硬引用——保存前
+        // 还在注册表（models.modelNames() 是进程内当前副本，与保存配置那边的对照源一致）、
+        // 保存后不在的，才 422 不写盘、不重载；保存前就已失效的硬引用降为 warning
+        // 照常保存，软引用同样只是 warning。
+        // 修复路径：先保存一份含新模型的注册表（旧的失效引用不会被这里挡住），
+        // 再到配置页把 chat.default_model 改成新模型；反过来先改配置会被下面的
+        // 保存配置检查拒绝（新模型还没进注册表）
+        // 名字规则与 ModelRegistry::reload 共用 registryModelNames（避免两处各写一遍）
+        const std::vector<std::string> registeredBeforeSave = models.modelNames();
+        const ModelReferenceBaseline baseline{nullptr, &registeredBeforeSave};
+        const std::vector<ConfigDiagnostic> referenceDiagnostics =
+            checkModelReferences(*store.current()->schema, registryModelNames(merged), baseline);
+        if (hasModelReferenceErrors(referenceDiagnostics))
+        {
+            response.status = 422;
+            response.set_content(errorBody(referenceDiagnostics), "application/json");
+            return;
+        }
+
         std::vector<ConfigDiagnostic> writeDiagnostics;
         if (!writeJsonAtomically(registryPath, merged, writeDiagnostics))
         {
@@ -538,9 +684,14 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         // 注册表写盘成功后立即热重载进程内副本：聊天/命令线程即刻可见新模型，
         // 无需重启；重载失败（理论上仅权限竞态）保留旧表，如实回报前端
         const bool hotReloaded = models.reload();
+        // 面板只在 toast 里短暂显示这些提示，日志里留一份供排障（口径与启动检查一致）
+        logModelReferenceDiagnostics("面板保存模型注册表后仍有模型引用问题",
+                                     referenceDiagnostics);
 
         for (const ConfigDiagnostic &diagnostic : validation)
             warnings.push_back(diagnostic);
+        warnings.insert(warnings.end(), referenceDiagnostics.begin(),
+                        referenceDiagnostics.end());
         const json body = {{"hotReloaded", hotReloaded},
                            {"warnings", diagnosticsToArray(warnings)}};
         response.set_content(body.dump(), "application/json");

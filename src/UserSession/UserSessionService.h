@@ -20,8 +20,9 @@ class MemoryService;
 class ImageAssetStore;
 
 // 这个用户现在用哪个模型：手动选过（#切换模型）用自己选的，没选过跟随当前默认模型
-// （用户定规 2026-11-15：默认模型改了老用户跟）。解析用户模型的唯一实现，
-// 请求装配与查询当前模型（#查询模型 / get_current_model）都经它
+// （用户定规 2026-11-15：默认模型改了老用户跟）。手动选的模型后来从注册表删掉时，
+// UserSessionService 会清空 current_model、回落当前默认模型并记一次 WARNING；
+// 请求装配与查询当前模型（#查询模型 / get_current_model）都经该服务，二者一致
 inline std::string resolveModelName(const Person &person, const ChatOptions &chat)
 {
     return person.current_model.value_or(chat.defaultModel);
@@ -98,6 +99,10 @@ private:
 private:
     void ensureUserExistsUnlock(const uint64_t user_id, const BotIdentity &bot);
     Person createDefaultPerson(const uint64_t user_id, const BotIdentity &bot);
+    // 实际会用的模型（resolveModelName 的运行期版本）：手动选的模型已不在注册表时
+    // 清空 current_model、回落当前默认模型并 LOG_WARNING 一次，此后跟随默认
+    std::string resolveModelNameUnlock(uint64_t user_id, Person &person,
+                                       const ChatOptions &chat);
     // 读取 soul.md 作为默认人格；不可用时退回内置默认人格（用 bot 的名字）
     std::string loadSoulFallback(const BotIdentity &bot) const;
     const ModelRegistry &registry;

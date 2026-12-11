@@ -120,7 +120,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 ### 6.2 GetCurrentModelAction `get_current_model`
 
-无参；getter 是构造注入的 `function<string(uint64_t)>`（组合根绑 `USS.getModelName`，经 `resolveModelName` 给出手动选的模型或当前默认模型，L1.a）；返回 `"当前模型：" + 名字`。
+无参；getter 是构造注入的 `function<string(uint64_t)>`（组合根绑 `USS.getModelName`，经 `resolveModelName` 给出实际会用的模型：手动选的仍在注册表就用它，否则当前默认模型；手动选的被删时回落默认，L1.a）；返回 `"当前模型：" + 名字`。
 
 ### 6.3 SendVoiceTool `send_voice`（2026-11-16 起取代 `set_voice_mode`，ADR-025）
 
