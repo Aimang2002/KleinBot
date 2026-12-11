@@ -11,6 +11,8 @@
 #include "../Log/Log.h"
 #include "DockOptions.h"
 #include "EndpointChatModel.h"
+#include "ModelHealth.h"
+#include "../Port/HealthReporter.h"
 #include <atomic>
 #include <string>
 #include <memory>
@@ -27,6 +29,13 @@ public:
         this->registryLLM.emplace("Anthropic", std::make_unique<AnthropicStandard>(network, running));
     }
 
+    // 健康上报端口（组合根注入）：默认指向空对象，现有构造与调用方不必改动。
+    // 传 nullptr 恢复为空对象。只在启动期设置，之后只读
+    void setHealthReporter(HealthReporter *reporter)
+    {
+        this->healthReporter = reporter != nullptr ? reporter : &nullHealthReporter();
+    }
+
     ChatResponse RequestChat(const ChatModel &model, const std::string &model_name, const ChatRequest &request)
     {
         ChatResponse response;
@@ -36,9 +45,12 @@ public:
             LOG_ERROR("错误的API规范");
             response.code = -1;
             response.error_message = "你的服务API规范为：" + model.api_standard + "，当前并未支持";
+            reportOutcome(model_name, response);
             return response;
         }
         response = LLM->second->request_chat(model, model_name, request);
+        // 调用方给的短超时到点掐掉是预期内的快速失败，与 cancelled 一样不上报
+        reportOutcome(model_name, response, model_health::isExpectedLocalTimeout(request, response));
         return response;
     }
 
@@ -51,9 +63,11 @@ public:
             LOG_ERROR("错误的API规范");
             response.code = -1;
             response.error_message = "你的服务API规范为：" + model.api_standard + "，当前并未支持";
+            reportOutcome(model_name, response);
             return response;
         }
         response = LLM->second->request_vision(model, model_name, prompt, base64);
+        reportOutcome(model_name, response);
         return response;
     }
 
@@ -66,9 +80,11 @@ public:
             LOG_ERROR("错误的API规范");
             response.code = -1;
             response.error_message = "你的服务API规范为：" + model.api_standard + "，当前并未支持";
+            reportOutcome(model_name, response);
             return response;
         }
         response = LLM->second->request_image(model, model_name, prompt);
+        reportOutcome(model_name, response);
         return response;
     }
 
@@ -101,7 +117,19 @@ public:
     }
 
 private:
+    // 三个 Response 类型各自有 code/cancelled/error_message，字段名相同、类型不同，
+    // 用模板收在一处，免得三次上报各写一遍
+    template <typename Response>
+    void reportOutcome(const std::string &model_name, const Response &response,
+                       bool expectedLocalTimeout = false)
+    {
+        model_health::reportCallResult(*this->healthReporter, model_name, response.code,
+                                       response.cancelled, response.error_message,
+                                       expectedLocalTimeout);
+    }
+
     std::unordered_map<std::string, std::unique_ptr<LLMPort>> registryLLM;
+    HealthReporter *healthReporter = &nullHealthReporter();
 };
 
 #endif

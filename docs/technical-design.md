@@ -514,8 +514,20 @@ flowchart TB
 | [ADR-040](adr/ADR-040.md) | 纠错闭环：回想检验当时用着的认识，不成立的由她收窄、改写或放下 |
 | [ADR-041](adr/ADR-041.md) | 整理：把说同一件事的认识合成一条，旧的挂场景的做法改写成全局模板 |
 | [ADR-042](adr/ADR-042.md) | 评测期：冻结回想对账本的写入，并留出只带教导的对照组 |
+| [ADR-043](adr/ADR-043.md) | 主动消息出口与健康汇总器：所有“主动找管理员”的地基 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
+
+### 3.9 主动消息与自检（ADR-043）
+
+所有“主动找管理员”的消息走同一个出口，由出口决定发不发、何时发、怎么合并、记下发了什么；各自检来源只把“这次成功还是失败”报给汇总器，由汇总器按来源自己的敏感度档案判断何时报警、何时报恢复。两者都是通用机制，具体来源只出现在组合根的注册处：出口注册 `OutreachSource`（`health`、`friend_request`、`daily_greeting`），汇总器注册 `HealthProfile`（`model`、`config`、`outbound`）。
+
+- **出口**（`src/Outreach/`）：`post(OutreachNotice)` 可从任意线程入队（队列 64，满了丢最旧，每条带入队序号）；`flush(now)` 由轮询线程每轮调用，依次做按 (来源, 主题) 的冷却去重（表每次清理过期条目、条目上限 256）、全局每小时上限（6 条，只约束声明为计入上限的来源）、把同一轮可合并的 System 消息合成一条（落在它最早那条消息的位置上）、Persona 渲染（注入的 `std::function<std::string(const OutreachRenderRequest &)>`，出口不认识 `ChatService`）后经 `MessageSenderPort` 私聊发出。超出每小时上限的消息**不丢弃**：按入队序号排序后留在队列最前面，下一个名额出现时按原投递顺序再发；Persona 先占名额再渲染，渲染失败且无兜底时释放名额。每条带唯一 `correlation_id`（`outreach-<启动时刻秒>-<序号>`，跨进程不撞号），并在 50 条的环形缓冲里留一条 `OutreachRecord`（口吻、实际发出的文字、时刻、送达状态、消息 ID 原样、全部出处 `origins`；不设单值 sourceId/topic，避免只看第一条）；出口实现 `DeliveryReceiptSink`，按 `correlation_id` 回填状态与消息 ID，陌生的键忽略。
+- **汇总器**（`src/Health/`）：`report(HealthSignal)` 线程安全、摊还 O(1)，按 `(来源, 对象)` 维护滑动窗口（每对象样本上限 256）；`collect(now)` 返回本轮新的报警/恢复事件，`format(event)` 写成带【自检】前缀的中文消息。失败分两档：`NeedsAttention`（要人处理）与 `Transient`（可能自己恢复），阈值（窗口、次数、比例、持续时间、恢复所需连续成功数与安静期、短中断阈值、同类冷却及其翻倍上限）全部来自注册的档案，核心不写死任何来源的数值。**两档各有独立状态**：连续成功、最近一次失败、本轮故障的首次失败（持续故障期间保持这次故障真正的开始时刻、跨窗口累计，只在窗口内已无本类失败或恢复之后清空；持续时长与“首次失败”都按它算，不依赖可能被挤出的样本，缺失时兜底成“现在”）、是否在报警、冷却与翻倍计数都分开；另一类失败不打断这一类的恢复，两类都在报警时各自报恢复（消息写明是哪一类）。恢复要求这一类连续成功 **且** 距这一类最近一次失败已过安静期；恢复不重置这一类的冷却，只有报出这一类的恢复消息才把翻倍计数归零。跟踪对象上限 64，超出时优先淘汰未在报警中的对象。detail 截断到 200 字并抹掉 `sk-` 开头、`Bearer` 后与 ≥32 位字母数字的疑似密钥。
+- **端口**：`Port/HealthReporter.h` 定义 `HealthReporter`、`HealthSignal`、`HealthSeverity` 与空对象 `NullHealthReporter`；`Dock`、回执适配器与配置自检只包含这个端口，`HealthAggregator` 实现它。
+- **接线**：`Dock` 每次模型调用结束上报（-1、401/402/403/404 为 `NeedsAttention`，其余失败为 `Transient`，用户取消与调用方自设短超时的到点掐断不上报）；`ReceiptHealthSink` 把回执的 sent/failed 上报（unknown 不算失败）；`ConfigReferenceHealth` 每 5 分钟（启动后立刻一次）对照注册表，只报失败键与“上一轮失败、这一轮好了”的键。轮询线程每轮调 `health_alert_pump::pumpHealthAlerts`（内部 `collect` → `post`）再 `outbox.flush`，不新开线程。好友申请与每日早安也走这个出口（去重与渲染都由出口负责）。各边缘导出自己的 sourceId 常量，组合根只引用常量。
+- **与平台无关**：出口与汇总器只认端口里的平台无关类型——收件人是 `RecipientFn` 返回的 `std::optional<OutboundTarget>`（地址一律字符串，`nullopt` = 没有收件人），记录里的平台消息 ID 只存字符串原样。哪个平台的什么 ID 算“管理员”、怎么翻译成地址，由组合根决定（`bot.manager_id` 为 0 → `nullopt`，否则 `DirectMessageTarget{...}`）；换平台只改这一处翻译。
+- **开关**：`alerts.enabled`（默认 true，热重载即生效）关掉时 `pumpHealthAlerts` 不调用 `collect`——汇总器只累积样本、不推进报警/恢复状态与冷却，重新打开后照常判定（坏掉的问题会补报）。管理员为 0 时出口丢弃整批，只记一次 INFO。自检只能发现模型调用失败、配置引用失效与部分出站失败；与协议端整体断开时自检消息本身也发不出去，回执为 unknown 不上报。
 
 ## 4. 启动和生命周期
 
@@ -539,7 +551,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 | --- | --- | --- |
 | 主线程 | 轮询 `InboundMessageQueue`、提交消息任务、监测退出信号 | 设置 `running=false` |
 | 消息执行器 Worker | 按 `user_id` 串行执行长度检查、过滤、命令和模型处理 | `running=false` 先取消活动模型/语音 HTTP 请求；`KeyedTaskScheduler::shutdown()` 拒绝新任务、丢弃尚未开始的任务并等待活动任务退出 |
-| 定时任务线程 | 每 3 秒检查提醒、处理每日早安消息，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道落库（`PerceptionChannel::flushDue`，内部 30s 或累计 delta≥100 才真正写） | `running=false` 后退出 |
+| 定时任务线程 | 每 3 秒检查提醒、把每日早安投进主动消息出口，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道落库（`PerceptionChannel::flushDue`，内部 30s 或累计 delta≥100 才真正写）；每 5 分钟（启动后立刻一次）做一次配置引用自检；每轮末尾 `HealthAggregator::collect` → 投进出口 → `OutreachOutbox::flush`，主动消息的渲染与发送都在这条线程上（ADR-043） | `running=false` 后退出 |
 | 活动通信线程 | 按 `communication.active_transport` 运行服务器模式 WS、客户端模式 WS 或 HTTP 组合模式；WS 模式下每秒清扫未兑现的业务投递回执（R0.2，60s 未兑现记 unknown） | `running=false`，取消 socket/curl 并 join；HTTP 模式内部含 API sender 子线程 |
 | 配置面板线程 | `webui.enabled` 时运行嵌入式 HTTP 服务器（cpp-httplib），提供配置读写接口 | 看门狗观察到 `running=false` 后调用 `Server::stop()` 使 `listen()` 返回，主清理流程 join |
 | 群聊瞥视线程（R1.1） | 观察通道启动时开着（群内容库已建）且组合根设置了视觉 seam 时由 `GlanceService::start()` 启动（2026-11-15 L2.b 起与 `glance.enabled` 无关，视觉 seam 无条件设置；`glance.enabled` 与视觉就绪在每张图入队时判断）：消费观察路径入队的群图片，按每群每分钟预算与字节去重调用视觉模型，把一行描述写回群缓冲占位符 | `GlanceService::shutdown()`：丢弃 pending（不写标记），进行中的视觉 HTTP 随 `running=false` 取消，返回后不写回 |
@@ -709,7 +721,7 @@ InboundMessage
 1. 网络层噪声过滤：阻止明显无关事件进入业务队列；
 2. 业务层消息过滤：非 message 事件拒绝；关闭群聊时过滤群消息；群聊开启时要求消息的 at 段中明确出现机器人 QQ 号（v2.4.1 起基于 `mentioned_ids` 结构化判断，替代旧版对 raw_message 的 `CQ:at` 字符串匹配——后者存在"正文包含机器人 QQ 号数字即误触发"的缺陷）；私聊直接允许。
 
-notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `post_type` 分流，交给 `EventRouter`（`src/Application/`）按路由键分发给已注册的 handler，无订阅者的事件静默丢弃（v2.4.1 起）。当前注册的唯一被动事件 handler 是 `FriendRequestNotifier`（`src/Event/`，worker 内执行）：好友申请 → flag 去重（内存 1h TTL）后私聊通报管理员，附 `get_stranger_info` 昵称（失败省略），绝不代为处理。进群欢迎与戳一戳回应 handler 曾随 T6 落地，因部署模型对事件场景持续输出退化应答（"我在/收到"类，四轮 prompt 迭代无效）于 2026-09-10 撤下，相关事件现无订阅者、静默丢弃；重做需先解决模型侧问题。已沉淀的教训：对事件场景的模型生成 prompt 应使用纯自然叙事（元词汇和方括号标记会被模型当成需要应答的对话），人格装配宜用管理员会话。普通用户私聊首次来话时，Message 经 `reply` 的情境注记参数在 system prompt 注入"先回应、再顺带自我介绍"（`takeFirstContact` 进程内每用户一次）。图片消息不会再绕过聊天上下文进入独立终点，而是先保存为图片资源，再以 `[image asset_id=...]` 占位符交给聊天模型；模型需要实际查看时调用 `inspect_image`。
+notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `post_type` 分流，交给 `EventRouter`（`src/Application/`）按路由键分发给已注册的 handler，无订阅者的事件静默丢弃（v2.4.1 起）。当前注册的唯一被动事件 handler 是 `FriendRequestNotifier`（`src/Event/`，worker 内执行）：好友申请 → 附 `get_stranger_info` 昵称（失败省略）后交给主动消息出口（topic = flag，1 小时冷却在出口的来源声明里，见 §3.9），绝不代为处理。进群欢迎与戳一戳回应 handler 曾随 T6 落地，因部署模型对事件场景持续输出退化应答（"我在/收到"类，四轮 prompt 迭代无效）于 2026-09-10 撤下，相关事件现无订阅者、静默丢弃；重做需先解决模型侧问题。已沉淀的教训：对事件场景的模型生成 prompt 应使用纯自然叙事（元词汇和方括号标记会被模型当成需要应答的对话），人格装配宜用管理员会话。普通用户私聊首次来话时，Message 经 `reply` 的情境注记参数在 system prompt 注入"先回应、再顺带自我介绍"（`takeFirstContact` 进程内每用户一次）。图片消息不会再绕过聊天上下文进入独立终点，而是先保存为图片资源，再以 `[image asset_id=...]` 占位符交给聊天模型；模型需要实际查看时调用 `inspect_image`。
 
 ## 7. 意图路由和消息输出
 
@@ -1291,7 +1303,7 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 
 `ConfigSnapshotStore` 持有当前不可变 `ConfigSnapshot{SchemaConfig, RuntimeSettings}`。重载时 Store 从启动时指定的同一路径重新加载候选配置，在锁外完成读取和校验，随后生成 `ConfigDiff` 并在临界区整体替换快照；多个 reload 通过独立互斥量串行化。候选不能启动（文件打不开、JSON 解析失败，或诊断里有任何 Error/Fatal）时不发布，返回 success=false 与加载器的全部诊断，调用方继续获得旧快照。2026-11-15 之前 `reload()` 先把诊断移进结果再判 `canStart()`，“能解析但带 Error/Fatal 诊断”的候选也会被发布；L0.d 已修复（§21）。
 
-2026-11-15 起（ADR-023）`#刷新配置文件` 与 Web 配置面板（16.3 节）保存都经唯一的入口 `ConfigReloader::reload()`：它串行化整个“重载并应用”，取旧快照、调 Store 的 `reload()`，发布成功后按规则表（`Bootstrap/ConfigRules.cpp`）逐行比较新旧配置，把变化的键归为已应用（`applies` 行，应用函数把新值换进组合根的 `LiveSettings`）与需重启（`restart()` 行）两类，`#刷新配置文件` 的反馈按这两类如实生成（“配置已刷新：N 项变化，已生效 X 项。需重启才能生效 Y 项：路径…”），面板返回的 JSON 字段不变。`ConfigDiff` 只记录字段路径和影响等级，不记录 API key 或 Token 值；档位只来自规则表，实际只产生 `Dynamic` 与 `Restart`（`Rebuild` 枚举值保留、不再产生）。**现状（L2.e）**：下列键重载即生效（规则表行数与各档位键数见[卷04 §5 规则表与影响等级](tech-max/04-配置系统.md#规则表与影响等级configrulescpp-全表)）——chat 组 6 个（没手动 `#切换模型` 的用户跟随新的默认模型）、三个专用模型端点 12 个、voice 5 个（`voice.enabled` 与 `#激活语音`/`#冻结语音` 后写者生效）、memory 5 个、`web_search` 除 `provider` 外 9 个、`web_fetch` 7 个、`network.proxy`、`bot.name`/`bot.aliases`/`bot.group_chat_enabled`、affect 4 个、glance 2 个；持活值的模块从下一次操作起用新值。其余键只能重启：`schema_version`、`bot.id`、`bot.manager_id`、`chat.worker_threads`、`web_search.provider`、`storage` 2 个、communication 17 个、`webui` 4 个。`chat.top_p` 已删除（L2.e，从未送进模型请求）：旧配置里还写着它时按未知字段告警后忽略，启动、重载、面板保存照常。配置里的模型名引用由 `Configuration/ModelReferenceCheck` 统一对照注册表：`chat.default_model` 与注册表形态的 `models.vision/drawing.model` 是硬引用（Error），`memory.model`、`affect.judge_model`、`models.worker.model` 有设计好的回退（Warning）。启动与 `#刷新配置文件` 只记日志（硬 ERROR、软 WARNING），不阻止启动/重载；注册表一个模型都没有时按首次部署口径不重复报。`memory.model` 只在 `memory.enabled` 时检查，`affect.judge_model` 只在 `affect.enabled` 且 `policy=judge` 时检查（用不到就不刷噪音）。两条面板保存路径对称地只拦“本次弄坏的”硬引用：保存配置对比当前快照里同一键的旧值（值变了且未注册才 422，值没变、原本就失效的降为 Warning，不挡住改温度这类无关保存）；保存注册表对比进程内当前副本的名字（保存前在表里、保存后不在才 422），保存前就已失效的降为 Warning 并说明本次未修复它。注册表为空时保存配置全部只告警。这样部署者可以先加新模型、再回配置页改默认模型，不会被旧故障两头堵死。两条保存路径共用一把锁，检查→写盘→重载串行，避免两个页面同时保存时互相漏检。运行时仍缺模型时，跟随默认的用户请求按原有路径报“当前模型未注册”；手动 `#切换模型` 选过、后来被删掉的模型会回落当前默认模型并清空该用户的手动选择。
+2026-11-15 起（ADR-023）`#刷新配置文件` 与 Web 配置面板（16.3 节）保存都经唯一的入口 `ConfigReloader::reload()`：它串行化整个“重载并应用”，取旧快照、调 Store 的 `reload()`，发布成功后按规则表（`Bootstrap/ConfigRules.cpp`）逐行比较新旧配置，把变化的键归为已应用（`applies` 行，应用函数把新值换进组合根的 `LiveSettings`）与需重启（`restart()` 行）两类，`#刷新配置文件` 的反馈按这两类如实生成（“配置已刷新：N 项变化，已生效 X 项。需重启才能生效 Y 项：路径…”），面板返回的 JSON 字段不变。`ConfigDiff` 只记录字段路径和影响等级，不记录 API key 或 Token 值；档位只来自规则表，实际只产生 `Dynamic` 与 `Restart`（`Rebuild` 枚举值保留、不再产生）。**现状（L2.e）**：下列键重载即生效（规则表行数与各档位键数见[卷04 §5 规则表与影响等级](tech-max/04-配置系统.md#规则表与影响等级configrulescpp-全表)）——chat 组 6 个（没手动 `#切换模型` 的用户跟随新的默认模型）、三个专用模型端点 12 个、voice 5 个（`voice.enabled` 与 `#激活语音`/`#冻结语音` 后写者生效）、memory 5 个、`web_search` 除 `provider` 外 9 个、`web_fetch` 7 个、`network.proxy`、`bot.name`/`bot.aliases`/`bot.group_chat_enabled`、affect 4 个、glance 2 个、`alerts.enabled`（自检提醒总开关，ADR-043）；持活值的模块从下一次操作起用新值。其余键只能重启：`schema_version`、`bot.id`、`bot.manager_id`、`chat.worker_threads`、`web_search.provider`、`storage` 2 个、communication 17 个、`webui` 4 个。`chat.top_p` 已删除（L2.e，从未送进模型请求）：旧配置里还写着它时按未知字段告警后忽略，启动、重载、面板保存照常。配置里的模型名引用由 `Configuration/ModelReferenceCheck` 统一对照注册表：`chat.default_model` 与注册表形态的 `models.vision/drawing.model` 是硬引用（Error），`memory.model`、`affect.judge_model`、`models.worker.model` 有设计好的回退（Warning）。启动与 `#刷新配置文件` 只记日志（硬 ERROR、软 WARNING），不阻止启动/重载；注册表一个模型都没有时按首次部署口径不重复报。`memory.model` 只在 `memory.enabled` 时检查，`affect.judge_model` 只在 `affect.enabled` 且 `policy=judge` 时检查（用不到就不刷噪音）。两条面板保存路径对称地只拦“本次弄坏的”硬引用：保存配置对比当前快照里同一键的旧值（值变了且未注册才 422，值没变、原本就失效的降为 Warning，不挡住改温度这类无关保存）；保存注册表对比进程内当前副本的名字（保存前在表里、保存后不在才 422），保存前就已失效的降为 Warning 并说明本次未修复它。注册表为空时保存配置全部只告警。这样部署者可以先加新模型、再回配置页改默认模型，不会被旧故障两头堵死。两条保存路径共用一把锁，检查→写盘→重载串行，避免两个页面同时保存时互相漏检。运行时仍缺模型时，跟随默认的用户请求按原有路径报“当前模型未注册”；手动 `#切换模型` 选过、后来被删掉的模型会回落当前默认模型并清空该用户的手动选择。
 
 ### 16.2 配置领域
 
@@ -1310,6 +1322,7 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 | Web 配置面板 | `WebUiSettings`（Bootstrap 映射） |
 | 决策层（affect） | `AffectOptions`（`src/Affect` 模块自有，Bootstrap 映射；2026-11-15 L1.f 由 `Bootstrap/RuntimeSettings.h` 的 `AffectSettings` 迁来） |
 | 群聊瞥视 | `GlanceOptions`（`src/Perception` 模块自有，Bootstrap 映射；Perception 不 include Configuration，由依赖测试机检） |
+| 自检提醒（ADR-043） | `alerts.enabled`：组合根的 `Live<bool>`，只有开关一个字段；出口每轮 `flush` 前读一次 |
 
 通信配置通过 `communication.active_transport` 选择 `communication.transports` 中一个命名 Profile。Profile `type` 当前支持 `forward_websocket`、`reverse_websocket` 和 `http`；协议 `type` 当前只支持 `onebot`，后续 Milky/Satori 通过独立协议配置和 codec 扩展，不改变业务消息队列。
 
@@ -1670,6 +1683,11 @@ lock → 判断 empty → move front → pop → unlock
 | 群卡缓存 | `GroupCards` 的 mutex（只护按群的缓存；调后端读写库时不持它，库经记忆库自己的 `dbMutex`） | 消息工作线程（@ 回复、写群卡工具、`forget_guidance`）、群 lane、回想线程 |
 | 群缓冲镜像 | `GroupContextStore::mutex`（SQLite 写在锁外） | 消息工作线程、定时线程、群 lane、瞥视 worker（findText/updateText） |
 | 定时提醒队列与 reminders 连接 | `ReminderService::queueMutex` + `ReminderStore::dbMutex` | 消息工作线程（工具调用）、定时线程 |
+| 主动消息出口的队列 | `OutreachOutbox::queueMutex_`（只护入队、取走整批与把未发完的放回队首；`flush` 先 swap 再在锁外处理） | 任意线程 `post`（模型 worker、事件 worker、定时线程）；定时线程 `flush` |
+| 主动消息出口的去重与每小时计数 | `OutreachOutbox::stateMutex_`（叶子锁：只护 (来源,主题)→上次发送时刻与冷却、计入上限的发送时刻表、名额耗尽告警位，锁内不做渲染、不发消息） | 定时线程 `flush`（`post` 不取它） |
+| 主动消息出口的记录环与序号 | `OutreachOutbox::recordsMutex_`（叶子锁：只护 `nextSequence_` 与 50 条记录；发消息的端口调用在锁外） | 定时线程（写记录）、传输线程（`onReceipt` 回填）、任意读 `recent` 的线程 |
+| 健康汇总器的窗口与冷却 | `HealthAggregator::mutex`（只护 `(来源, 对象)` 的样本与状态；上报与 `collect` 都在锁内做完数值判断，锁内不渲染、不发消息） | 任意 `report` 线程（模型 worker、传输线程、定时线程）、定时线程 `collect` |
+| 健康档案与出口来源声明 | 两个注册表各自的 mutex（启动期写、之后只读；`find` 返回副本） | 组合根（注册）、各上报方与出口（读取） |
 | 日志队列 | `Log::Impl::mutex_ + condition_variable` | 所有线程、日志线程 |
 | `running` | `std::atomic<bool>` | 主线程及长生命周期线程 |
 | 退出信号编号 | `sig_atomic_t` | 信号处理器、主线程 |

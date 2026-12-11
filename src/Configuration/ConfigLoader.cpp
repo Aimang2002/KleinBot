@@ -616,7 +616,7 @@ ConfigLoadResult ConfigLoader::loadDocument(const json &document) const
     decoder.unknownFields(document,
                           {"schema_version", "bot", "chat", "models", "voice",
                            "memory", "affect", "glance", "web_search", "web_fetch", "perception",
-                           "storage", "network", "communication", "webui"},
+                           "storage", "network", "communication", "webui", "alerts"},
                           "$" );
 
     SchemaConfig config;
@@ -884,6 +884,16 @@ ConfigLoadResult ConfigLoader::loadDocument(const json &document) const
         config.glance.enabled = decoder.boolean(*glance, "enabled", "glance.enabled", false);
         config.glance.perGroupPerMinute = static_cast<int>(decoder.integer(
             *glance, "per_group_per_minute", "glance.per_group_per_minute", 6, 1, 60));
+    }
+
+    // 主动找管理员的提醒（ADR-043）：只有一个总开关，默认开。
+    // 关掉后轮询线程不再调用汇总器的 collect：只累积样本、不推进报警/恢复判定，
+    // 也不发给管理员；重新打开后按窗口照常判定（坏掉的问题会补报）
+    const json *alerts = decoder.object(document, "alerts", "alerts");
+    if (alerts != nullptr)
+    {
+        decoder.unknownFields(*alerts, {"enabled"}, "alerts");
+        config.alerts.enabled = decoder.boolean(*alerts, "enabled", "alerts.enabled", true);
     }
 
     // push 段已移除（推送门移出主干）：残留内容落入顶层 unknownFields 检查，仅提示后忽略

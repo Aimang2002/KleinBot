@@ -110,6 +110,7 @@ nlohmann::json defaultDocument(const std::string &webUiToken)
             "image_assets": "source/image_assets"
         },
         "network": {"proxy": ""},
+        "alerts": {"enabled": true},
         "communication": {
             "protocol": {"type": "onebot", "options": {}},
             "active_transport": "onebot-reverse",

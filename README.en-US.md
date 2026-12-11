@@ -240,7 +240,7 @@ Open-source projects can be utilized via API calls or running internally on the 
 
 KleinBot reads `config.json` from the working directory at startup. On first run a placeholder skeleton is generated automatically (the Web panel comes up with it and its access token is printed in the startup log); the committed `config.example.json` is a complete template without secrets.
 
-The root object is divided by responsibility: `bot`, `chat`, `models`, `features`, `memory`, `web_search`, `web_fetch`, `storage`, `network`, `communication`, and `webui`. Secret fields (API keys, tokens) accept either a local literal or an environment variable via `from_env`; the latter is recommended.
+The root object is divided by responsibility: `bot`, `chat`, `models`, `features`, `memory`, `web_search`, `web_fetch`, `storage`, `network`, `communication`, `alerts`, and `webui`. Secret fields (API keys, tokens) accept either a local literal or an environment variable via `from_env`; the latter is recommended.
 
 See `README.md` (Chinese) for the full parameter reference.
 

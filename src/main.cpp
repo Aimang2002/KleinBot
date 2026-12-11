@@ -5,6 +5,10 @@
 #include <atomic>
 #include <cstdlib>
 #include <csignal>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
 #include "JsonParse/JsonParse.h"
 #include "Application/EventRouter.h"
 #include "Application/InboundCoalescer.h"
@@ -90,6 +94,7 @@
 #include "Tool/GenerateImageTool.h"
 #include "Tool/InspectImageTool.h"
 #include "Tool/SendImageTool.h"
+#include "ModelApiCaller/ModelHealth.h"
 #include "ModelApiCaller/Voice/Voice.h"
 #include "ModelApiCaller/ModelEndpointResolver.h"
 #include "Persistence/ConversationStore.h"
@@ -98,6 +103,14 @@
 #include "Memory/GroupCard.h"
 #include "Memory/PersonCard.h"
 #include "utils/KeyedTaskScheduler.h"
+#include "Bootstrap/ConfigReferenceHealth.h"
+#include "Bootstrap/HealthAlertPump.h"
+#include "Event/DailyGreeting.h"
+#include "Health/HealthAggregator.h"
+#include "Health/HealthProfileRegistry.h"
+#include "MessageSender/ReceiptHealthSink.h"
+#include "Outreach/OutreachOutbox.h"
+#include "Outreach/OutreachSourceRegistry.h"
 
 namespace
 {
@@ -138,6 +151,22 @@ bool sleepWhileRunning(const std::atomic<bool> &running, std::chrono::millisecon
 
 }
 
+// 主动消息出口与自检的接线（ADR-043）：轮询线程每轮要用的汇总器与出口，
+// 以及配置引用自检的只读输入。引用的都是 main 作用域里的栈对象，
+// 线程在它们之后启动、在它们之前收
+struct AlertsWiring
+{
+	HealthAggregator &health;
+	OutreachOutbox &outbox;
+	ConfigReferenceHealth &configHealth;
+	ConfigSnapshotStore &configStore;
+	ModelRegistry &models;
+	const Live<bool> &enabled; // alerts.enabled：关掉时汇总器只累积样本、不推进报警状态
+};
+
+// 配置引用多久查一次（秒）：与启动检查同一口径，注册表为空时这一轮直接跳过
+constexpr std::int64_t kConfigReferenceCheckSeconds = 300;
+
 // 子线程
 void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 				   ReminderService &reminders, CapabilityBroker &capabilities,
@@ -146,8 +175,11 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 				   GroupContextService &groupContextService,
 				   EngagementService &engagement, ImageAssetStore &groupAssets,
 				   affect::ReflectionService &reflection,
-				   uint64_t managerId, const std::atomic<bool> &running)
+				   uint64_t managerId, const AlertsWiring &alerts,
+				   const std::atomic<bool> &running)
 {
+	// 启动后立刻查第一次，之后每 kConfigReferenceCheckSeconds 一次
+	std::int64_t nextConfigCheck = 0;
 	while (running.load())
 	{
 		std::time_t now = std::time(nullptr);
@@ -156,19 +188,22 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 		std::tm *local_time = std::localtime(&now);
 		if (managerId != 0 && local_time->tm_hour == 8 && local_time->tm_min == 0 && local_time->tm_sec < 4)
 		{
-			const std::string message = "早上好，请跟我打招呼的同时来一句元气满满的句子，让我一整天都有活力（直接说就好，不要在前面加上语气词例如“好的”）";
+			// 投到出口，由出口在 flush 时用她的口吻渲染（Persona）。触发窗口有 3 秒、轮询每 3 秒
+			// 一轮，可能命中两次；出口对该主题的 1 小时冷却保证一天只发一条。
+			// 生成失败时出口记一条 WARNING 并跳过（不发空消息，也不把错误文案发给管理员）
 			LOG_INFO("每日早安即将发送，亲爱的管理员，早上好。");
-			std::string response = chatService.replyInCharacter(managerId, message);
-			// 生成失败静默跳过：不发空消息，也不把错误文案发给管理员，下一天再试
-			if (!response.empty())
-			{
-				sender.deliver(OutboundDelivery{
-					DirectMessageTarget{std::to_string(managerId)}, TextMessage{response}});
-			}
-			else
-			{
-				LOG_WARNING("每日早安生成失败，今日跳过");
-			}
+			alerts.outbox.post(OutreachNotice{daily_greeting::kOutreachSourceId,
+										   daily_greeting::kTopic, daily_greeting::kPrompt, {}});
+		}
+
+		// 配置引用自检（ADR-043）：每 5 分钟一次、启动后立刻一次。修好之后同一批键会上报 ok，
+		// 汇总器据此发“已恢复”。注册表为空时函数内部跳过（口径同启动检查）
+		const std::int64_t loopNow = static_cast<std::int64_t>(now);
+		if (loopNow >= nextConfigCheck)
+		{
+			nextConfigCheck = loopNow + kConfigReferenceCheckSeconds;
+			const std::shared_ptr<const ConfigSnapshot> configSnapshot = alerts.configStore.current();
+			alerts.configHealth.poll(*configSnapshot->schema, alerts.models.modelNames());
 		}
 
 		// 到期提醒：逐条经模型以人格口吻渲染后私聊送达，模型失败时兜底直发原文
@@ -206,6 +241,14 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 		engagement.pump(nowSeconds());
 		// 回想（经历层 E3）：60s 节流，到期的群入队，模型调用在回想服务自己的线程上
 		reflection.pump(nowSeconds());
+
+		// 自检产出（ADR-043）：汇总器只产出事件，由这个边缘小函数变成出口的消息。
+		// alerts.enabled 关着时它不 collect——汇总器只累积样本，不推进报警/恢复状态，
+		// 重新打开后按窗口照常判定（该报的补报）
+		health_alert_pump::pumpHealthAlerts(alerts.health, alerts.outbox,
+											*alerts.enabled.get(), loopNow);
+		// 出口统一发送：每轮一轮，不新开线程（去重、限额、合并、Persona 渲染都在这里）
+		alerts.outbox.flush(loopNow);
 
 		sleepWhileRunning(running, std::chrono::seconds(3));
 	}
@@ -437,8 +480,38 @@ int main(int argc, char **argv)
 	// chat 组配置持活值（ADR-023），重载后下一次请求即用新值
 	UserSessionService userSession(models, conversationStore, liveSettings.bot, liveSettings.chat,
 	                                "source/soul.md");
+	// 自检（ADR-043）：健康档案与汇总器。阈值由注册者在组合根给出（这里是唯一的“边缘注册处”），
+	// 核心只按数值判断。声明在 Dock 之前：Dock 持它的指针，先于它析构。
+	// 档案的默认值都偏保守——宁可晚报，不要误报
+	HealthProfileRegistry healthProfiles;
+	{
+		HealthProfile model;
+		model.id = model_health::kSourceId;
+		model.displayName = "模型";
+		healthProfiles.registerProfile(model);
+
+		// 配置引用是稀疏事件：一次 Error 就该说，修好就该报恢复，不用等连续几次
+		HealthProfile config;
+		config.id = ConfigReferenceHealth::kSourceId;
+		config.displayName = "配置";
+		config.attentionMinFailures = 1;
+		config.attentionMinRatio = 0.0;
+		config.recoverySuccesses = 1;
+		config.recoveryQuietSeconds = 0; // 修好就报恢复，不必再等安静期
+		config.minOutageToReportSeconds = 0;
+		healthProfiles.registerProfile(config);
+
+		// 消息发送：失败可能是同一条消息重发就能好，用 Transient 的默认档（数量、比例、持续时长）
+		HealthProfile outbound;
+		outbound.id = ReceiptHealthSink::kSourceId;
+		outbound.displayName = "消息发送";
+		healthProfiles.registerProfile(outbound);
+	}
+	HealthAggregator healthAggregator(healthProfiles);
 	// 两个模型适配器每次请求开头从活值取代理（network.proxy 改了下一次请求即用新代理）
 	Dock dock(liveSettings.dock, &running);
+	// 每次模型调用结束上报一次（成功的调用也算，恢复要靠它）
+	dock.setHealthReporter(&healthAggregator);
 	// 后台任务按顺序换模型（ADR-037）：回想与长期记忆提取共用这一个顺序——memory.model →
 	// chat.default_model → models.worker，按注册表解析、去重；每次调用前按当前配置现取
 	const EndpointChainProvider backgroundModels = [&liveSettings, &models]()
@@ -674,6 +747,45 @@ int main(int argc, char **argv)
 	InboundMessageQueue inboundQueue;
 	OutboundMessageQueue outboundQueue;
 	QueuedMessageSender messageSender(outboundQueue);
+	// 主动消息出口（ADR-043）：所有“主动找收件人（部署语义上是管理员）”的消息都投到这里。
+	// 声明在发送通道之后、回执扇出之前——出口要发消息（sender 先于它构造），
+	// 扇出挂它的回执指针（扇出先于它析构）。
+	// 三个来源在这里注册，来源 id 由各自的边缘导出（见下）：
+	//   health          自检结果，可合并、计入每小时上限；去重交给汇总器自己的冷却（cooldown 0）
+	//   friend_request  好友申请，同一 flag 一小时只报一次
+	//   daily_greeting  每日早安，用她的口吻渲染，失败就跳过（兜底为空）；不计入上限
+	// 来源 id 都由各自的边缘导出（FriendRequestNotifier、daily_greeting、health_alert_pump）
+	OutreachSourceRegistry outreachSources;
+	outreachSources.registerSource({health_alert_pump::kOutreachSourceId, OutreachVoice::System, 0,
+									true, true});
+	outreachSources.registerSource({FriendRequestNotifier::kOutreachSourceId,
+									OutreachVoice::System, 3600, false, false});
+	outreachSources.registerSource({daily_greeting::kOutreachSourceId, OutreachVoice::Persona, 3600,
+									false, false});
+	OutreachOutbox outbox(
+		outreachSources, messageSender,
+		// 收件人：把平台的“管理员 ID”翻译成端口里的平台无关地址，这是组合根的事。
+		// 每次 flush 现取一次（决定 9：manager_id 目前仍需重启）；没有管理员时返回 nullopt，
+		// 出口据此丢弃整批。换成别的平台只需改这个翻译，出口一行不用动
+		[&liveSettings]() -> std::optional<OutboundTarget>
+		{
+			const std::uint64_t managerId = liveSettings.bot.get()->managerId;
+			if (managerId == 0)
+				return std::nullopt;
+			return DirectMessageTarget{std::to_string(managerId)};
+		},
+		// Persona 渲染：出口不认识 ChatService，只认这个函数。没配管理员时不调模型
+		[&chatService, &liveSettings](const OutreachRenderRequest &request)
+		{
+			const std::uint64_t managerId = liveSettings.bot.get()->managerId;
+			if (managerId == 0)
+				return std::string();
+			return chatService.replyInCharacter(managerId, request.prompt);
+		});
+	// 配置引用的周期自检（ADR-043）：记住上一轮报过失败的键，修好后报一次 ok
+	ConfigReferenceHealth configReferenceHealth(healthAggregator);
+	// 出站回执的健康上报：sent 算成功、failed 算临时故障、unknown 不算（拿不到回执不等于失败）
+	ReceiptHealthSink receiptHealthSink(healthAggregator);
 	// 出站回执（R0.2 / B2）：带 correlation_id 的投递由传输层拿回协议端答复
 	// （真实 message_id / 失败 / 未知），扇出给 affect 执行记录与群自消息回填。
 	// registry 只在 WS 模式分配 echo；HTTP 模式同步拿响应体，直接回报 fanout
@@ -681,6 +793,9 @@ int main(int argc, char **argv)
 	DeliveryReceiptRegistry deliveryReceipts(&receiptFanout);
 	// 决策记录器始终在扇出里：决策库没打开过时它对回执 no-op
 	receiptFanout.addSink(&decisionRecorder);
+	// 主动消息出口按 correlation_id 回填自己发出的记录（送达状态与真实消息 ID）
+	receiptFanout.addSink(&outbox);
+	receiptFanout.addSink(&receiptHealthSink);
 	OneBotEventDecoder oneBotEventDecoder;
 	OneBotMessageEncoder oneBotMessageEncoder;
 	// API 通道（T1 echo 关联）：WS 模式共用 WebSocketApiChannel，HTTP 模式用同步 HttpApiChannel
@@ -868,8 +983,12 @@ int main(int argc, char **argv)
 	messageClass.setGroupCards(&groupCards);
 	// notice/request 事件路由（v2.4.1 T4）+ 好友申请通报（T6）：
 	// handler 在 worker 内执行（事件按 user_id 占 lane），生命周期由 main 作用域保证
-	FriendRequestNotifier friendRequestNotifier(messageSender, activeApiChannel,
-												settings.bot.managerId);
+	FriendRequestNotifier friendRequestNotifier(
+		activeApiChannel,
+		// 通报走主动消息出口：topic 用申请的 flag，来源声明的 1 小时冷却负责去重
+		[&outbox](const std::string &topic, const std::string &text)
+		{ outbox.post(OutreachNotice{FriendRequestNotifier::kOutreachSourceId, topic, text, {}}); },
+		settings.bot.managerId);
 	EventRouter eventRouter;
 	eventRouter.subscribe("request.friend", friendRequestNotifier);
 	KeyedTaskScheduler messageWorkers(
@@ -906,7 +1025,10 @@ int main(int argc, char **argv)
 		"，队列容量 " + std::to_string(settings.messageExecution.maxPendingMessages));
 	glanceService.start();
 	reflectionService.start();
-	std::thread timingThread(pollingThread, std::ref(chatService), std::ref(messageSender), std::ref(reminderService), std::ref(capabilityBroker), std::ref(perceptionChannel), groupContextStore.get(), groupListService.get(), std::ref(groupContextService), std::ref(engagementService), std::ref(groupImageAssets), std::ref(reflectionService), settings.bot.managerId, std::cref(running));
+	const AlertsWiring alertsWiring{healthAggregator,       outbox,
+									configReferenceHealth, configStore,
+									models,               liveSettings.alerts};
+	std::thread timingThread(pollingThread, std::ref(chatService), std::ref(messageSender), std::ref(reminderService), std::ref(capabilityBroker), std::ref(perceptionChannel), groupContextStore.get(), groupListService.get(), std::ref(groupContextService), std::ref(engagementService), std::ref(groupImageAssets), std::ref(reflectionService), settings.bot.managerId, std::cref(alertsWiring), std::cref(running));
 
 	std::thread transportThread;
 	switch (transportConfig.mode)

@@ -2,39 +2,38 @@
 #define FRIEND_REQUEST_NOTIFIER_H
 
 #include "../Application/EventRouter.h"
-#include "../Port/MessageSenderPort.h"
 
 #include <cstdint>
-#include <ctime>
 #include <functional>
-#include <mutex>
 #include <string>
-#include <unordered_map>
 
 class OneBotApiChannel;
 
-// 好友申请通知（T6）：私聊转告管理员（QQ 号、验证语、flag），绝不代为处理
+// 好友申请通知（T6）：转告管理员（QQ 号、验证语、flag），绝不代为处理
 // ——set_friend_add_request 属 v2.4.4，本版本只做观察与通报。
-// flag 去重（内存，1h TTL）：实现端重发同一申请不重复打扰。
+//
+// 投递走注入的 Notify（组合根接到主动消息出口）：这里的 flag 就是出口的去重键
+// （topic），同一 flag 的冷却由出口按来源声明的 cooldownSeconds 管，本类不再自己
+// 记一份 seen_——两处各记一份迟早会漂。Notify 只收“主题 + 文字”，收件人、去重、
+// 合并、限额都由出口决定。
 // 附带 echo 地基的首个 get_* 实战：get_stranger_info 取申请人昵称，失败则省略
 class FriendRequestNotifier : public EventHandler
 {
 public:
-    using Clock = std::function<std::int64_t()>;
+    // 这个功能在主动消息出口注册的来源 id（组合根注册与投递都用它）
+    static constexpr const char *kOutreachSourceId = "friend_request";
 
-    FriendRequestNotifier(MessageSenderPort &sender, OneBotApiChannel &api,
-                          std::uint64_t managerId, Clock clock = {});
+    // 投递一条通报：topic 是去重键，text 是最终文字
+    using Notify = std::function<void(const std::string &topic, const std::string &text)>;
+
+    FriendRequestNotifier(OneBotApiChannel &api, Notify notify, std::uint64_t managerId);
 
     void handle(const InboundMessage &event) override;
 
 private:
-    MessageSenderPort &sender_;
     OneBotApiChannel &api_;
+    Notify notify_;
     std::uint64_t managerId_;
-    Clock clock_;
-
-    std::mutex mutex_;
-    std::unordered_map<std::string, std::int64_t> seen_; // flag → 首次见到时刻
 };
 
 #endif // FRIEND_REQUEST_NOTIFIER_H

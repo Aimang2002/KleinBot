@@ -102,6 +102,13 @@ void applyGlance(LiveSettings &live, const RuntimeSettings &next)
     live.glance.set(next.glance);
 }
 
+// alerts.enabled：轮询线程每轮读一次（ADR-043），关掉即不再判定与发送自检消息；
+// 汇总器只累积样本、不推进报警状态，重新打开后按窗口照常判定（坏掉的问题会补报）
+void applyAlerts(LiveSettings &live, const RuntimeSettings &next)
+{
+    live.alerts.set(next.alertsEnabled);
+}
+
 // network.proxy：一个键作用于三处——模型调用（Dock 的两个适配器）、搜索、抓取。
 // 三个活值一起换，每个只换 proxy，其余字段保持当前值（同一次重载里别的应用函数已换过的也不动）
 void applyProxy(LiveSettings &live, const RuntimeSettings &next)
@@ -187,6 +194,9 @@ constexpr ConfigRule kProductRules[] = {
     // glance
     {"glance.enabled",              applies(applyGlance), field<&SchemaConfig::glance, &GlanceSchema::enabled>},
     {"glance.per_group_per_minute", applies(applyGlance), field<&SchemaConfig::glance, &GlanceSchema::perGroupPerMinute>},
+
+    // alerts：主动找管理员的提醒总开关（ADR-043）
+    {"alerts.enabled", applies(applyAlerts), field<&SchemaConfig::alerts, &AlertsSchema::enabled>},
 
     // web_search：enabled 决定工具是否开放（对象始终构造、始终注册）；provider 决定构造哪一种
     // 搜索实现，只能重启生效

@@ -57,6 +57,8 @@ struct RuntimeSettings
     StorageRuntimeSettings storage;
     TransportConfig transport;
     WebUiSettings webUi;
+    // 主动找管理员的提醒总开关（alerts.enabled，ADR-043）；活值，重载即生效
+    bool alertsEnabled = true;
 };
 
 RuntimeSettings buildRuntimeSettings(const SchemaConfig &schema);

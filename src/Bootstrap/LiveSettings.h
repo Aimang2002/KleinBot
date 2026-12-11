@@ -36,6 +36,7 @@ struct LiveSettings
     Live<GlanceOptions> glance;
     Live<MessageOptions> message;
     Live<AffectOptions> affect;
+    Live<bool> alerts; // alerts.enabled：主动找管理员的提醒总开关（ADR-043）
 };
 
 #endif // LIVE_SETTINGS_H

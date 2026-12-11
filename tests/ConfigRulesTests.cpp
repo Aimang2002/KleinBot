@@ -23,10 +23,10 @@ void applyNothing(LiveSettings &, const RuntimeSettings &)
 }
 }
 
-// 改造前 90 个；chat.top_p 删除后 89 个；推送门移除后 82 个
-TEST(ConfigRulesTest, ProductTableHasEightyTwoKeys)
+// 改造前 90 个；chat.top_p 删除后 89 个；推送门移除后 82 个；自检提醒加入后 83 个
+TEST(ConfigRulesTest, ProductTableKeyCount)
 {
-    EXPECT_EQ(productConfigRules().size(), 82U);
+    EXPECT_EQ(productConfigRules().size(), 83U);
 }
 
 TEST(ConfigRulesTest, PathsAreUniqueAndEveryRowIsComplete)
@@ -81,6 +81,8 @@ TEST(ConfigRulesTest, AppliesRowsAreExactlyTheWiredKeys)
         // L2.c、L1.f 与 L2.b
         "affect.enabled", "affect.policy", "affect.enforce", "affect.judge_model",
         "glance.enabled", "glance.per_group_per_minute",
+        // 自检提醒（ADR-043）
+        "alerts.enabled",
         // L2.a 与 L1.e
         "web_search.enabled", "web_search.endpoint", "web_search.api_key", "web_search.search_depth",
         "web_search.max_results", "web_search.max_content_chars", "web_search.max_response_bytes",
@@ -89,7 +91,7 @@ TEST(ConfigRulesTest, AppliesRowsAreExactlyTheWiredKeys)
         "web_fetch.request_timeout_ms", "web_fetch.cache_ttl_seconds", "web_fetch.cache_max_entries",
         "network.proxy",
     };
-    EXPECT_EQ(wired.size(), 54U);
+    EXPECT_EQ(wired.size(), 55U);
     EXPECT_EQ(wired, expected);
 }
 

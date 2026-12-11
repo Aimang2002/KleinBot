@@ -105,6 +105,7 @@ RuntimeSettings buildRuntimeSettings(const SchemaConfig &schema)
     result.affect = {schema.affect.enabled, schema.affect.policy, schema.affect.enforce,
                      schema.affect.judgeModel};
     result.glance = {schema.glance.enabled, schema.glance.perGroupPerMinute};
+    result.alertsEnabled = schema.alerts.enabled;
     result.webSearch = {
         schema.webSearch.enabled,
         schema.webSearch.provider,

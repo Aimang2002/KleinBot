@@ -163,6 +163,13 @@ struct WebUiSchema
     std::string accessToken;
 };
 
+// 主动找管理员的自检提醒（ADR-043）：关掉后出口不再把自检结果发给管理员，
+// 其余行为不变。默认开——出问题时她主动说一声是这个能力存在的理由
+struct AlertsSchema
+{
+    bool enabled = true;
+};
+
 struct SchemaConfig
 {
     int schemaVersion = 1;
@@ -179,6 +186,7 @@ struct SchemaConfig
     std::string proxy;
     CommunicationSchema communication;
     WebUiSchema webUi;
+    AlertsSchema alerts;
 };
 
 #endif

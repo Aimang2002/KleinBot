@@ -14,6 +14,7 @@ LiveSettings::LiveSettings(const RuntimeSettings &startup)
       dock(startup.dock),
       glance(startup.glance),
       message(startup.message),
-      affect(startup.affect)
+      affect(startup.affect),
+      alerts(startup.alertsEnabled)
 {
 }

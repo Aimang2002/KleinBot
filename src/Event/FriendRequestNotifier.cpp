@@ -2,18 +2,12 @@
 
 #include "../Log/Log.h"
 #include "../Network/OneBotApiChannel.h"
-#include "../Port/OutboundMessage.h"
 
-namespace
-{
-constexpr std::int64_t kFlagTtlSeconds = 3600; // 同一 flag 一小时内只通知一次
-}
+#include <utility>
 
-FriendRequestNotifier::FriendRequestNotifier(MessageSenderPort &sender, OneBotApiChannel &api,
-                                             std::uint64_t managerId, Clock clock)
-    : sender_(sender), api_(api), managerId_(managerId),
-      clock_(clock ? std::move(clock) : std::function<std::int64_t()>(
-                                            [] { return std::time(nullptr); }))
+FriendRequestNotifier::FriendRequestNotifier(OneBotApiChannel &api, Notify notify,
+                                             std::uint64_t managerId)
+    : api_(api), notify_(std::move(notify)), managerId_(managerId)
 {
 }
 
@@ -25,21 +19,8 @@ void FriendRequestNotifier::handle(const InboundMessage &event)
                  "，未配置管理员，无法通报");
         return;
     }
-
-    // flag 去重：顺带淘汰超 TTL 的旧记录，防止集合无界增长
-    const std::int64_t now = clock_();
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto it = seen_.begin(); it != seen_.end();)
-        {
-            if (now - it->second >= kFlagTtlSeconds)
-                it = seen_.erase(it);
-            else
-                ++it;
-        }
-        if (!seen_.emplace(event.flag, now).second)
-            return;
-    }
+    if (!notify_)
+        return;
 
     // 申请人昵称尽力而为：查询失败省略，不影响通报主链路
     std::string nickname;
@@ -55,10 +36,9 @@ void FriendRequestNotifier::handle(const InboundMessage &event)
                        "，验证语：" + (event.comment.empty() ? "（无）" : event.comment) +
                        "，处理令牌：" + event.flag +
                        "。自动处理将在后续版本提供，请手动处理。";
-    LOG_INFO("好友申请已通报管理员：user_id=" + std::to_string(event.user_id) +
+    // 如实说“交给出口”：实际发不发、发几条由出口的去重与限额决定
+    LOG_INFO("好友申请已交给主动消息出口：user_id=" + std::to_string(event.user_id) +
              "，flag=" + event.flag);
-    OutboundDelivery delivery;
-    delivery.target = DirectMessageTarget{std::to_string(managerId_)};
-    delivery.message = TextMessage{std::move(text)};
-    sender_.deliver(std::move(delivery));
+    // 同一 flag 一小时内只通报一次由出口的来源声明负责（topic = flag）
+    notify_(event.flag, text);
 }

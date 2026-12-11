@@ -101,7 +101,7 @@ TEST(ConfigTemplateTest, CreateIfMissingGeneratesLoadableConfig)
     // manager_id 为 0（未设置），不预置假管理员
     for (const char *section : {"bot", "chat", "models", "voice", "memory", "affect", "glance",
                                 "web_search", "web_fetch", "storage", "network", "communication",
-                                "webui"})
+                                "alerts", "webui"})
         EXPECT_TRUE(document.contains(section)) << section;
     EXPECT_EQ(document["affect"]["enabled"], false);
     EXPECT_EQ(document["affect"]["policy"], "baseline");
@@ -109,6 +109,9 @@ TEST(ConfigTemplateTest, CreateIfMissingGeneratesLoadableConfig)
     EXPECT_EQ(document["affect"]["judge_model"], "");
     EXPECT_EQ(document["glance"]["enabled"], false);
     EXPECT_EQ(document["glance"]["per_group_per_minute"], 6);
+    // 自检提醒（ADR-043）：默认开，首跑骨架里带这个键
+    EXPECT_EQ(document["alerts"]["enabled"], true);
+    EXPECT_TRUE(loaded.config->alerts.enabled);
     EXPECT_EQ(document["chat"]["temperature"], 1.0);
     EXPECT_EQ(document["chat"]["max_message_tokens"], 4096);
     EXPECT_EQ(document["models"]["drawing"]["api_key"], "");

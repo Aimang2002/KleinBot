@@ -90,6 +90,9 @@
     "network": {
         "proxy": ""
     },
+    "alerts": {
+        "enabled": true
+    },
     "communication": {
         "protocol": {
             "type": "onebot",

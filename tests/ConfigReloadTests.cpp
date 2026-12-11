@@ -409,6 +409,51 @@ TEST(ConfigLoaderGlanceTest, ParsesSectionAndClassifiesRestart)
     EXPECT_TRUE(containsChange(diff, "glance.per_group_per_minute", ConfigChangeImpact::Dynamic));
 }
 
+// alerts.enabled（ADR-043）：缺省为开、解析、可以实时生效
+TEST(ConfigLoaderAlertsTest, DefaultsToEnabledWhenSectionMissing)
+{
+    ConfigLoader loader;
+    const ConfigLoadResult loaded = loader.loadText(validConfig);
+    ASSERT_TRUE(loaded.canStart());
+    ASSERT_NE(loaded.config, nullptr);
+    EXPECT_TRUE(loaded.config->alerts.enabled);
+}
+
+TEST(ConfigLoaderAlertsTest, ParsesSectionAndIsDynamic)
+{
+    ConfigLoader loader;
+    const ConfigLoadResult loaded = loader.loadText(R"({
+        "schema_version": 1,
+        "bot": {"id": 10001, "manager_id": 10002, "name": "Klein"},
+        "chat": {"default_model": "test-model"},
+        "models": {"registry_path": "ModelsName.json"},
+        "alerts": {"enabled": false},
+        "communication": {
+            "protocol": {"type": "onebot"},
+            "active_transport": "local",
+            "transports": {
+                "local": {
+                    "type": "reverse_websocket",
+                    "bind": "127.0.0.1",
+                    "port": 8600
+                }
+            }
+        }
+    })");
+    ASSERT_TRUE(loaded.canStart());
+    ASSERT_NE(loaded.config, nullptr);
+    EXPECT_FALSE(loaded.config->alerts.enabled);
+    for (const ConfigDiagnostic &diagnostic : loaded.diagnostics)
+        EXPECT_EQ(diagnostic.path.rfind("alerts", 0), std::string::npos)
+            << "合法 alerts 节不应产生诊断：" << diagnostic.path << " " << diagnostic.message;
+
+    SchemaConfig candidate = *loaded.config;
+    candidate.alerts.enabled = true;
+    const ConfigDiff diff = compareConfig(*loaded.config, candidate);
+    EXPECT_EQ(diff.size(), 1U);
+    EXPECT_TRUE(containsChange(diff, "alerts.enabled", ConfigChangeImpact::Dynamic));
+}
+
 TEST(ConfigLoaderGlanceTest, OutOfRangeBudgetFallsBackToDefaultWithDiagnostic)
 {
     for (const char *value : {"0", "61", "-3"})

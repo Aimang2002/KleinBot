@@ -5,6 +5,7 @@ add_executable(kleinbot_tests
     CapabilityBrokerTests.cpp
     CommandAdapterTests.cpp
     ConfigPanelServerTests.cpp
+    ConfigReferenceHealthTests.cpp
     ConfigReloadTests.cpp
     ConfigReloaderTests.cpp
     ConfigRulesTests.cpp
@@ -27,6 +28,8 @@ add_executable(kleinbot_tests
     GroupLineFormatTests.cpp
     GroupPresenceTests.cpp
     GroupListTests.cpp
+    HealthAlertPumpTests.cpp
+    HealthTests.cpp
     ImagePlaceholderTests.cpp
     InboundCoalescerTests.cpp
     KnowledgeLedgerTests.cpp
@@ -36,6 +39,7 @@ add_executable(kleinbot_tests
     ModelCatalogTests.cpp
     ModelEndpointResolverTests.cpp
     ModelFailoverTests.cpp
+    ModelHealthTests.cpp
     ModelReferenceCheckTests.cpp
     LearningBacklogTests.cpp
     WriteQualityTests.cpp
@@ -48,10 +52,12 @@ add_executable(kleinbot_tests
     NetworkAuthTests.cpp
     OneBotApiCallerTests.cpp
     OutboundInfrastructureTests.cpp
+    OutreachTests.cpp
     PerceptionChannelTests.cpp
     PersonCardTests.cpp
     ReflectionTests.cpp
     ReplayDumpTests.cpp
+    ReceiptHealthSinkTests.cpp
     ReminderTests.cpp
     ReplyCheckTests.cpp
     ReplyConstraintsTests.cpp
