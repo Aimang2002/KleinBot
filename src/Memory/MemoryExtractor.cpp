@@ -35,6 +35,8 @@ EndpointChain MemoryExtractor::singleModel(const std::string &modelName) const
     endpoint.endpoint = model->endpoint;
     endpoint.apiKey = model->api_key;
     endpoint.apiStandard = model->api_standard;
+    // 来源跟着地址与密钥一起拷：漏了它，同一个注册表端点在自检里会被当成两个对象
+    endpoint.source = model->source;
     return EndpointChain{{endpoint, modelName}};
 }
 

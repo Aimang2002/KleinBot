@@ -3,6 +3,7 @@
 
 #include "ChatModel.h"
 #include "../../Library/nlohmann/json_fwd.hpp"
+#include <cstddef>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -14,6 +15,16 @@
 // ModelRegistry::reload 与面板保存注册表前的引用检查共用这一份逻辑，避免两处各写一遍。
 // document 是整份注册表（含 Models 数组）；不是对象/没有 Models 数组时返回空。
 std::vector<std::string> registryModelNames(const nlohmann::json &document);
+
+// 注册表条目的来源描述（ChatModel::source）：能接在“请检查……”后面的一句话，
+// 例如“模型注册表里 api.deepseek.com 那一项”；接口地址里取不出主机名时按条目序号
+// （从 1 数）写成“模型注册表第 N 项”。sharedHost 为真（同一主机名出现在不止一项，
+// 例如同一供应商的两把密钥）时写成“模型注册表第 N 项（api.deepseek.com）”，分得清是哪一项。
+std::string registryEntrySource(const std::string &endpoint, std::size_t index,
+                                bool sharedHost = false);
+
+// 接口地址里的主机名（不带协议、账号、端口、路径）；取不出时为空
+std::string endpointHost(const std::string &endpoint);
 
 class ModelRegistry
 {

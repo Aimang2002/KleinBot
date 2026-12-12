@@ -527,6 +527,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 - **端口**：`Port/HealthReporter.h` 定义 `HealthReporter`、`HealthSignal`、`HealthSeverity` 与空对象 `NullHealthReporter`；`Dock`、回执适配器与配置自检只包含这个端口，`HealthAggregator` 实现它。
 - **接线**：`Dock` 每次模型调用结束上报（-1、401/402/403/404 为 `NeedsAttention`，其余失败为 `Transient`，用户取消与调用方自设短超时的到点掐断不上报）；`ReceiptHealthSink` 把回执的 sent/failed 上报（unknown 不算失败）；`ConfigReferenceHealth` 每 5 分钟（启动后立刻一次）对照注册表，只报失败键与“上一轮失败、这一轮好了”的键。轮询线程每轮调 `health_alert_pump::pumpHealthAlerts`（内部 `collect` → `post`）再 `outbox.flush`，不新开线程。好友申请与每日早安也走这个出口（去重与渲染都由出口负责）。各边缘导出自己的 sourceId 常量，组合根只引用常量。
 - **与平台无关**：出口与汇总器只认端口里的平台无关类型——收件人是 `RecipientFn` 返回的 `std::optional<OutboundTarget>`（地址一律字符串，`nullopt` = 没有收件人），记录里的平台消息 ID 只存字符串原样。哪个平台的什么 ID 算“管理员”、怎么翻译成地址，由组合根决定（`bot.manager_id` 为 0 → `nullopt`，否则 `DirectMessageTarget{...}`）；换平台只改这一处翻译。
+- **定位**（2026-12-12）：模型端点带 `source`（注册表那一项 / `models.*` 配置路径），上报对象是“模型名，来源”，`HealthSignal.hint` 带上报方给的处理建议；模型的档案打开 `suppressTransientWhileAttention`，同一端点已有“需要处理”报警时不另报“临时故障”；对象闲置 24 小时（`staleSubjectSeconds`）清掉，仍在报警的发一条“不再跟踪”；出口交出每条消息记一行 WARNING，正文只在来源声明 `logText` 时按行写入（目前只有自检提醒）。见 ADR-043 第五节。
 - **开关**：`alerts.enabled`（默认 true，热重载即生效）关掉时 `pumpHealthAlerts` 不调用 `collect`——汇总器只累积样本、不推进报警/恢复状态与冷却，重新打开后照常判定（坏掉的问题会补报）。管理员为 0 时出口丢弃整批，只记一次 INFO。自检只能发现模型调用失败、配置引用失效与部分出站失败；与协议端整体断开时自检消息本身也发不出去，回执为 unknown 不上报。
 
 ## 4. 启动和生命周期

@@ -6,9 +6,12 @@
 
 namespace
 {
-    ModelEndpointOptions mapModel(const ModelEndpointSchema &schema)
+    // configPath 记成来源：直连形态出了问题就该去改这一项；只填模型名的注册表形态在
+    // 调用时被 resolveEndpoint 换成注册表那一项的来源
+    ModelEndpointOptions mapModel(const ModelEndpointSchema &schema, const std::string &configPath)
     {
-        return {schema.model, schema.endpoint, schema.apiKey, schema.apiStandard};
+        return {schema.model, schema.endpoint, schema.apiKey, schema.apiStandard,
+                "配置 " + configPath};
     }
 
     TransportConfig mapTransport(const CommunicationSchema &communication)
@@ -87,9 +90,9 @@ RuntimeSettings buildRuntimeSettings(const SchemaConfig &schema)
         schema.chat.maxMessageTokens,
         schema.chat.messageSurvivalSeconds};
     result.messageExecution = mapMessageExecution(schema.chat);
-    result.models.drawing = mapModel(schema.models.drawing);
-    result.models.vision = mapModel(schema.models.vision);
-    result.models.worker = mapModel(schema.models.worker);
+    result.models.drawing = mapModel(schema.models.drawing, "models.drawing");
+    result.models.vision = mapModel(schema.models.vision, "models.vision");
+    result.models.worker = mapModel(schema.models.worker, "models.worker");
     result.voice = {
         schema.voice.enabled,
         schema.voice.host,

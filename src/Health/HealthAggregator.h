@@ -127,6 +127,7 @@ private:
         // 最近一次的状态码与原因（与报警消息里的“失败类型”成对）
         int lastCode = 0;
         std::string lastDetail;
+        std::string lastHint;
         // 报警时留下的快照，用于恢复消息里交代当时的规模
         int alarmFailures = 0;
         int alarmAttempts = 0;

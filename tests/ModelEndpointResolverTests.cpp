@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 namespace
@@ -235,4 +236,83 @@ TEST(ModelEndpointResolverTest, EndpointChainKeepsOrderSkipsUnresolvedAndDropsDu
     EXPECT_EQ(chain[2].endpoint.endpoint, "https://direct.example.com");
 
     EXPECT_TRUE(resolveEndpointChain({ModelEndpointOptions{"not-registered"}}, registry).empty());
+}
+
+// 来源跟着地址与密钥走：按注册表补齐的换成注册表那一项，直连的保留配置路径；
+// toChatModel 原样带过去，Dock 上报时才能指到真正要改的那一处
+TEST(ModelEndpointResolverTest, SourceFollowsWhereEndpointAndKeyCameFrom)
+{
+    RegistryFile file("kleinbot-resolver-source.json", kRegistry);
+    ModelRegistry registry(file.string());
+
+    ModelEndpointOptions registryForm;
+    registryForm.model = "vision-model";
+    registryForm.source = "配置 models.vision";
+    const ModelEndpointOptions fromRegistry = resolveEndpoint(registryForm, registry);
+    EXPECT_EQ(fromRegistry.source, "模型注册表里 vision.example.com 那一项");
+    EXPECT_EQ(toChatModel(fromRegistry).source, fromRegistry.source);
+
+    ModelEndpointOptions direct;
+    direct.model = "vision-model";
+    direct.endpoint = "https://direct.example.com/v1";
+    direct.apiStandard = "OpenAI";
+    direct.source = "配置 models.vision";
+    EXPECT_EQ(resolveEndpoint(direct, registry).source, "配置 models.vision");
+
+    ModelEndpointOptions unknown;
+    unknown.model = "not-registered";
+    unknown.source = "配置 models.vision";
+    EXPECT_EQ(resolveEndpoint(unknown, registry).source, "配置 models.vision")
+        << "注册表里找不到时没有换地址，来源也不该换";
+}
+
+TEST(ModelEndpointResolverTest, RegistryEntrySourceNamesOnlyTheHost)
+{
+    EXPECT_EQ(registryEntrySource("https://api.deepseek.com/v1/chat/completions", 0),
+              "模型注册表里 api.deepseek.com 那一项");
+    EXPECT_EQ(registryEntrySource("relay.example.com:8443/v1", 1),
+              "模型注册表里 relay.example.com 那一项");
+    const std::string withAccount =
+        registryEntrySource("https://someone:secret@relay.example.com:8443/v1?x=1", 2);
+    EXPECT_EQ(withAccount, "模型注册表里 relay.example.com 那一项");
+    EXPECT_EQ(withAccount.find("secret"), std::string::npos) << "账号不能带进日志";
+    EXPECT_EQ(registryEntrySource("", 2), "模型注册表第 3 项");
+}
+
+TEST(ModelEndpointResolverTest, RegistryReloadFillsEachEntrySource)
+{
+    RegistryFile file("kleinbot-resolver-reload-source.json", kRegistry);
+    ModelRegistry registry(file.string());
+    const std::optional<ChatModel> found = registry.find("claude-x");
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->source, "模型注册表里 anthropic.example.com 那一项");
+}
+
+TEST(ModelEndpointResolverTest, EndpointHostHandlesTrickyAddresses)
+{
+    EXPECT_EQ(endpointHost("relay.example.com/v1?u=https://other.example.com"), "relay.example.com")
+        << "查询串里夹带的 :// 不能当成协议分隔";
+    EXPECT_EQ(endpointHost("http://[::1]:8080/v1"), "[::1]");
+    EXPECT_EQ(endpointHost("https://a:b@[2001:db8::1]:443/x"), "[2001:db8::1]");
+    EXPECT_EQ(endpointHost("https://host.example.com"), "host.example.com");
+    EXPECT_EQ(endpointHost(""), "");
+}
+
+// 同一主机名出现在不止一项（同一供应商的两把密钥）：带上序号才分得清是哪一项
+TEST(ModelEndpointResolverTest, SharedHostEntriesAreNumbered)
+{
+    RegistryFile file("kleinbot-resolver-shared-host.json", R"({
+        "Models": [
+            {"ModelName": ["a-model"], "api_key": "key-1",
+             "api_endpoint": "https://same.example.com/v1", "APIStandard": "OpenAI"},
+            {"ModelName": ["b-model"], "api_key": "key-2",
+             "api_endpoint": "https://same.example.com/v1", "APIStandard": "OpenAI"},
+            {"ModelName": ["c-model"], "api_key": "key-3",
+             "api_endpoint": "https://other.example.com/v1", "APIStandard": "OpenAI"}
+        ]
+    })");
+    ModelRegistry registry(file.string());
+    EXPECT_EQ(registry.find("a-model")->source, "模型注册表第 1 项（same.example.com）");
+    EXPECT_EQ(registry.find("b-model")->source, "模型注册表第 2 项（same.example.com）");
+    EXPECT_EQ(registry.find("c-model")->source, "模型注册表里 other.example.com 那一项");
 }

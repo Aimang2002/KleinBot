@@ -129,6 +129,7 @@ void HealthAggregator::report(HealthSignal signal)
 
     const std::int64_t now = clock_();
     const std::string detail = sanitizeDetail(std::move(signal.detail));
+    const std::string hint = sanitizeDetail(std::move(signal.hint));
 
     std::lock_guard<std::mutex> lock(mutex_);
     SubjectState &state = subjectLocked(signal.sourceId, signal.subject, now);
@@ -163,6 +164,7 @@ void HealthAggregator::report(HealthSignal signal)
         which.firstFailureAt = now;
     which.lastCode = signal.code;
     which.lastDetail = detail;
+    which.lastHint = hint;
 }
 
 std::vector<HealthEvent> HealthAggregator::collect(std::int64_t now)
@@ -170,13 +172,45 @@ std::vector<HealthEvent> HealthAggregator::collect(std::int64_t now)
     std::vector<HealthEvent> events;
     std::lock_guard<std::mutex> lock(mutex_);
 
-    for (auto &entry : subjects_)
+    for (auto it = subjects_.begin(); it != subjects_.end();)
     {
-        const SubjectKey &key = entry.first;
-        SubjectState &state = entry.second;
+        const SubjectKey &key = it->first;
+        SubjectState &state = it->second;
         const std::optional<HealthProfile> profile = profiles_.find(key.first);
         if (!profile.has_value())
+        {
+            ++it;
             continue;
+        }
+
+        // 闲置到期：这么久没有任何上报，对象可能已经不再被使用。报警中的告诉收件人
+        // “不再跟踪”（否则它永远等不到恢复），没报警的静默清掉
+        // 这一轮能恢复的报警类先走恢复（例如自检关着期间已经好了、又闲置到期）：
+        // 让收件人收到“已恢复”而不是“不再跟踪”；恢复后的下一轮再按闲置静默清掉
+        const auto recoverable = [&](const ClassState &cs) {
+            return cs.alertActive && cs.consecutiveSuccesses >= profile->recoverySuccesses &&
+                   (cs.lastFailureAt < 0 || now - cs.lastFailureAt >= profile->recoveryQuietSeconds);
+        };
+        if (profile->staleSubjectSeconds > 0 &&
+            now - state.lastUpdatedAt >= profile->staleSubjectSeconds &&
+            !recoverable(state.attention) && !recoverable(state.transient))
+        {
+            if (state.alerting())
+            {
+                HealthEvent event;
+                event.kind = HealthEventKind::Retired;
+                event.sourceId = key.first;
+                event.subject = key.second;
+                event.displayName = profile->displayName;
+                event.severity = state.attention.alertActive ? HealthSeverity::NeedsAttention
+                                                             : HealthSeverity::Transient;
+                event.collectedAt = now;
+                event.outageSeconds = now - state.lastUpdatedAt; // 闲置了多久
+                events.push_back(std::move(event));
+            }
+            it = subjects_.erase(it);
+            continue;
+        }
 
         const std::int64_t attentionWindow = profile->attentionWindowSeconds;
         const std::int64_t transientWindow = profile->transientWindowSeconds;
@@ -214,7 +248,9 @@ std::vector<HealthEvent> HealthAggregator::collect(std::int64_t now)
                 event.severity = severity;
                 event.code = cs.lastCode;
                 event.detail = cs.lastDetail;
+                event.hint = cs.lastHint;
                 event.windowFailures = cs.alarmFailures;
+                event.windowSeconds = windowSeconds;
                 event.windowAttempts = cs.alarmAttempts;
                 event.firstFailureAt = cs.alarmFirstFailureAt;
                 event.collectedAt = now;
@@ -239,6 +275,14 @@ std::vector<HealthEvent> HealthAggregator::collect(std::int64_t now)
                 }
                 continue;
             }
+
+            // 一件事只报一次（档案开关 suppressTransientWhileAttention 打开时）：同一对象
+            // 已有“需要处理”的报警挂着，就不再为它另报“临时故障”。临时类的样本照常累积，
+            // 需要处理的那类恢复后照常判定；放在恢复判定之后，已挂着的临时报警照常恢复。
+            // 同一轮里需要处理的那类先判（severityIndex 0），刚报出的也算挂着。
+            if (!attention && profile->suppressTransientWhileAttention &&
+                state.attention.alertActive)
+                continue;
 
             const WindowStats stats =
                 windowStatsLocked(state, now, windowSeconds, failureKind);
@@ -274,7 +318,9 @@ std::vector<HealthEvent> HealthAggregator::collect(std::int64_t now)
             event.severity = severity;
             event.code = cs.lastCode;
             event.detail = cs.lastDetail;
+            event.hint = cs.lastHint;
             event.windowFailures = stats.failures;
+            event.windowSeconds = windowSeconds;
             event.windowAttempts = stats.attempts();
             event.firstFailureAt = firstFailureAt;
             event.collectedAt = now;
@@ -291,6 +337,7 @@ std::vector<HealthEvent> HealthAggregator::collect(std::int64_t now)
             ++cs.alertStreak;
             events.push_back(std::move(event));
         }
+        ++it;
     }
     return events;
 }
@@ -363,19 +410,33 @@ std::string HealthAggregator::format(const HealthEvent &event)
     const std::string type =
         event.severity == HealthSeverity::NeedsAttention ? "需要处理" : "临时故障";
 
+    if (event.kind == HealthEventKind::Retired)
+    {
+        // 不分类别（两类可能都在报警），也不猜原因：闲置可能是不再使用，也可能是
+        // 上报本身停了；只说事实与后果
+        return "【自检】" + who + "已经 " + humanDuration(event.outageSeconds) +
+               "没有任何上报，可能已经不再使用；之前的提醒不再跟踪。"
+               "如果它仍在使用，下次出问题会重新提醒。";
+    }
     if (event.kind == HealthEventKind::Recovery)
     {
         // 两类各自报恢复，所以消息必须说清恢复的是哪一类
         return "【自检】" + who + type + "的问题已恢复：中断约 " +
                humanDuration(event.outageSeconds) + "。";
     }
-    // 来源没有状态码时（如配置引用检查）不写 “code=0”，免得读起来像“HTTP 0”
+    // 先说怎么办（上报方给了建议时），再给证据：状态码、原因、最近多久里成败几次
     std::string text = "【自检】" + who + type + "：";
+    if (!event.hint.empty())
+        text += event.hint + "。";
+    // 来源没有状态码时（如配置引用检查）不写 “code=0”，免得读起来像“HTTP 0”
     if (event.code != 0)
         text += "最近一次 code=" + std::to_string(event.code) + "，";
-    text += "原因：" + (event.detail.empty() ? "（未提供）" : event.detail) + "；窗口内失败 " +
-            std::to_string(event.windowFailures) + "/" +
-            std::to_string(event.windowAttempts) + " 次";
+    text += "原因：" + (event.detail.empty() ? "（未提供）" : event.detail) + "；";
+    const int successes = std::max(0, event.windowAttempts - event.windowFailures);
+    text += (event.windowSeconds > 0 ? "最近 " + humanDuration(event.windowSeconds) + "内"
+                                     : std::string("最近"));
+    text += "失败 " + std::to_string(event.windowFailures) + " 次、成功 " +
+            std::to_string(successes) + " 次";
     if (event.firstFailureAt > 0 && event.collectedAt >= event.firstFailureAt)
         text += "，首次失败于 " + humanDuration(event.collectedAt - event.firstFailureAt) + "前";
     return text + "。";

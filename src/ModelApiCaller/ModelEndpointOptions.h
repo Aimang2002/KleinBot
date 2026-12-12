@@ -12,6 +12,9 @@ struct ModelEndpointOptions
     std::string endpoint;
     std::string apiKey;
     std::string apiStandard;
+    // 地址与密钥来自哪里（语义同 ChatModel::source）：直连形态是它的配置路径，
+    // 按注册表补齐时换成注册表那一项的来源；只用于定位，不参与调用与就绪判断
+    std::string source;
 
     bool configured() const
     {

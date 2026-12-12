@@ -41,6 +41,8 @@ inline ModelEndpointOptions resolveEndpoint(const ModelEndpointOptions &configur
             resolved.endpoint = found->endpoint;
             resolved.apiKey = found->api_key;
             resolved.apiStandard = found->api_standard;
+            // 地址与密钥换成了注册表那一项的，来源也跟着换，出了问题才能指到对的地方
+            resolved.source = found->source;
         }
     }
     return resolved;

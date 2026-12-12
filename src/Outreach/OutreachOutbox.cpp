@@ -421,6 +421,36 @@ void OutreachOutbox::deliverText(const std::string &text, OutreachVoice voice,
             records_.pop_front();
     }
 
+    // 发了什么要能事后核对（例如判断一条提醒是不是误报）：日志文件只记 WARNING 及以上，
+    // 所以用 WARNING。这里只是交给了发送通道，送没送到看回执（record.status）。
+    // 正文只在所有出处都声明 logText 时才写；按行分开写，合并消息不会因为
+    // 单行长度上限被截掉后半段
+    std::string from;
+    bool logText = !origins.empty();
+    for (const OutreachRecordOrigin &origin : origins)
+    {
+        from += (from.empty() ? "" : "、") + origin.sourceId + "/" + origin.topic;
+        const std::optional<OutreachSource> source = registry_.find(origin.sourceId);
+        logText = logText && source.has_value() && source->logText;
+    }
+    LOG_WARNING("主动消息已交给发送通道（" + correlationId + "，来源 " + from + "）" +
+                (logText ? "，正文如下" : "，正文不记录"));
+    if (logText)
+    {
+        std::size_t begin = 0;
+        while (begin <= text.size())
+        {
+            const std::size_t end = text.find('\n', begin);
+            const std::string line =
+                text.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+            if (!line.empty())
+                LOG_WARNING("主动消息正文（" + correlationId + "）：" + line);
+            if (end == std::string::npos)
+                break;
+            begin = end + 1;
+        }
+    }
+
     OutboundDelivery delivery;
     delivery.target = target;
     delivery.message = TextMessage{text};

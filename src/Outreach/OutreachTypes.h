@@ -34,6 +34,10 @@ struct OutreachSource
     bool mergeable = false;
     // 是否计入全局每小时上限。准点消息通常为 false。
     bool rateLimited = true;
+    // 发出时是否把正文写进日志文件（便于事后核对发过什么）。正文可能含不该落盘的
+    // 内容（例如别人填写的文字），默认不写，只记编号、来源与主题；确认正文可以落盘的
+    // 来源才打开。
+    bool logText = false;
 };
 
 // 一次投递请求。post 只入队，不渲染、不发送。

@@ -294,3 +294,75 @@ TEST(ModelHealthTest, DockKeepsWorkingWithoutAReporter)
     dock.setHealthReporter(nullptr);
     EXPECT_EQ(dock.RequestChat(model, "model-a", ChatRequest{}).code, 200);
 }
+
+// 同名模型可能来自不同配置：跟踪对象带上来源，建议也指到那一处（线上那次就是
+// 看图直连配置里的密钥失效，而注册表里同名模型的密钥是好的）
+TEST(ModelHealthTest, SubjectAndAdvicePointAtTheSource)
+{
+    RecordingReporter reporter;
+    model_health::reportCallResult(reporter, "deepseek-flash", 401, false, "invalid key", false,
+                                   "配置 models.vision");
+    model_health::reportCallResult(reporter, "deepseek-flash", 200, false, "", false,
+                                   "配置 models.vision");
+    model_health::reportCallResult(reporter, "deepseek-flash", 200, false, "", false,
+                                   "模型注册表里 api.deepseek.com 那一项");
+
+    ASSERT_EQ(reporter.signals.size(), 3U);
+    EXPECT_EQ(reporter.signals[0].subject, "deepseek-flash，配置 models.vision");
+    EXPECT_NE(reporter.signals[0].hint.find("请检查配置 models.vision 里的密钥"), std::string::npos);
+    EXPECT_EQ(reporter.signals[1].subject, reporter.signals[0].subject)
+        << "同一来源的成功与失败要计在同一个对象上";
+    EXPECT_NE(reporter.signals[2].subject, reporter.signals[0].subject)
+        << "来源不同就是不同的对象";
+    EXPECT_TRUE(reporter.signals[1].hint.empty()) << "成功不带建议";
+}
+
+TEST(ModelHealthTest, AdviceSaysWhatToDoForEachCode)
+{
+    const std::string where = "配置 models.vision";
+    EXPECT_NE(model_health::adviceFor(401, where).find("密钥无效"), std::string::npos);
+    EXPECT_NE(model_health::adviceFor(402, where).find("余额不足"), std::string::npos);
+    EXPECT_NE(model_health::adviceFor(403, where).find("没有权限"), std::string::npos);
+    EXPECT_NE(model_health::adviceFor(404, where).find("模型名或接口地址"), std::string::npos);
+    EXPECT_NE(model_health::adviceFor(-1, where).find("API 标准"), std::string::npos);
+    EXPECT_NE(model_health::adviceFor(503, where).find("通常会自己恢复"), std::string::npos);
+    for (int code : {401, 402, 403, 404, -1, 503})
+        EXPECT_NE(model_health::adviceFor(code, where).find(where), std::string::npos) << code;
+    EXPECT_NE(model_health::adviceFor(401, "").find("该模型的配置"), std::string::npos);
+    // 英文结尾的来源后面补一个空格再接中文
+    EXPECT_NE(model_health::adviceFor(401, where).find("请检查配置 models.vision 里的密钥"),
+              std::string::npos);
+    // -1 不只是“标准写错”，400 一类是请求被拒、不是“会自己恢复”
+    EXPECT_NE(model_health::adviceFor(-1, where).find("不支持这次调用"), std::string::npos);
+    for (int code : {400, 413, 422})
+    {
+        const std::string advice = model_health::adviceFor(code, where);
+        EXPECT_NE(advice.find("请求被拒绝"), std::string::npos) << code;
+        EXPECT_EQ(advice.find("自己恢复"), std::string::npos) << code;
+    }
+    // 中文来源不补空格，英文结尾才补
+    EXPECT_NE(model_health::adviceFor(401, "模型注册表里 a.example.com 那一项")
+                  .find("那一项里的密钥"),
+              std::string::npos);
+}
+
+TEST(ModelHealthTest, DockReportsTheEndpointSource)
+{
+    Live<DockOptions> network{DockOptions{}};
+    Dock dock(network);
+    RecordingReporter reporter;
+    dock.setHealthReporter(&reporter);
+    dock.registerStandard("Fake", std::make_unique<StubPort>(answer(401, "invalid key")));
+
+    ModelEndpointOptions endpoint;
+    endpoint.model = "deepseek-flash";
+    endpoint.endpoint = "https://example.test/chat";
+    endpoint.apiStandard = "Fake";
+    endpoint.source = "配置 models.vision";
+    dock.RequestVision(endpoint, "看看", "aGVsbG8=");
+
+    ASSERT_EQ(reporter.signals.size(), 1U);
+    EXPECT_EQ(reporter.signals[0].subject, "deepseek-flash，配置 models.vision");
+    EXPECT_EQ(reporter.signals[0].severity, HealthSeverity::NeedsAttention);
+    EXPECT_NE(reporter.signals[0].hint.find("配置 models.vision"), std::string::npos);
+}

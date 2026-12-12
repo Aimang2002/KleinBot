@@ -49,6 +49,10 @@ TEST(ConfigLoaderTest, DecodesTypedConfigurationAndDefaults)
     ASSERT_NE(result.config, nullptr);
     EXPECT_EQ(result.config->bot.id, 10001U);
     const RuntimeSettings runtime = buildRuntimeSettings(*result.config);
+    // 专用端点的来源记成各自的配置路径，自检据此指到要改的那一项
+    EXPECT_EQ(runtime.models.vision.source, "配置 models.vision");
+    EXPECT_EQ(runtime.models.drawing.source, "配置 models.drawing");
+    EXPECT_EQ(runtime.models.worker.source, "配置 models.worker");
     EXPECT_FALSE(result.config->chat.workerThreads.has_value());
     EXPECT_TRUE(runtime.messageExecution.dynamicScaling);
     EXPECT_GE(runtime.messageExecution.initialWorkerThreads, 1U);

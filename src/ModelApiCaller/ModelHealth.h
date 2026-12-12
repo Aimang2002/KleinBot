@@ -34,12 +34,20 @@ HealthSeverity classify(int code);
 // 自然发生。
 bool isExpectedLocalTimeout(const ChatRequest &request, const ChatResponse &response);
 
-// 上报一次已结束的调用：subject 是模型名，detail 是响应里已解析的失败原因。
+// 跟踪对象的名字：模型名加上地址与密钥的来源（ChatModel::source）。同名模型可能来自
+// 不同地方（注册表的一项、某个配置里直连填的一把密钥），必须分开统计、分开报警，
+// 警报才能指到真正要改的那一处。来源为空时只用模型名。
+std::string subjectFor(const std::string &modelName, const std::string &source);
+
+// 按状态码给出的白话处理建议，指向来源（source 为空时说“该模型的配置”）。
+std::string adviceFor(int code, const std::string &source);
+
+// 上报一次已结束的调用：detail 是响应里已解析的失败原因，hint 是 adviceFor 的建议。
 // code == 200 报成功；cancelled（用户取消 / 关机）与预期内的本地短超时不上报——
 // 那不是故障。
 void reportCallResult(HealthReporter &reporter, const std::string &modelName, int code,
                       bool cancelled, const std::string &errorMessage,
-                      bool expectedLocalTimeout = false);
+                      bool expectedLocalTimeout = false, const std::string &source = {});
 }
 
 #endif // MODEL_HEALTH_H

@@ -27,6 +27,9 @@ struct HealthSignal
     HealthSeverity severity = HealthSeverity::NeedsAttention; // ok=true 时忽略
     int code = 0;                                             // 原始状态码，可 0
     std::string detail; // 一句原因，可为空
+    // 给人看的处理建议（一句“该去检查哪里、怎么改”），可为空。怎么处理是上报方的
+    // 知识，核心只原样带进警报；同样会被截断并抹掉疑似密钥
+    std::string hint;
 };
 
 // 上报端口：实现必须线程安全、不阻塞（调用方可能在请求路径或传输线程上）。

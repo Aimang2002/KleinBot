@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -31,6 +32,47 @@ void appendModelNames(const nlohmann::json &provider,
         return; // 有 ModelName 数组时不再看 name
     }
 }
+}
+
+std::string endpointHost(const std::string &endpoint)
+{
+    // 先截出授权段（到第一个 / ? # 为止）——协议分隔 “://” 只在它之前找，查询串里
+    // 夹带的 “://” 不算；再去掉账号部分（user:pass@），最后去掉端口。顺序不能反：
+    // 账号里的冒号会被当成端口分隔，账号还会被带进日志
+    std::string host = endpoint;
+    const std::size_t scheme = host.find("://");
+    if (scheme != std::string::npos && scheme < host.find_first_of("/?#"))
+        host.erase(0, scheme + 3);
+    const std::size_t authorityEnd = host.find_first_of("/?#");
+    if (authorityEnd != std::string::npos)
+        host.erase(authorityEnd);
+    const std::size_t at = host.rfind('@');
+    if (at != std::string::npos)
+        host.erase(0, at + 1);
+    if (!host.empty() && host.front() == '[')
+    {
+        // IPv6 字面量带方括号，里面的冒号不是端口；只留方括号里的部分
+        const std::size_t close = host.find(']');
+        host = close == std::string::npos ? std::string{} : host.substr(0, close + 1);
+    }
+    else
+    {
+        const std::size_t port = host.find(':');
+        if (port != std::string::npos)
+            host.erase(port);
+    }
+    return host;
+}
+
+std::string registryEntrySource(const std::string &endpoint, std::size_t index, bool sharedHost)
+{
+    const std::string host = endpointHost(endpoint);
+    const std::string ordinal = "模型注册表第 " + std::to_string(index + 1) + " 项";
+    if (host.empty())
+        return ordinal;
+    if (sharedHost)
+        return ordinal + "（" + host + "）";
+    return "模型注册表里 " + host + " 那一项";
 }
 
 std::vector<std::string> registryModelNames(const nlohmann::json &document)
@@ -157,6 +199,16 @@ bool ModelRegistry::reload()
             }
         }
         parsed.push_back(std::move(cm));
+    }
+    // 来源等全部条目读完再填：同一主机名出现在不止一项时要带上序号才分得清
+    std::unordered_map<std::string, int> hostCount;
+    for (const ChatModel &entry : parsed)
+        ++hostCount[endpointHost(entry.endpoint)];
+    for (std::size_t index = 0; index < parsed.size(); ++index)
+    {
+        const std::string host = endpointHost(parsed[index].endpoint);
+        parsed[index].source = registryEntrySource(parsed[index].endpoint, index,
+                                                   !host.empty() && hostCount[host] > 1);
     }
 
     std::lock_guard<std::mutex> lock(mutex);

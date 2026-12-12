@@ -12,6 +12,7 @@ inline ChatModel toChatModel(const ModelEndpointOptions &options)
     model.endpoint = options.endpoint;
     model.api_key = options.apiKey;
     model.api_standard = options.apiStandard;
+    model.source = options.source;
     return model;
 }
 

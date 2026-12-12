@@ -488,6 +488,9 @@ int main(int argc, char **argv)
 		HealthProfile model;
 		model.id = model_health::kSourceId;
 		model.displayName = "模型";
+		// 密钥失效、余额不足这类需要人处理的问题，往往让同一端点接着连接失败：
+		// 一件事只报一次
+		model.suppressTransientWhileAttention = true;
 		healthProfiles.registerProfile(model);
 
 		// 配置引用是稀疏事件：一次 Error 就该说，修好就该报恢复，不用等连续几次
@@ -499,12 +502,17 @@ int main(int argc, char **argv)
 		config.recoverySuccesses = 1;
 		config.recoveryQuietSeconds = 0; // 修好就报恢复，不必再等安静期
 		config.minOutageToReportSeconds = 0;
+		// 对象名是固定的配置键，不会因为改配置变成孤儿；坏着的键每次检查都会上报，
+		// 检查暂停（例如注册表为空）时也不该说“不再使用”
+		config.staleSubjectSeconds = 0;
 		healthProfiles.registerProfile(config);
 
 		// 消息发送：失败可能是同一条消息重发就能好，用 Transient 的默认档（数量、比例、持续时长）
 		HealthProfile outbound;
 		outbound.id = ReceiptHealthSink::kSourceId;
 		outbound.displayName = "消息发送";
+		// 对象名固定不变；协议端断开时回执是 unknown、不上报，闲置不代表“不再使用”
+		outbound.staleSubjectSeconds = 0;
 		healthProfiles.registerProfile(outbound);
 	}
 	HealthAggregator healthAggregator(healthProfiles);
@@ -756,8 +764,10 @@ int main(int argc, char **argv)
 	//   daily_greeting  每日早安，用她的口吻渲染，失败就跳过（兜底为空）；不计入上限
 	// 来源 id 都由各自的边缘导出（FriendRequestNotifier、daily_greeting、health_alert_pump）
 	OutreachSourceRegistry outreachSources;
+	// 自检提醒的正文已截断、抹过疑似密钥，可以写进日志供事后核对（logText）；
+	// 好友申请含对方填写的文字、早安是给管理员的私话，正文不落盘
 	outreachSources.registerSource({health_alert_pump::kOutreachSourceId, OutreachVoice::System, 0,
-									true, true});
+									true, true, true});
 	outreachSources.registerSource({FriendRequestNotifier::kOutreachSourceId,
 									OutreachVoice::System, 3600, false, false});
 	outreachSources.registerSource({daily_greeting::kOutreachSourceId, OutreachVoice::Persona, 3600,

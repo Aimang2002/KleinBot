@@ -47,12 +47,24 @@ struct HealthProfile
     // 而不是每小时刷一条。只有“报出了恢复消息”之后，翻倍计数才归零。
     std::int64_t alertCooldownSeconds = 3600;     // 1 小时
     std::int64_t maxAlertCooldownSeconds = 28800; // 8 小时
+
+    // 同一对象的“需要处理”报警挂着时，是否不再为它另报“临时故障”。对某些来源，
+    // 需要人处理的问题本身就会让同一对象接着出现临时失败，两条说的是同一件事；
+    // 对另一些来源两类互不相干。由注册者按自己的语义决定，默认不压。
+    bool suppressTransientWhileAttention = false;
+
+    // 对象闲置多久就不再跟踪：这么久没有任何上报，说明它可能已经不再被使用（例如
+    // 对象名里带着配置来源，部署者改了配置后，调用记到了新名字上）。在报警中的对象
+    // 闲置到期时产出一条 Retired 事件告诉收件人不再跟踪，否则它永远等不到恢复；
+    // 没在报警的对象到期只静默清掉。0 表示不按闲置清理。
+    std::int64_t staleSubjectSeconds = 86400; // 24 小时
 };
 
 enum class HealthEventKind
 {
     Alert,
-    Recovery
+    Recovery,
+    Retired // 报警中的对象闲置到期，不再跟踪（见 HealthProfile::staleSubjectSeconds）
 };
 
 // collect(now) 产出的报警/恢复事件。汇总器不直接依赖主动消息出口：
@@ -68,11 +80,13 @@ struct HealthEvent
     HealthSeverity severity = HealthSeverity::NeedsAttention;
     int code = 0;       // 最近一次失败的状态码
     std::string detail; // 最近一次失败的原因（已截断、已抹密钥）
+    std::string hint;   // 最近一次失败时上报方给的处理建议（已截断、已抹密钥），可为空
     int windowFailures = 0;  // 窗口内该类失败次数
     int windowAttempts = 0;  // 窗口内该类失败 + 成功次数（比例的分母）
+    std::int64_t windowSeconds = 0; // 统计这些次数所用的窗口长度（写成“最近 N 分钟”）
     std::int64_t firstFailureAt = 0; // 窗口内第一次该类失败的时刻
     std::int64_t collectedAt = 0;    // collect 的时刻，用于把绝对时间写成“多久之前”
-    std::int64_t outageSeconds = 0;  // 恢复事件：从报警起始到恢复的中断时长
+    std::int64_t outageSeconds = 0;  // 恢复事件：从报警起始到恢复的中断时长；Retired 事件：闲置了多久
 };
 
 #endif // HEALTH_TYPES_H
