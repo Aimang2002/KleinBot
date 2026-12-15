@@ -1,5 +1,7 @@
 #include "ReplayDump.h"
 
+#include "Action/WebFetchAction.h"
+#include "Action/WebSearchAction.h"
 #include "Affect/AffectOptions.h"
 #include "Affect/FactsCard.h"
 #include "Affect/KnowledgeLedger.h"
@@ -14,6 +16,8 @@
 #include "Perception/GroupContextStore.h"
 #include "Persistence/ConversationStore.h"
 #include "Port/OutboundDelivery.h"
+#include "Port/ToolNames.h"
+#include "Tool/ActionTool.h"
 #include "Tool/ToolRegistry.h"
 #include "UserSession/UserSessionService.h"
 #include "utils/Live.h"
@@ -68,6 +72,16 @@ public:
     void deliver(OutboundDelivery) override {}
 };
 
+// 只让真实 Action 提供定义与使用说明；误走到执行端也不能访问网络。
+class OfflineSearchProvider final : public SearchProvider
+{
+public:
+    SearchResponse search(const SearchRequest &) override
+    {
+        throw DumpError("离线导出不执行联网搜索");
+    }
+};
+
 std::string textOf(const json &object, const char *key, const std::string &fallback = {})
 {
     const auto found = object.find(key);
@@ -118,7 +132,7 @@ std::int64_t sceneBaseTime()
     return static_cast<std::int64_t>(std::mktime(&local));
 }
 
-json dumpScene(const json &scene, const std::string &workDir)
+json dumpScene(const json &scene, const std::string &workDir, DumpOptions options)
 {
     if (!scene.is_object())
         throw DumpError("场景要是一个 JSON 对象");
@@ -182,7 +196,19 @@ json dumpScene(const json &scene, const std::string &workDir)
     chatOptions.defaultModel = "replay-model";
     const Live<ChatOptions> liveChat{chatOptions};
     UserSessionService sessions(registry, conversations, identity, liveChat, soulPath);
-    const ToolRegistry tools;
+    const Live<WebSearchOptions> webSearchOptions{WebSearchOptions{true}};
+    const Live<WebFetchOptions> webFetchOptions{WebFetchOptions{true}};
+    OfflineSearchProvider webSearchProvider;
+    WebSearchAction webSearchAction(webSearchProvider, webSearchOptions);
+    WebFetchAction webFetchAction(webFetchOptions, nullptr,
+                                 [](const std::string &) -> PageHttpResponse
+                                 { throw DumpError("离线导出不执行网页抓取"); });
+    ToolRegistry tools;
+    if (options.webTools)
+    {
+        tools.registerTool(std::make_unique<ActionTool>(webSearchAction));
+        tools.registerTool(std::make_unique<ActionTool>(webFetchAction));
+    }
     ChatService chat(dock, sessions, registry, tools, memory, liveChat, bot.managerId);
 
     // ---- 群聊这一侧：真实的会话服务、账本、群卡、人物卡 ----
@@ -264,6 +290,8 @@ json dumpScene(const json &scene, const std::string &workDir)
     const Live<AffectOptions> affectOptions{AffectOptions{true}}; // 开着、影子期：与线上一致
     NullSender sender;
     EngagementService service(identity, &groups, affectOptions, &sender, clock);
+    if (options.webTools)
+        service.setTools(&tools, {KleinWebSearchToolName, KleinWebFetchToolName});
     service.setSubmitTurn([](std::uint64_t) {});
     service.setOutboundRecorder([](std::uint64_t, const OutboundMessage &, const std::string &) {});
     service.setWorker([](const std::string &, const std::string &) { return std::string{}; });
@@ -333,7 +361,9 @@ json dumpScene(const json &scene, const std::string &workDir)
           {"frequency_penalty", request.frequency_penalty},
           {"presence_penalty", request.presence_penalty}}},
         {"notes",
-         {"只带会话轮自己的动词，注册表里的工具没有接", "判定器没有接（线上是影子期）",
+         {options.webTools ? "注册表里只接联网搜索与抓取，只导出定义与使用说明，不会执行；其余工具没有接"
+                           : "只带会话轮自己的动词，注册表里的工具没有接",
+          "判定器没有接（线上是影子期）",
           "采样参数是代码默认值，线上的以配置为准"}}};
 }
 } // namespace replay

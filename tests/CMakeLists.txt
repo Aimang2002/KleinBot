@@ -140,6 +140,12 @@ if(Python3_Interpreter_FOUND)
             --script ${PROJECT_SOURCE_DIR}/scripts/affect_eval/replay.py
     )
     add_test(
+        NAME AffectEvalProbePython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/affect_eval_probe_test.py
+            --script ${PROJECT_SOURCE_DIR}/scripts/affect_eval/probe.py
+    )
+    add_test(
         NAME AffectEvalExportPython
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/affect_eval_export_test.py

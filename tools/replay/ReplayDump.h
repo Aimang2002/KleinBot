@@ -10,8 +10,8 @@
  * 回放量的必须是线上那套装配，否则比出来的结果说明不了线上。
  *
  * 与线上的已知差别（都写在导出结果的 notes 里，读结果时要记得）：
- *   - 只带会话轮自己的动词（group_say / leave_topic）；注册表里的工具（看图、联网、写卡等）没有接，
- *     它们的装配在组合根里，依赖真实的资源库与端点；
+ *   - 默认只带会话轮自己的动词（group_say / leave_topic / recall_context）；可选接入注册表里的
+ *     联网搜索与抓取，只导出真实的定义与使用说明，不会执行；看图、写卡等其余工具没有接；
  *   - 判定器没有接（线上是影子期，判定器的计划本来就不生效）；
  *   - 时钟、群号、QQ 号都是固定的虚构值；日期选在对照分组为“照常”的一天，认识照常带。
  */
@@ -38,11 +38,17 @@ constexpr std::uint64_t kSceneManager = 2000002;
 // 现场的固定时刻（本地 2026-12-08 20:00）：lines 的 ts 是相对它的秒数
 std::int64_t sceneBaseTime();
 
+struct DumpOptions
+{
+    // 只接联网搜索与抓取的真实定义、群会话轮使用说明，执行端仍是离线假件。
+    bool webTools = false;
+};
+
 // 场景 → 请求。返回：
 // {"scene_id", "trigger", "system", "messages":[{"role","content"}], "tools":[…工具定义…],
 //  "sampling":{"temperature","frequency_penalty","presence_penalty"}, "notes":[…]}
 // workDir：一个空的临时目录，库文件都建在里面；调用方负责删
-nlohmann::json dumpScene(const nlohmann::json &scene, const std::string &workDir);
+nlohmann::json dumpScene(const nlohmann::json &scene, const std::string &workDir, DumpOptions options = {});
 } // namespace replay
 
 #endif // TOOLS_REPLAY_DUMP_H

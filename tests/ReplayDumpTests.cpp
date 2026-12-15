@@ -5,12 +5,14 @@
 
 #include "../tools/replay/ReplayDump.h"
 
+#include "Action/WebToolGuidance.h"
 #include "Affect/AffectOptions.h"
 #include "Affect/FactsCard.h"
 #include "Affect/KnowledgeRecall.h"
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContextStore.h"
 #include "Port/OutboundDelivery.h"
+#include "Port/ToolNames.h"
 #include "utils/Live.h"
 #include "utils/LocalDate.h"
 
@@ -161,6 +163,41 @@ TEST(ReplayDumpTest, RequestIsWhatTheRealTurnAssemblyProduces)
     for (std::size_t index = 0; index < schemas.size(); ++index)
         EXPECT_EQ(request.at("tools")[index], json::parse(schemas[index]));
     EXPECT_NE(userText(request).find("明天还要早起，想躺平"), std::string::npos);
+}
+
+TEST(ReplayDumpTest, WebToolsUseRealDefinitionsAndGroupTurnGuidance)
+{
+    TemporaryDirectory directory;
+    const json request = replay::dumpScene(plainScene(), directory.path(), replay::DumpOptions{true});
+    std::set<std::string> names;
+    for (const json &tool : request.at("tools"))
+        names.insert(tool.at("function").at("name").get<std::string>());
+    const std::set<std::string> expected = {
+        "group_say", "leave_topic", "recall_context", KleinWebSearchToolName, KleinWebFetchToolName};
+    // 这个新会话还有一次召回预算。旧装配只有前三个；集合与总数一起挡住遗漏、额外工具和重复注册。
+    EXPECT_EQ(names, expected);
+    EXPECT_EQ(request.at("tools").size(), expected.size());
+    const std::string system = request.at("system").get<std::string>();
+    // 引导经真实 composeToolGuidance 进 system；旧代码没 setTools，两条都找不到，不在测试里抄提示词。
+    EXPECT_NE(system.find(webSearchUsageGuidance(GuidanceScene::GroupTurn, GuidanceContext{})), std::string::npos);
+    EXPECT_NE(system.find(webFetchUsageGuidance(GuidanceScene::GroupTurn)), std::string::npos);
+}
+
+TEST(ReplayDumpTest, ExplicitlyDisabledWebToolsKeepTheDefaultRequest)
+{
+    const json scene = plainScene();
+    const json defaultRequest = dump(scene);
+    TemporaryDirectory directory;
+    const json disabled = replay::dumpScene(scene, directory.path(), replay::DumpOptions{false});
+    // 默认不变的哨兵：旧行为本来就应相等；比整份 JSON（含 notes、system、材料与采样），不只比工具名。
+    EXPECT_EQ(disabled, defaultRequest);
+    const json expectedNotes = {"只带会话轮自己的动词，注册表里的工具没有接", "判定器没有接（线上是影子期）",
+                                "采样参数是代码默认值，线上的以配置为准"};
+    EXPECT_EQ(disabled.at("notes"), expectedNotes) << "关闭时的说明逐字保留";
+    EXPECT_EQ(disabled.at("tools").size(), 3u) << "这个新会话仍只带原来的三个动词";
+    EXPECT_EQ(disabled.at("system").get<std::string>().find(
+                  webSearchUsageGuidance(GuidanceScene::GroupTurn, GuidanceContext{})),
+              std::string::npos) << "关闭时不添加联网使用说明";
 }
 
 // 认识、群卡、人物卡、部署者事实都经真实的装配进到请求里；固定的现场日期不是对照组，认识照常带

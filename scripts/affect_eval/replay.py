@@ -197,11 +197,14 @@ def call_model(payload, base_url, api_key, timeout=120):
         raise SystemExit("模型接口调用失败：{}".format(type(error).__name__))
 
 
-def dump_scene(dump_bin, scene_path):
+def dump_scene(dump_bin, scene_path, web_tools=False):
     """调 kleinbot_replay_dump 导出这个场景的请求。"""
     with tempfile.TemporaryDirectory() as directory:
         output = os.path.join(directory, "request.json")
-        result = subprocess.run([dump_bin, scene_path, output], stdout=subprocess.DEVNULL,
+        command = [dump_bin, scene_path, output]
+        if web_tools:
+            command.append("--web-tools")
+        result = subprocess.run(command, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE)
         if result.returncode != 0:
             raise SystemExit("导出失败（{}）：{}".format(

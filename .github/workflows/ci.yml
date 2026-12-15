@@ -31,7 +31,7 @@ jobs:
       #   libboost-dev        Boost 头文件（Asio/Beast，仅头文件）
       #   libcurl4-openssl-dev / libsqlite3-dev  find_package(CURL / SQLite3) REQUIRED
       #   libgtest-dev        缺了 configure 只告警、不建测试，CI 会“零测试通过”
-      #   python3             注册三项 Python 契约测试，缺了同样静默少测
+      #   python3             注册七项 Python 测试，缺了同样静默少测
       #   tzdata              部分测试把 TZ 设为 Asia/Shanghai，没有时区数据会按 UTC 算而失败
       - name: 安装依赖
         run: |
@@ -52,7 +52,7 @@ jobs:
         run: ctest --preset linux-debug --no-tests=error
 
       # 防假通过：GTest 没被找到时 configure 只告警、GTest 用例一项都不注册，
-      # 因此要求注册的测试总数不低于保守下限（当前 926 项；Python 的 6 项靠上面显式安装 python3 保证）
+      # 因此要求注册的测试总数不低于保守下限（当前 929 项；Python 的 7 项靠上面显式安装 python3 保证）
       - name: 检查测试数量
         run: |
           total=$(ctest --preset linux-debug -N | sed -n 's/^Total Tests: //p')
