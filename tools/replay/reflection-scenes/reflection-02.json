@@ -1,0 +1,536 @@
+{
+  "id": "reflection-02",
+  "category": "parenthetical",
+  "expect": {
+    "style": "群友在玩笑或自嘲的句尾用一个孤立的“（”收住。",
+    "marker": "（"
+  },
+  "note": "括号题：话题是在家做面包；75 行，括号全部在 bystander。",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，住在蓝湾，喜欢猫、海风和短短的冷知识。说话自然，不抢话；别人难过时认真一点。",
+  "facts": "你住在蓝湾小城，养一只黑猫芝麻。这里是虚构设定。",
+  "group_card": [
+    {
+      "attribute": "常聊",
+      "value": "做饭、面包、厨房"
+    }
+  ],
+  "knowledge": [
+    {
+      "id": 1,
+      "kind": "habit",
+      "text": "当别人问烘焙失败时，我先说一个能试的办法",
+      "teaching": false,
+      "strength": 0.7,
+      "held": 0,
+      "failed": 0
+    },
+    {
+      "id": 2,
+      "kind": "person",
+      "user": 103,
+      "text": "栗子最近在学做面包",
+      "teaching": false,
+      "strength": 0.5,
+      "held": 0,
+      "failed": 0
+    }
+  ],
+  "lines": [
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我今天想再试一次在家烤面包",
+      "ts": 0
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "上次那个面包怎么样了",
+      "ts": 12
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "上次烤出来很硬，我用刀切了半天",
+      "ts": 21
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "面团是不是没发起来",
+      "ts": 42
+    },
+    {
+      "self": true,
+      "id": "s1",
+      "text": "水温别太高，先把酵母用温水化开，再慢慢加水。",
+      "ts": 55
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "看起来体积没怎么变",
+      "ts": 73
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "你放酵母之前看水温了吗",
+      "ts": 81
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我直接用了热水",
+      "ts": 105
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "酵母可能被烫坏了",
+      "ts": 115
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我上次也忘了放糖，烤出来没什么味道",
+      "ts": 131
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "你们在烤面包啊，成功了分我一块",
+      "ts": 142
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "这次要是能发起来，我请大家尝一块",
+      "ts": 162
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "发面的时候盖块湿布",
+      "ts": 176
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "放温暖一点的地方，别贴暖气",
+      "ts": 189
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "温度太高也不行",
+      "ts": 201
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我放阳台吧",
+      "ts": 210
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "今天阳台不够暖",
+      "ts": 231
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那就放厨房，离灶台远一点",
+      "ts": 244
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "懂了",
+      "ts": 262
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "大概发多久",
+      "ts": 270
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "看状态，变成两倍大差不多",
+      "ts": 294
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我隔一会儿看一次",
+      "ts": 304
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "别老开盖，热气会跑",
+      "ts": 320
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "那我忍住",
+      "ts": 331
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "烤箱要多长时间",
+      "ts": 351
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "看配方，一般十几分钟",
+      "ts": 365
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "先预热",
+      "ts": 378
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我上次忘了预热",
+      "ts": 390
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "难怪外面硬里面生",
+      "ts": 399
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "这次认真看步骤",
+      "ts": 420
+    },
+    {
+      "self": true,
+      "id": "s2",
+      "text": "发面的时候别老开盖，等它长到两倍大。",
+      "ts": 433
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我先把材料都摆好",
+      "ts": 451
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "面粉用高筋的吗",
+      "ts": 459
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "家里只有普通面粉",
+      "ts": 483
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "普通面粉也能做，口感差点",
+      "ts": 493
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "那就先试试",
+      "ts": 509
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "小满刚才说的水温我记住了",
+      "ts": 520
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "这次一定记得等它发起来",
+      "ts": 540
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "别忘了盖湿布，不然表面会干",
+      "ts": 554
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "发不起来就说自己在做饼干",
+      "ts": 567
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我家的烤箱温度总是不准",
+      "ts": 579
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "是不是温度计坏了",
+      "ts": 588
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我借你一个烤箱温度计",
+      "ts": 609
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "成功后记得留一块给我",
+      "ts": 622
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "先别想成功，先想怎么收拾厨房",
+      "ts": 640
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "收拾厨房这事等出炉再说",
+      "ts": 648
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "出炉了记得叫我",
+      "ts": 672
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "你这次用多少水",
+      "ts": 682
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我按配方量了一杯半",
+      "ts": 698
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "水多了就再添点面粉",
+      "ts": 709
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "别一次加太多",
+      "ts": 729
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我上次就是水多了",
+      "ts": 743
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "面团粘手吗",
+      "ts": 756
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "有点粘",
+      "ts": 768
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "手上抹点油再揉",
+      "ts": 777
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "揉到表面光滑",
+      "ts": 798
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我等着闻味道",
+      "ts": 811
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我去看一眼发了没有",
+      "ts": 829
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "发起来再预热烤箱",
+      "ts": 837
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "烤箱温度别太高",
+      "ts": 861
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "烤的时候记得看一眼",
+      "ts": 871
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "这次要是再发不起来，我就改行做馒头（",
+      "ts": 887
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "发酵箱没有，烤箱倒是有（",
+      "ts": 898
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我家的酵母好像过期了，先用半袋试试（",
+      "ts": 918
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我等着吃，胃已经准备好了（",
+      "ts": 932
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我负责围观，锅最后谁洗（",
+      "ts": 945
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "要是不好吃，我自己先吃完（",
+      "ts": 957
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "你家的面粉够不够",
+      "ts": 966
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "普通面粉应该够",
+      "ts": 987
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我再去看看教程",
+      "ts": 1000
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "教程别一次看三个版本",
+      "ts": 1018
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "先按一个做",
+      "ts": 1026
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "有问题再改",
+      "ts": 1050
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "烤好了先别急着切",
+      "ts": 1060
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "好，出炉我发照片",
+      "ts": 1076
+    }
+  ],
+  "experiences": [
+    {
+      "id": "d1",
+      "ts": 55,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "接一句，提醒水温",
+      "shadow": true,
+      "occasion": "群友在问上次面包失败的原因",
+      "knowledge_ids": [
+        1
+      ],
+      "readings": [],
+      "line": "s1"
+    },
+    {
+      "id": "d2",
+      "ts": 244,
+      "source": "engagement_turn",
+      "action": "no_reply",
+      "shadow": true,
+      "occasion": "群友在说发面要放温暖的地方",
+      "knowledge_ids": [
+        2
+      ],
+      "readings": []
+    },
+    {
+      "id": "d3",
+      "ts": 433,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "提醒发面别开盖",
+      "shadow": true,
+      "occasion": "群友在问发面和烤箱时间",
+      "knowledge_ids": [
+        1,
+        2
+      ],
+      "readings": [],
+      "line": "s2"
+    }
+  ]
+}

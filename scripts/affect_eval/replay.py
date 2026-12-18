@@ -213,6 +213,19 @@ def dump_scene(dump_bin, scene_path, web_tools=False):
             return json.load(handle)
 
 
+def dump_reflection_scene(dump_bin, scene_path):
+    """调用回想导出模式，不接 web tools。"""
+    with tempfile.TemporaryDirectory() as directory:
+        output = os.path.join(directory, "request.json")
+        result = subprocess.run([dump_bin, "--reflection", scene_path, output],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if result.returncode != 0:
+            raise SystemExit("回想导出失败（{}）：{}".format(
+                os.path.basename(scene_path), result.stderr.decode("utf-8", "replace").strip()))
+        with open(output, encoding="utf-8") as handle:
+            return json.load(handle)
+
+
 def scene_files(scenes_dir):
     names = sorted(name for name in os.listdir(scenes_dir) if name.endswith(".json"))
     if not names:

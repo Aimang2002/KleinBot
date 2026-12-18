@@ -1,6 +1,6 @@
 # 离线回放的请求导出（评测工具）：只在开着测试的构建里编，不进发布包。
 # 装配逻辑放在一个小静态库里，kleinbot_tests 链它做逐字比对的回归测试。
-add_library(kleinbot_replay STATIC ReplayDump.cpp)
+add_library(kleinbot_replay STATIC ReplayDump.cpp ReflectionDump.cpp)
 target_link_libraries(kleinbot_replay PUBLIC kleinbot_core)
 target_compile_features(kleinbot_replay PUBLIC cxx_std_17)
 

@@ -1,7 +1,9 @@
-// kleinbot_replay_dump [--web-tools] <场景.json> <输出.json>
+// kleinbot_replay_dump [--reflection] [--web-tools] <场景.json> <输出.json>
 // 把一个虚构现场本来要发给主模型的请求导出成 JSON（见 ReplayDump.h）。日志照常打到标准输出，
 // 所以结果写文件、不走标准输出。运行时会切到一个临时目录，库文件与日志都建在里面，结束时删掉。
+// --reflection 导出回想请求，见 ReflectionDump.h。
 #include "ReplayDump.h"
+#include "ReflectionDump.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -14,17 +16,29 @@
 int main(int argc, char **argv)
 {
     replay::DumpOptions options;
+    bool reflection = false;
+    bool webTools = false;
     std::vector<std::string> paths;
     for (int index = 1; index < argc; ++index)
     {
         if (std::string(argv[index]) == "--web-tools")
+        {
             options.webTools = true;
+            webTools = true;
+        }
+        else if (std::string(argv[index]) == "--reflection")
+            reflection = true;
         else
             paths.push_back(argv[index]);
     }
     if (paths.size() != 2)
     {
-        std::cerr << "用法：kleinbot_replay_dump [--web-tools] <场景.json> <输出.json>" << std::endl;
+        std::cerr << "用法：kleinbot_replay_dump [--reflection] [--web-tools] <场景.json> <输出.json>" << std::endl;
+        return 2;
+    }
+    if (reflection && webTools)
+    {
+        std::cerr << "--reflection 与 --web-tools 不能同时使用" << std::endl;
         return 2;
     }
     std::error_code ignored;
@@ -53,7 +67,8 @@ int main(int argc, char **argv)
         const nlohmann::json scene = nlohmann::json::parse(buffer.str(), nullptr, false);
         if (scene.is_discarded())
             throw replay::DumpError("场景文件不是合法的 JSON：" + scenePath.string());
-        const nlohmann::json request = replay::dumpScene(scene, workDir, options);
+        const nlohmann::json request = reflection ? replay::dumpReflectionScene(scene)
+                                                  : replay::dumpScene(scene, workDir, options);
         std::ofstream output(outputPath, std::ios::binary);
         output << request.dump(2) << "\n";
         if (!output)

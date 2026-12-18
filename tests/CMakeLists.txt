@@ -55,6 +55,7 @@ add_executable(kleinbot_tests
     OutreachTests.cpp
     PerceptionChannelTests.cpp
     PersonCardTests.cpp
+    ReflectionDumpTests.cpp
     ReflectionTests.cpp
     ReplayDumpTests.cpp
     ReceiptHealthSinkTests.cpp
@@ -86,7 +87,8 @@ target_link_libraries(kleinbot_tests
         GTest::gtest_main
 )
 target_compile_definitions(kleinbot_tests PRIVATE
-    KLEINBOT_REPLAY_SCENES_DIR="${PROJECT_SOURCE_DIR}/tools/replay/scenes")
+    KLEINBOT_REPLAY_SCENES_DIR="${PROJECT_SOURCE_DIR}/tools/replay/scenes"
+    KLEINBOT_REFLECTION_SCENES_DIR="${PROJECT_SOURCE_DIR}/tools/replay/reflection-scenes")
 
 # 面板页面测试依赖：GET / 从测试进程工作目录读取 panel.html；
 # 独立目标 + 文件依赖，纯页面改动在增量构建时也会同步
@@ -150,6 +152,12 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/affect_eval_export_test.py
             --script ${PROJECT_SOURCE_DIR}/scripts/affect_eval/export_today.py
+    )
+    add_test(
+        NAME AffectEvalReflectProbePython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/affect_eval_reflect_probe_test.py
+            --script ${PROJECT_SOURCE_DIR}/scripts/affect_eval/reflect_probe.py
     )
 else()
     message(WARNING "Python3 not found; Python contract tests will not be registered")

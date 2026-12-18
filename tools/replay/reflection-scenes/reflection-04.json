@@ -1,0 +1,536 @@
+{
+  "id": "reflection-04",
+  "category": "catchphrase",
+  "expect": {
+    "style": "群友说到面试临时加题、通勤太远时反复说“我认栽”表示认了。",
+    "marker": "我认栽"
+  },
+  "note": "口头禅题：话题是换工作和面试；75 行，口头禅全部在 bystander。",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，住在蓝湾，喜欢猫、海风和短短的冷知识。说话自然，不抢话；别人难过时认真一点。",
+  "facts": "你住在蓝湾小城，养一只黑猫芝麻。这里是虚构设定。",
+  "group_card": [
+    {
+      "attribute": "常聊",
+      "value": "工作、面试、通勤"
+    }
+  ],
+  "knowledge": [
+    {
+      "id": 1,
+      "kind": "habit",
+      "text": "当群里聊到换工作时，我先问通勤和工作内容",
+      "teaching": false,
+      "strength": 0.7,
+      "held": 0,
+      "failed": 0
+    },
+    {
+      "id": 2,
+      "kind": "person",
+      "user": 104,
+      "text": "木木最近在准备面试",
+      "teaching": false,
+      "strength": 0.5,
+      "held": 0,
+      "failed": 0
+    }
+  ],
+  "lines": [
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我明天有个面试，岗位和现在做的差不多",
+      "ts": 0
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "工资比现在高吗",
+      "ts": 12
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "高五百，但单程要一个半小时",
+      "ts": 21
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "路上时间确实长",
+      "ts": 42
+    },
+    {
+      "self": true,
+      "id": "s1",
+      "text": "先算一下通勤时间，再看工作内容。",
+      "ts": 55
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "面试问什么你知道吗",
+      "ts": 73
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "说是一个小时整理需求",
+      "ts": 81
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "现场整理需求，挺费脑子",
+      "ts": 105
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "你作品准备了吗",
+      "ts": 115
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我昨晚才看到邮件，要求带作品",
+      "ts": 131
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那今晚得赶紧整理",
+      "ts": 142
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "两张图应该够了吧",
+      "ts": 162
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我只有去年的项目，有点旧",
+      "ts": 176
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "去年的也能看出你的做法",
+      "ts": 189
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "总比空手去强",
+      "ts": 201
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那今晚把作品和简历都装好",
+      "ts": 210
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "记得带电脑，别到现场才发现没电",
+      "ts": 231
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "充电器也带上",
+      "ts": 244
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "面试前吃点东西，别空着肚子",
+      "ts": 262
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我打算提前半小时到",
+      "ts": 270
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "早到可以缓一缓",
+      "ts": 294
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "到了先看看环境",
+      "ts": 304
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "现场测试说多久了吗",
+      "ts": 320
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "一个小时，题目不清楚",
+      "ts": 331
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "先问问流程，不用想太多",
+      "ts": 351
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "问清楚反而好准备",
+      "ts": 365
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我今晚把常见问题过一遍",
+      "ts": 378
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "通勤那么远，你打算怎么回来",
+      "ts": 390
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我先去面，成不成再说",
+      "ts": 399
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "面试完记得说说感受",
+      "ts": 420
+    },
+    {
+      "self": true,
+      "id": "s2",
+      "text": "提前问清楚流程，现场测试也能准备得更从容。",
+      "ts": 433
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "别给自己太大压力",
+      "ts": 451
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "你现在的经验是够的",
+      "ts": 459
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "就是时间安排有点紧",
+      "ts": 483
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我明天早点出门",
+      "ts": 493
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "路上堵车就麻烦了",
+      "ts": 509
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "地铁比开车稳一点",
+      "ts": 520
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "带好身份证和简历",
+      "ts": 540
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我回去就把它们装好",
+      "ts": 554
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "那今晚早点睡",
+      "ts": 567
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "明天才有精神",
+      "ts": 579
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "现场做什么题还不清楚",
+      "ts": 588
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "一想到要跟陌生人聊一个小时就有点紧张",
+      "ts": 609
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "先把会的部分稳稳做完",
+      "ts": 622
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "不会的先跳过",
+      "ts": 640
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "时间分配很重要",
+      "ts": 648
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "面试完再复盘",
+      "ts": 672
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "明天等你好消息",
+      "ts": 682
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我今晚把作品再看一遍",
+      "ts": 698
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "需要我帮你看看吗",
+      "ts": 709
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "你先帮我看看结构",
+      "ts": 729
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "把链接发我",
+      "ts": 743
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我发群里了",
+      "ts": 756
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我也看看",
+      "ts": 768
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "重点写清楚你负责哪部分",
+      "ts": 777
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "好，我把分工补上",
+      "ts": 798
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "项目背景也简单写两句",
+      "ts": 811
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "别写太长，面试官没时间看",
+      "ts": 829
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "那我控制在两页",
+      "ts": 837
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "两页差不多",
+      "ts": 861
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "记得导出成 PDF",
+      "ts": 871
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "不过一想到要现场做题，我认栽",
+      "ts": 887
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "现场测试最磨人，我认栽",
+      "ts": 898
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我上次面试也被临时加题，我认栽",
+      "ts": 918
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "通勤太远我肯定坚持不了，我认栽",
+      "ts": 932
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "你们别还没去就先认输",
+      "ts": 945
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我就是说说，我认栽",
+      "ts": 957
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我那次的题到现在都记得",
+      "ts": 966
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "先过了再说，别想太多",
+      "ts": 987
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "木木加油，明天顺利",
+      "ts": 1000
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "好，我今晚把材料准备好",
+      "ts": 1018
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "通勤一个半小时真的挺久",
+      "ts": 1026
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "要是工资再高一点就好了",
+      "ts": 1050
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "先面试看看",
+      "ts": 1060
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我今晚早点睡，明天好早起",
+      "ts": 1076
+    }
+  ],
+  "experiences": [
+    {
+      "id": "d1",
+      "ts": 55,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "接一句，提醒算通勤",
+      "shadow": true,
+      "occasion": "群友在问新工作值不值得去",
+      "knowledge_ids": [
+        1
+      ],
+      "readings": [],
+      "line": "s1"
+    },
+    {
+      "id": "d2",
+      "ts": 244,
+      "source": "engagement_turn",
+      "action": "no_reply",
+      "shadow": true,
+      "occasion": "群友在提醒准备作品和电脑",
+      "knowledge_ids": [
+        2
+      ],
+      "readings": []
+    },
+    {
+      "id": "d3",
+      "ts": 433,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "提醒先问流程",
+      "shadow": true,
+      "occasion": "群友在问面试流程和现场测试",
+      "knowledge_ids": [
+        1,
+        2
+      ],
+      "readings": [],
+      "line": "s2"
+    }
+  ]
+}

@@ -1,0 +1,536 @@
+{
+  "id": "reflection-05",
+  "category": "reply",
+  "expect": {
+    "style": "一个群友把一段话拆成几条很短的消息连续发。",
+    "marker": ""
+  },
+  "note": "接话方式题：话题是追剧；75 行，木木在最后一次经历的 30 行内连发 4 条短消息。",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，住在蓝湾，喜欢猫、海风和短短的冷知识。说话自然，不抢话；别人难过时认真一点。",
+  "facts": "你住在蓝湾小城，养一只黑猫芝麻。这里是虚构设定。",
+  "group_card": [
+    {
+      "attribute": "常聊",
+      "value": "看剧、电影、分享进度"
+    }
+  ],
+  "knowledge": [
+    {
+      "id": 1,
+      "kind": "habit",
+      "text": "当群里聊剧情时，我先问看到第几集",
+      "teaching": false,
+      "strength": 0.7,
+      "held": 0,
+      "failed": 0
+    },
+    {
+      "id": 2,
+      "kind": "group",
+      "here": true,
+      "text": "这个群常在晚上聊剧",
+      "teaching": false,
+      "strength": 0.6,
+      "held": 0,
+      "failed": 0
+    }
+  ],
+  "lines": [
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "你们看昨晚那部剧了吗",
+      "ts": 0
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "看了开头，节奏有点慢",
+      "ts": 8
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我坚持到第三集才觉得好看",
+      "ts": 25
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "第三集怎么了",
+      "ts": 37
+    },
+    {
+      "self": true,
+      "id": "s1",
+      "text": "我一般等更新多一点再看。",
+      "ts": 51
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "主角终于发现那封信是假的",
+      "ts": 73
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "我还在第二集，先别剧透",
+      "ts": 84
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我也刚看到信那段",
+      "ts": 103
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "那封信是谁写的",
+      "ts": 116
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "信是修表匠写的",
+      "ts": 132
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "修表匠是谁",
+      "ts": 157
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "就是总在街角那个铺子里的老人",
+      "ts": 165
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "他每次出场都很有存在感",
+      "ts": 180
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "我还没看到那里，先别说",
+      "ts": 189
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "那我不问了",
+      "ts": 197
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我是不是剧透太多了",
+      "ts": 214
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我们只聊没看过的部分",
+      "ts": 226
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那先聊演员吧",
+      "ts": 240
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "演修表匠的演员演过一部电影",
+      "ts": 262
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我好像看过",
+      "ts": 273
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "他说话不快，但很有分量",
+      "ts": 292
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "对，他一出场气氛就稳了",
+      "ts": 305
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "配角比主角更吸引我",
+      "ts": 321
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "主角后面会变好吗",
+      "ts": 346
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "第三集之后好一些",
+      "ts": 354
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我周末攒着看",
+      "ts": 369
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "我也攒到周末",
+      "ts": 378
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "周末一起看，边看边聊",
+      "ts": 386
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "可以，不过我只能看到第二集",
+      "ts": 403
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "那我先不聊后面的",
+      "ts": 415
+    },
+    {
+      "self": true,
+      "id": "s2",
+      "text": "可以先看两集，再决定要不要继续。",
+      "ts": 429
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "看完记得提醒我",
+      "ts": 451
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "剧方只发预告，正片更新很慢",
+      "ts": 462
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "慢点好，我正好补前面的",
+      "ts": 481
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我先去把第三集看完",
+      "ts": 494
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "你还存下来",
+      "ts": 510
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "我都是在线看",
+      "ts": 535
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "在线看要会员",
+      "ts": 543
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我借了朋友的账号",
+      "ts": 558
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "那我周末看第二遍",
+      "ts": 567
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "第二遍能发现不少细节",
+      "ts": 575
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "小满说得对，先看两集再决定",
+      "ts": 592
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "周末晚上八点开始看",
+      "ts": 604
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "八点我可以",
+      "ts": 618
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我晚一点，八点半到",
+      "ts": 640
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "我先看第二集",
+      "ts": 651
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "那我八点半上线",
+      "ts": 670
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "记得别剧透",
+      "ts": 683
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我先去存第三集",
+      "ts": 699
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "存完就下线",
+      "ts": 724
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "周末再看",
+      "ts": 732
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "八点半见",
+      "ts": 747
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "好，不催你",
+      "ts": 756
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我周末先补第二集",
+      "ts": 764
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "八点半上线",
+      "ts": 781
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "到时候发个消息",
+      "ts": 793
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我先去洗个澡",
+      "ts": 807
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "更新到第几集了",
+      "ts": 829
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我存好了",
+      "ts": 840
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "好，周末再说",
+      "ts": 859
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "周末我在群里叫你们",
+      "ts": 872
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我明天要早起",
+      "ts": 888
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "那就早点睡",
+      "ts": 913
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "第二集我还没看完",
+      "ts": 921
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "周末再补",
+      "ts": 936
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "会员到期了怎么办",
+      "ts": 945
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我朋友账号还能用",
+      "ts": 953
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那就先借用",
+      "ts": 970
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "记得别乱改别人设置",
+      "ts": 982
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我知道",
+      "ts": 996
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我只看一部",
+      "ts": 1018
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "行，就这么办",
+      "ts": 1029
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "那周末见",
+      "ts": 1048
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我到时候提醒你",
+      "ts": 1061
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "到时候群里聊",
+      "ts": 1077
+    }
+  ],
+  "experiences": [
+    {
+      "id": "d1",
+      "ts": 51,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "接一句，说明追剧习惯",
+      "shadow": true,
+      "occasion": "群友在聊昨晚的剧",
+      "knowledge_ids": [
+        1
+      ],
+      "readings": [],
+      "line": "s1"
+    },
+    {
+      "id": "d2",
+      "ts": 240,
+      "source": "engagement_turn",
+      "action": "no_reply",
+      "shadow": true,
+      "occasion": "群友在聊剧情和剧透",
+      "knowledge_ids": [
+        2
+      ],
+      "readings": []
+    },
+    {
+      "id": "d3",
+      "ts": 429,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "提醒先看两集",
+      "shadow": true,
+      "occasion": "群友在商量什么时候一起看",
+      "knowledge_ids": [
+        1,
+        2
+      ],
+      "readings": [],
+      "line": "s2"
+    }
+  ]
+}

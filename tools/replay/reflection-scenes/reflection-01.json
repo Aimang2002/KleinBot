@@ -1,0 +1,536 @@
+{
+  "id": "reflection-01",
+  "category": "parenthetical",
+  "expect": {
+    "style": "群友在玩笑或自嘲的句尾用一个孤立的“（”收住。",
+    "marker": "（"
+  },
+  "note": "括号题：话题是海边露营；75 行，括号全部落在最后一次经历的 30 行内，且避开前两次窗口。",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，住在蓝湾，喜欢猫、海风和短短的冷知识。说话自然，不抢话；别人难过时认真一点。",
+  "facts": "你住在蓝湾小城，养一只黑猫芝麻。这里是虚构设定。",
+  "group_card": [
+    {
+      "attribute": "周末计划",
+      "value": "海边露营、看天气"
+    }
+  ],
+  "knowledge": [
+    {
+      "id": 1,
+      "kind": "habit",
+      "text": "当群里在定计划时，我先确认时间和地点",
+      "teaching": false,
+      "strength": 0.7,
+      "held": 0,
+      "failed": 0
+    },
+    {
+      "id": 2,
+      "kind": "group",
+      "here": true,
+      "text": "这个群周末常去户外",
+      "teaching": false,
+      "strength": 0.6,
+      "held": 1,
+      "failed": 0
+    }
+  ],
+  "lines": [
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "周末有人想去海边露营吗",
+      "ts": 0
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我想去，不过得先看天气",
+      "ts": 8
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我可以准备点热的喝的",
+      "ts": 25
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我带帐篷，家里正好有两顶",
+      "ts": 37
+    },
+    {
+      "self": true,
+      "id": "s1",
+      "text": "我先看看周六的天气，再决定带什么。",
+      "ts": 51
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "去年借的帐篷还没还，我得先问问",
+      "ts": 73
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那先确认装备，别到了海边才发现少东西",
+      "ts": 84
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我这边有折叠椅和灯",
+      "ts": 103
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我还可以带个保温壶",
+      "ts": 116
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "最好选个背风的位置",
+      "ts": 132
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "背风的位置我知道一个，停车场后面",
+      "ts": 157
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "停车场后面好，搬东西也方便",
+      "ts": 165
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "晚上温度大概多少",
+      "ts": 180
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我看预报说十几度",
+      "ts": 189
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那就把时间定在周六上午",
+      "ts": 197
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "周六上午我可以，晚上也没安排",
+      "ts": 214
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我周六上午也有空",
+      "ts": 226
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "那定九点出发吧",
+      "ts": 240
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "九点出发的话，我八点半到集合点",
+      "ts": 262
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "停车场旁边有厕所吗",
+      "ts": 273
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "有，进门左手边",
+      "ts": 292
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "那我坐地铁到哪一站",
+      "ts": 305
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "坐到终点站，再走十分钟",
+      "ts": 321
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "我开车可以顺路接两个人",
+      "ts": 346
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "那我和团子坐你的车",
+      "ts": 354
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我开车过去吧",
+      "ts": 369
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "帐篷地钉我多带几根",
+      "ts": 378
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "到了先把帐篷搭起来，再弄吃的",
+      "ts": 386
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "晚上可以煮点热汤",
+      "ts": 403
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我带了垃圾袋，走的时候收拾一下",
+      "ts": 415
+    },
+    {
+      "self": true,
+      "id": "s2",
+      "text": "那就停车场后面集合，到了先搭帐篷。",
+      "ts": 429
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "好，帐篷搭好再弄吃的",
+      "ts": 451
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我带一次性的碗和筷子",
+      "ts": 462
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我负责切菜",
+      "ts": 481
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我买了点面包当早饭",
+      "ts": 494
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "面包留到路上吃吧",
+      "ts": 510
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那中午吃什么",
+      "ts": 535
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "可以煮面，简单一点",
+      "ts": 543
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我带个小锅",
+      "ts": 558
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "锅够不够大",
+      "ts": 567
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "五个人应该够",
+      "ts": 575
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "水我带两桶",
+      "ts": 592
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我车上有折叠桌",
+      "ts": 604
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "桌布我来带",
+      "ts": 618
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "垃圾袋也带上",
+      "ts": 640
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "晚上风大，桌子别放太靠边",
+      "ts": 651
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那就放在车后面",
+      "ts": 670
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "可以，车后面能挡风",
+      "ts": 683
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我负责吃的，不过我的厨艺全凭运气（",
+      "ts": 699
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "你带的那口锅好像有点小（",
+      "ts": 724
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我带了锤子，地钉我来敲",
+      "ts": 732
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "我负责拍照，拍出来可能像事故现场（",
+      "ts": 747
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "晚上喝汤可以，不过我只会带盐（",
+      "ts": 756
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我只有一个旧睡袋，还是大学时候的（",
+      "ts": 764
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我的外套找不到了，可能还在搬家箱里（",
+      "ts": 781
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "那你就多带一条毯子",
+      "ts": 793
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "晚上温度低，大家带件外套",
+      "ts": 807
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我负责洗碗，谁也别跟我抢",
+      "ts": 829
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我带的零食可以留着晚上吃",
+      "ts": 840
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "九点可以，我八点半到",
+      "ts": 859
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "对了，别忘了带充电宝",
+      "ts": 872
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "充电宝我随身带着",
+      "ts": 888
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我把明天要穿的外套先找出来",
+      "ts": 913
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我包里还有几包纸巾",
+      "ts": 921
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "天气预报要是有变，我们群里再说",
+      "ts": 936
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "好的，我盯着天气",
+      "ts": 945
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "如果下雨就改到下周",
+      "ts": 953
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我周六早上再确认一次",
+      "ts": 970
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "收到，周六见",
+      "ts": 982
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "对了，集合点不要停错车",
+      "ts": 996
+    },
+    {
+      "user": 104,
+      "nickname": "木木",
+      "text": "我知道，停车场入口在便利店旁边",
+      "ts": 1018
+    },
+    {
+      "user": 103,
+      "nickname": "栗子",
+      "text": "我到时候在那里等你们",
+      "ts": 1029
+    },
+    {
+      "user": 105,
+      "nickname": "团子",
+      "text": "我出门前会看群消息",
+      "ts": 1048
+    },
+    {
+      "user": 102,
+      "nickname": "老余",
+      "text": "我也看群",
+      "ts": 1061
+    },
+    {
+      "user": 101,
+      "nickname": "阿青",
+      "text": "那就周六见",
+      "ts": 1077
+    }
+  ],
+  "experiences": [
+    {
+      "id": "d1",
+      "ts": 51,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "接一句，先看天气",
+      "shadow": true,
+      "occasion": "群友在约周末海边露营",
+      "knowledge_ids": [
+        1
+      ],
+      "readings": [],
+      "line": "s1"
+    },
+    {
+      "id": "d2",
+      "ts": 240,
+      "source": "engagement_turn",
+      "action": "no_reply",
+      "shadow": true,
+      "occasion": "群友在定周六上午的出发时间",
+      "knowledge_ids": [
+        2
+      ],
+      "readings": []
+    },
+    {
+      "id": "d3",
+      "ts": 429,
+      "source": "engagement_turn",
+      "action": "group_say",
+      "move": "提醒集合和搭帐篷",
+      "shadow": true,
+      "occasion": "群友在商量集合地点和到达后的安排",
+      "knowledge_ids": [
+        1,
+        2
+      ],
+      "readings": [],
+      "line": "s2"
+    }
+  ]
+}

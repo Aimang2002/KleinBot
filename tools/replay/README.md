@@ -9,9 +9,12 @@
 | 东西 | 在哪 | 做什么 |
 | --- | --- | --- |
 | `kleinbot_replay_dump` | 本目录，C++ | 给一个场景，导出“本来要发给主模型的那一份请求” |
+| `kleinbot_replay_dump --reflection` | 本目录，C++ | 给一个回想场景，导出真实的回想提示请求 |
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
+| 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
 | `replay.py` / `judge.py` | `scripts/affect_eval/` | 生成两个版本的候选、盲评、出结果 |
 | `probe.py` | `scripts/affect_eval/` | 同一场景多次采样，只统计第一步动作，不执行工具 |
+| `reflect_probe.py` | `scripts/affect_eval/` | 同一回想场景多次采样，按配置记录原文、`changes`、群卡与标记统计，不执行回想落账 |
 
 ## 导出为什么可信
 
@@ -126,6 +129,202 @@ python3 scripts/affect_eval/probe.py --out ~/klein-eval/replay.sqlite --summary
 
 汇总先按 `(variant, model)` 列场景数、样本数、各动作条数与“先去查的占比”（`lookup` 条数 ÷ 样本总数），再逐场景列动作计数；没有样本时占比为 `n/a`。终端只显示工具名或统计，不显示任何请求、回应正文。**占比只表示第一份回应选择了搜索或抓取，不代表已查到可靠资料；探针不执行工具，所以看不到查完之后说了什么。**
 
+## 回想回放
+
+回想请求可直接导出，使用真实的 `reflectionSystemPrompt()`、`reflectionUserPrompt()`
+及线上同一条群聊行格式，但不会调用模型：
+
+```bash
+build/linux-debug/tools/replay/kleinbot_replay_dump --reflection \
+    tools/replay/reflection-scenes/reflection-01.json /tmp/reflection-01.json
+```
+
+`--reflection` 不能和 `--web-tools` 同时使用。导出只装配请求，不调用模型、不写账本；
+`KnowledgeGuard`、读法校验和账本写入都没有运行。导出的 `scene_id`、`kind`、`system`、
+`messages`、`decision_ids` 与 `notes` 中，`notes` 写明离线边界：
+
+```json
+{
+  "id": "reflection-01",
+  "category": "parenthetical",
+  "expect": {"style": "群友在玩笑或自嘲的句尾用一个孤立的“（”收住。", "marker": "（"},
+  "note": "题目备注，不进入请求",
+  "bot": {"name": "小满", "aliases": "满满"},
+  "soul": "人格原文",
+  "facts": "关于她的事实，可空",
+  "group_card": [{"attribute": "常聊", "value": "书"}],
+  "group_card_names_elsewhere": ["活动", "群规"],
+  "knowledge": [
+    {"id": 1, "kind": "group", "here": true, "text": "这个群周末常去爬山",
+     "teaching": false, "strength": 0.7, "held": 0, "failed": 0},
+    {"id": 2, "kind": "habit", "here": true, "text": "当…时，我…。",
+     "teaching": false, "strength": 0.6, "held": 0, "failed": 2},
+    {"id": 3, "kind": "person", "user": 101, "text": "阿青周末通常有空",
+     "teaching": false, "strength": 0.5, "held": 0, "failed": 0}
+  ],
+  "lines": [
+    {"user": 101, "nickname": "阿青", "text": "更早的现场", "ts": 0, "id": "old-1"},
+    {"self": true, "id": "s1", "text": "她自己说的一句", "ts": 10},
+    {"user": 102, "nickname": "老余", "text": "回复她", "ts": 20, "id": "m2",
+     "reply_to": "old-1"}
+  ],
+  "experiences": [
+    {"id": "d1", "ts": 10, "source": "engagement_turn", "action": "group_say",
+     "move": "接一句", "shadow": true,
+     "occasion": "当时的场合", "knowledge_ids": [1, 2],
+     "readings": [{"feedback_id": "f1", "reading": "已有的读法"}], "line": "s1"},
+    {"id": "d2", "ts": 30, "source": "engagement_turn", "action": "no_reply",
+     "shadow": true, "occasion": "群友继续聊", "knowledge_ids": [2], "readings": []}
+  ]
+}
+```
+
+`ts` 是相对固定现场基准时刻的秒数。**scene 现在只支持这些字段**：
+
+- 顶层：`id`（必需）、`bot`、`soul`、`facts`、`group_card`、
+  `group_card_names_elsewhere`、`knowledge`、`lines`、`experiences`，以及只给脚本/人工看的
+  `category`、`expect`、`note`。旧的 `people`、`before`、`aftermath`、`bystander` 会直接报错。
+  `soul` / `facts` 是可空字符串，`group_card_names_elsewhere` 是可选字符串数组。
+- `bot`：`name` 必需；`aliases` 是可选字符串，和主回放 `ReplayDump.cpp` 一样按字符串读；
+  正文点到名字或别名都算提到她。
+- `group_card`：可选数组，每项 `attribute`（非空、不重复）和 `value`；`value` 可空。
+- `knowledge`：可选数组；每项 `id`（正整数、不重复；省略时补下一个空号）、`kind`
+  （`habit` / `group` / `person`，默认 `habit`）、`here`（布尔，默认 `kind == "group"`）、
+  `user`（仅 `person` 需要，正整数）、`text`（必需）、`teaching`（默认假）、`strength`
+  （默认 0.6）、`held` / `failed`（默认 0）。`scope_group` / `scope_user` 不接受。
+- `lines`：必需、至少一行。每行支持 `user`、`nickname`、`text`、`ts`，以及可选的
+  `self`、`id`、`reply_to`、`mentions_bot`。`ts` 必须非递减，同一秒内保持数组顺序；
+  非空 `id` 不得重复。`self: true` 的行用机器人的名字和号，`id` 是给经历引用的消息号；
+  非 self 行的 `user` 必须是不等于机器人号的正整数，`nickname` 和 `text` 不能为空。
+  `mentions_bot` 可以显式标出 @，正文里的名字/别名也会算。
+- `experiences`：必需，1 到 `ReflectionRules::kExperiencesPerRun`（10）次。每项支持
+  `id`（非空、不重复）、`ts`、`source`、`action`（都非空）、`move`、`shadow`、
+  `occasion`、`knowledge_ids`、`readings` 和 `line`。经历 `ts` 必须严格递增；`source`
+  不进入提示词，`action`、`move`、`shadow` 和 `occasion` 会显示在经历段。
+  `move` 是她这次开口的做法，`shadow` 是布尔（默认假），按线上的她的打算一起渲染；
+  本题库的 8 道题都把 `shadow` 写成 `true`，开口动作是 `group_say` 并带 `move`，沉默动作
+  是 `no_reply`。`knowledge_ids` 去重、
+  升序，只保留 `knowledge` 里仍列出的编号。`occasion`、`knowledge_ids`、`readings`
+  可省略；`readings` 每项是 `{feedback_id, reading}`。
+  旧的 `spoken`、`spoke`、`aftermath`、`after_known`、`called_after` 不接受。
+- `line`：开口经历必须给，且必须是时间线里一条 `self` 行的 `id`，该行 `ts` 必须与经历
+  `ts` 相同；`spoken` 取自这行的 `text`。沉默经历不给 `line`。第一次经历之前
+  的 self 行可以不引用；第一次经历及其之后的每条 self 行都必须被某次开口经历引用。
+- `expect`：`style` 是评测期望，`marker` 是要统计的字面标记；对照题另给
+  `baseline_marker`（例如 07 为 `（`，08 为 `服了服了`）。这些字段都不进入 system/user。
+
+线上 `ReflectionService.cpp` 的装配是私有实现；导出器照同一规则从时间线切：
+
+1. 每次经历的 `aftermath` 是时间线中 `ts` 大于该经历 `ts` 的前
+   `ReflectionRules::kAftermathMessages`（30）条记录，**包括 self 行和后面的经历**。
+2. 沉默经历若时间线最早一行不晚于经历 `ts`，`afterKnown = true`；`calledAfter` 统计整条
+   时间线里 `ts` 在 `(经历 ts, 经历 ts + kAftermathSeconds]` 内、非 self、且带
+   `mentions_bot`/名字/别名或 `reply_to` 指向任意 self 消息的行数。
+3. `shownUpTo` 取所有已展示 aftermath 的最大 `ts` 和各经历 `ts` 的最大值；`bystander`
+   是 `ts > shownUpTo` 的非 self 行中最近至多 `ReflectionRules::kBystanderMessages`（60）条。
+4. `people` 从已展示的 aftermath + bystander 的非 self 行按用户号排序推导；部署者昵称从
+   整条时间线里 `user == kSceneManager` 的非 self 行走；self 消息号从整条时间线的 self 行取。
+5. “此刻”取时间线最晚一行和最后一次经历中较晚的 `ts`，加 `kAftermathSeconds`，不是导出时的本机时间。
+
+改线上 `ReflectionService.cpp` 这段装配时，要同步改 `ReflectionDump.cpp`；代码注释写明
+了是照线上规则另算。`notes` 逐条写了离线差别。场景不合法时，命令行以一句中文原因失败。
+
+本题库的 8 道题由 `python3 tools/replay/reflection-scenes/make_reflection_scenes.py
+[--out 目录]` 重生成。每题是一条 75 行的时间线，内容逐题手写；脚本自检用显式判断并在
+失败时以非零状态退出，不依赖 `assert`（`python -O` 下仍会检查）。
+
+8 题的三次经历都在时间线下标 4、17、30，间隔 12 行、189 秒；行间隔在 8–25 秒之间且不等。
+01/03/05 的标记句只出现在最后一次经历之后的 30 行内，且不进入前两次的 30 行窗口；
+02/04/06 的标记句只出现在 bystander。脚本会按线上切分规则重算每句标记在请求里出现的次数，
+要求全为 1；07 与 01、08 与 03 是最小对，除带标记的句子外完全相同。
+
+线上回想的模型调用经 `ChatService::buildOnceInOrder()` 的 `onceRequest` 发出：
+`temperature = 0.3`，`frequency_penalty = 0.0`，`presence_penalty = 0.0`，不带工具。探针
+默认温度取 `0.3`，显式带两个 `0.0` penalty，不带工具；不读部署者的 `chat.temperature`。
+
+回想探针调用导出器的 `--reflection`，沿用回放的模型请求装配（`KLEIN_REPLAY_BASE_URL`、
+`KLEIN_REPLAY_API_KEY`），不调用线上回想服务，也不把认识或群卡写回生产库。它记录模型原文、
+按线上规则解析出的 `changes` 与 `group_card`。`--samples` 默认 5，`--limit`、`--temperature`
+参数同回放探针。`--extra-body` 是 JSON 对象，合并进请求体；不能覆盖 `model`、`messages`、
+`tools`、`stream`，否则中文报错退出；其余同名键以附加体为准。`config` 是
+`{"temperature": …, "extra_body": …}` 的规范化 JSON（键排序、无多余空白）。样本按
+`(scene_id, model, config)` 已有数量补足；只有 sample 的 UNIQUE 冲突才会重查最大号重试，
+其他 `IntegrityError` 直接报错。旧 `reflections` 表缺少 `config` 列时，探针和 `--summary`
+都会给中文提示并退出，要求换一个 `--out`，不打印栈。数据库列为
+`reflection_id, scene_id, model, config, sample, raw, parse_ok, changes_json,
+group_card_json, created_at`；`raw` 保存模型原文。
+
+```bash
+# 只检查导出与请求装配，不联网、不写库
+python3 scripts/affect_eval/reflect_probe.py --dump-bin build/linux-debug/tools/replay/kleinbot_replay_dump \
+    --scenes tools/replay/reflection-scenes --model <模型名> --dry-run
+
+# 发真实请求（要部署者同意；结果放仓库外）
+python3 scripts/affect_eval/reflect_probe.py --dump-bin build/linux-debug/tools/replay/kleinbot_replay_dump \
+    --scenes tools/replay/reflection-scenes --out ~/klein-eval/replay.sqlite --model <模型名> \
+    --samples 5
+
+# 只读汇总（给 --scenes 时按题统计 marker/baseline_marker）
+python3 scripts/affect_eval/reflect_probe.py --out ~/klein-eval/replay.sqlite \
+    --scenes tools/replay/reflection-scenes --model <模型名> --summary
+```
+
+### 回想输出格式
+
+线上模型出口先做两步预处理：`OpenAIStandard` 只在 `content` 开头正好是 `<think>` 且能
+找到 `</think>` 时，剥掉开头到 `</think>` 的内容并去掉前导换行；`ChatService` 随后 trim
+前后空白。`Reflection.cpp` 的 `jsonPayload()` 再取第一个 `{` 到最后一个 `}`，按 JSON 解析。
+探针 `parse_reflection()` 照这一顺序处理，但 `raw` 仍保存模型原文。`content` 为空时不会
+退回去读 `tool_calls` 的参数（线上没有这一步）。
+
+根对象里 `readings`、`checks`、`changes`、`group_card` 四个键一个都没有时，`parse_ok=0`；
+根不是对象或 JSON 解析失败也为 0。有这四个键之一且能解析成对象时为 1，即使没有 `changes`
+键（这时 `changes_json='[]'`）。`changes` 跳过非对象项并截到 `MAX_CHANGES = 8`（出处
+`KnowledgeRules::kMaxChangesPerRun`，`src/Affect/KnowledgeLedger.h`）；`op == "withdraw"`
+读成 `"retire"`。`group_card` 跳过非对象项并截到 `MAX_GROUP_CARD_WRITES = 4`（出处
+`ReflectionRules::kMaxGroupCardWrites`，`src/Affect/Reflection.h`）。对象的形状如下：
+
+```json
+{
+  "changes": [
+    {
+      "op": "add | modify | retire",
+      "id": 0,
+      "text": "当…时，我…。",
+      "search_text": "关键词 口语说法",
+      "evidence": ["decision:…"],
+      "why": "一句理由"
+    }
+  ],
+  "group_card": [{"attribute": "…", "value": "…"}]
+}
+```
+
+探针不校验 `add` / `modify` / `retire` 的业务约束，也不校验 `readings` / `checks`，只保存
+解析出来的对象；`changes_json` 与 `group_card_json` 用紧凑 JSON 写入 `reflections` 表。
+`--summary` 按 `model + config` 分组，再按场景列样本数、`parse_ok` 成功数、解析失败数和只对
+`parse_ok=1` 样本计算的平均 `changes` 条数；逐条列出每条 `op=add` 的 `text`（去重计数）。
+给 `--scenes` 时，对 `expect.marker` 非空的题另报“add 正文含 marker 的样本数 / parse 成功
+样本数”；`expect.baseline_marker` 非空的对照题用同样的统计，并与对应题并排输出。对照优先
+按“只差带标记的句子、经历和其余行相同”识别，认不出再退回时间线行数/经历位置，最后才用
+唯一 marker。
+
+marker 命中只看每条 add 的完整 `text`（包含“例：”后面的部分）。`（` 这个标记不用简单的
+子串匹配：正文里出现被引号括起的“（”（如 `“（”`）、正文里“（”的个数多于“）”的个数
+（如直接引了没闭合的 `例：我的厨艺全凭运气（`），或者正文含“括号”且含“句尾 / 句末 /
+结尾 / 收尾 / 半个 / 单个 / 左括号 / 孤立 / 不闭合 / 没闭合 / 开括号”之一，才算命中；
+后一种不要求出现字面“（”。成对括号加“括号”二字本身不算命中。其他 marker 仍按完整
+`text` 子串匹配。
+
+### 与线上回想的已知差别
+
+- 导出器直接拿场景里的认识、群卡、读法和时间线，不读线上账本/群卡库；线上回想读取当时账本里仍有效的认识和群卡。读法校验、检验、群卡写入和 `KnowledgeGuard` 都不运行。
+- 切分规则与线上一致，但固定题库的 `lines` 是人工截取的片段，不是线上完整的群聊缓冲区；线上用真实缓冲区判断 `windowIntact` 和全部窗口消息，离线只用这条时间线。`people`、部署者昵称和 self 消息号也由这条时间线推导。
+- 线上她在决策之后才把话写进群聊缓冲区，可能跨秒、经过语音或分条发送；这时她自己的话会出现在自己 aftermath 的开头。场景格式要求 `line` 行 `ts` 与经历 `ts` 相同，一律按“自己的话不出现在自己 aftermath”处理。
+- 一次开口分成多条消息的情况场景不能表达。
+- “此刻”按时间线最晚一行和最后一次经历中较晚者加 20 分钟；线上是运行时的当前时间。
+- 探针只发 OpenAI 兼容请求；线上还有后台模型回退、不同供应商适配和模型注册表解析。探针不运行回想服务，也不做结构校验、`KnowledgeLedger` 写入或群卡写入；其结果只代表模型按这批固定提示词选择输出的倾向。
+
 ## 怎么读结果
 
 盲评只问一句：**这两句里，哪一句放在群里更像会有人接？** 左右顺序随机，不显示哪句是哪个版本。两边都没开口的自动记平局。
@@ -145,4 +344,4 @@ python3 scripts/affect_eval/probe.py --out ~/klein-eval/replay.sqlite --summary
 
 ## 数据放哪
 
-候选、评分与探针样本只写库外的 `replay.sqlite`（文件权限 `0600`）；探针单独建 `probes` 表，保留第一步动作、调用的工具名与说出口的话。**不要写进生产库**：候选一旦进了 `affect_executions`，会被回想当成她真说过的话。
+候选、评分与探针样本只写库外的 `replay.sqlite`（文件权限 `0600`）；会话探针单独建 `probes` 表，保留第一步动作、调用的工具名与说出口的话；回想探针单独建 `reflections` 表。**不要写进生产库**：候选一旦进了 `affect_executions`，会被回想当成她真说过的话。
