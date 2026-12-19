@@ -290,7 +290,8 @@ TEST(ReflectionDumpTest, TimelineSlicesAndMatchesHandAssembly)
         {"bot", {{"name", "小满"}, {"aliases", "满满"}}},
         {"soul", "她话不多，先接情绪。"},
         {"facts", "她养了一只猫。"},
-        {"group_card", {{{"attribute", "常聊"}, {"value", "读书"}}}},
+        {"group_card",
+         {{{"attribute", "常聊"}, {"value", "读书"}}, {{"attribute", "说话形态（平时闲聊）"}, {"value", "短句不带句号"}}}},
         {"group_card_names_elsewhere", {"活动", "群规"}},
         {"knowledge",
          {{{"id", 1},
@@ -315,6 +316,13 @@ TEST(ReflectionDumpTest, TimelineSlicesAndMatchesHandAssembly)
            {"text", "关于阿青，她周末通常有空"},
            {"teaching", false},
            {"strength", 0.5},
+           {"held", 0},
+           {"failed", 0}},
+          {{"id", 4},
+           {"kind", "style"},
+           {"text", "当群友句尾带“（”时，我也带一个“（”"},
+           {"teaching", false},
+           {"strength", 0.6},
            {"held", 0},
            {"failed", 0}}}},
     };
@@ -373,6 +381,11 @@ TEST(ReflectionDumpTest, TimelineSlicesAndMatchesHandAssembly)
     EXPECT_NE(user.find("#1｜这个群"), std::string::npos);
     EXPECT_NE(user.find("#2｜只在这个群"), std::string::npos);
     EXPECT_NE(user.find("#3｜关于 102"), std::string::npos);
+    EXPECT_NE(user.find("#4｜说话方式"), std::string::npos);
+    // 群卡的说话形态只出名字、不出旧值（ADR-044）；其余项照旧
+    EXPECT_NE(user.find("常聊：读书\n"), std::string::npos);
+    EXPECT_NE(user.find("说话形态（平时闲聊）：（已记过；照这次现场重新写）\n"), std::string::npos);
+    EXPECT_EQ(user.find("短句不带句号"), std::string::npos);
     EXPECT_NE(user.find("别的群的群卡用过的项名（说的是同一类事就用这个名字）：活动、群规"),
               std::string::npos);
     EXPECT_NE(user.find("部署者在这个群里的昵称是“管理员甲”"), std::string::npos);
@@ -409,13 +422,14 @@ TEST(ReflectionDumpTest, TimelineSlicesAndMatchesHandAssembly)
     input.sceneNote = affect::sceneFactsNote(static_cast<std::time_t>(base + 1251 + 1200));
     input.managerNickname = "管理员甲";
     input.groupCardNamesElsewhere = {"活动", "群规"};
-    input.groupCard = {{"常聊", "读书"}};
+    input.groupCard = {{"常聊", "读书"}, {"说话形态（平时闲聊）", "短句不带句号"}};
     input.people = {{101, "阿青改名"}, {102, "老余"}, {103, "栗子"}, {104, "木木"},
                     {105, "团子"}, {replay::kSceneManager, "管理员甲"}};
     input.knowledge = {
         {1, "group", replay::kSceneGroup, 0, "这个群周末常去爬山", false, 0.7, 1, 0},
         {2, "habit", replay::kSceneGroup, 0, "当群里约出门时，我先问时间和地点", false, 0.6, 0, 2},
         {3, "person", 0, 102, "关于阿青，她周末通常有空", false, 0.5, 0, 0},
+        {4, "style", 0, 0, "当群友句尾带“（”时，我也带一个“（”", false, 0.6, 0, 0},
     };
     affect::ReflectionExperience first;
     first.decisionId = "d1";
@@ -507,6 +521,10 @@ TEST(ReflectionDumpTest, RejectsInvalidTimelineScenes)
     scene = baseScene();
     scene["knowledge"] = {{{"id", 1}, {"kind", "person"}, {"text", "缺用户的条目"}}};
     expectDumpError(scene, "knowledge 的 person 项");
+
+    scene = baseScene();
+    scene["knowledge"] = {{{"id", 1}, {"kind", "style"}, {"here", true}, {"text", "当群友句尾带“（”时，我也带一个“（”"}}};
+    expectDumpError(scene, "说话方式");
 
     scene = baseScene();
     scene["lines"][0]["user"] = replay::kSceneBot;

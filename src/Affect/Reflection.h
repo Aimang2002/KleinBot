@@ -11,9 +11,11 @@
  *     沉默、离场也是经历（2026-11-21 部署者定规：她的每个动作都该回想），一样写读法；
  *   - 检验（ADR-040）：每次经历里当时用着的认识，这一次成立不成立（held / failed / n/a）；代码据此按固定
  *     步长改强度、记一行历史。强度只从这里变；
- *   - 认识的增改（add / modify / retire），交给账本 apply；新写的一律是全局的“当…时，我…”（ADR-035）。
+ *   - 认识的增改（add / modify / retire），交给账本 apply；新写的一律是全局的“当…时，我…”（ADR-035）；
+ *     说话方式写成 kind=style（ADR-044）：只有群友里至少两个人、合计至少三条消息用过的标记才收；
  *     不成立的认识怎么办（收窄、改写、放下）由她定；
- *   - 这个群的群卡（ADR-036）：关于这个群的事实（属性 + 值），由装配方交给群卡写入（同样的护栏）。
+ *   - 这个群的群卡（ADR-036）：关于这个群的事实（属性 + 值），由装配方交给群卡写入（同样的护栏）；
+ *     其中“说话形态（<场合>）”各项记这个群怎么说话（ADR-044）：提示里只给名字不给旧值，值为空的不收。
  * 什么算好、什么算坏、哪次经历印象深到值得写成认识，由她判断；这里的提示只讲机制与学习观的规矩
  *（设计 §6.0：强信号才写、看别人的先低强度再靠后果验证、部署者的话分量重但不是命令、与人格事实冲突不写），
  * 不写她该怎么做人。隐私：读法与认识都是派生文本，照抄现场原文的由 KnowledgeGuard 挡掉。
@@ -45,7 +47,10 @@ struct ReflectionRules
     static constexpr long kTimeoutMs = 120000;                 // 模型调用超时：后台任务，可以等久一点（2026-11-22 真机 60 秒不够）
     static constexpr std::int64_t kLookbackSeconds = 24 * 3600; // 游标不早于这么久之前：群缓冲只留 24 小时，更早的经历没有现场可看，作废（记 WARNING）
     static constexpr std::int64_t kRetrySeconds = 30 * 60;     // 模型没返回后的退避：没有它会每分钟再来一次长调用（2026-11-22 真机）
-    static constexpr std::size_t kMaxGroupCardWrites = 4;      // 一次回想至多改群卡的几项（多的丢弃，ADR-036）
+    // 一次回想至多新增几条说话方式（kind=style 的 add，ADR-044；多的丢弃、计入挡掉）。它们仍算在
+    // KnowledgeRules::kMaxChangesPerRun 之内
+    static constexpr std::size_t kMaxStyleAddsPerRun = 1;
+    static constexpr std::size_t kMaxGroupCardWrites = 4;      // 一次回想至多改群卡事实的几项（多的丢弃，ADR-036；说话形态另算，ADR-044）
     static constexpr std::size_t kMaxChecks = KnowledgeRules::kMaxChecksPerRun; // 一次回想至多几条检验（多的丢弃）
     // 评测期冻结（ADR-042）：回想照常跑、照常写读法与群卡，但检验与认识的增改不落账本，整理的方案不执行。
     // 提示词一个字不改，只在“落到账本上”这一步丢弃；恢复时把这里改回 false
@@ -156,7 +161,9 @@ struct ReflectionOutput
     std::vector<ReflectionReading> readings;
     std::vector<ReflectionCheck> checks; // 至多 kMaxChecks 条
     std::vector<KnowledgeChange> changes; // 已翻成账本的改动请求（key 为空时由装配方补）
-    std::vector<ReflectionGroupFact> groupCard; // 至多 kMaxGroupCardWrites 项，护栏在群卡写入时查
+    // 事实至多 kMaxGroupCardWrites 项、说话形态至多 kMaxSpeechShapeItems 项（各算各的，ADR-044）；
+    // 说话形态值为空的不收（观察不到 ≠ 否定）；护栏在群卡写入时查
+    std::vector<ReflectionGroupFact> groupCard;
 };
 
 // 固定的回想提示（机制与学习观的规矩，不写她该怎么做人）

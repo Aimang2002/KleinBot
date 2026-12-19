@@ -262,6 +262,120 @@ TEST(ReplayDumpTest, RealShapedScenesKeepTheirClockScopedKnowledgeAndCardSlots)
     EXPECT_THROW(dump(scene), replay::DumpError) << "只收人物卡自己的谓词";
 }
 
+// 说话方式（ADR-044）：带不带由场景里群友说的话决定，与时钟无关的开关没有了。群友偶尔用它的标记时可能
+// 带上（这里挑一个用同一个纯函数、同一个键算得出会命中的现场），没人用时一定不带；只能是全局的
+TEST(ReplayDumpTest, StyleKnowledgeFollowsWhatPeersSayInTheScene)
+{
+    const std::string styleText = "当群友拿自己开玩笑时，我在句尾补一个“（”";
+    const auto sceneWith = [&styleText](bool someoneUsesIt, std::int64_t lastTs)
+    {
+        json scene = plainScene();
+        json lines = json::array();
+        for (int index = 0; index < 11; ++index)
+            lines.push_back(line(index % 2 == 0 ? 1001 : 1002, index % 2 == 0 ? "阿青" : "老余",
+                                 "普通的第 " + std::to_string(index) + " 句", index * 3));
+        lines.push_back(line(1001, "阿青", someoneUsesIt ? "我的厨艺全凭运气（" : "我的厨艺全凭运气", lastTs));
+        scene["lines"] = lines;
+        scene["knowledge"] = {{{"text", styleText}, {"kind", "style"}}};
+        return scene;
+    };
+    // 会话轮的键是“群号|这一轮的时刻”（lull 轮在最后一行之后 90 秒），群友的话是材料窗口里的这 12 行
+    const auto predicted = [&styleText](const json &scene, std::int64_t lastTs)
+    {
+        std::vector<std::string> peers;
+        for (const json &item : scene.at("lines"))
+            peers.push_back(item.at("text").get<std::string>());
+        affect::RecalledKnowledge style;
+        style.entry.id = 1;
+        style.entry.kind = "style";
+        style.entry.text = styleText;
+        style.entry.strength = 0.6;
+        style.entry.status = "active";
+        const std::int64_t turnAt = replay::sceneBaseTime() + lastTs + 90;
+        return affect::selectStyle({style}, peers,
+                                   std::to_string(replay::kSceneGroup) + "|" + std::to_string(turnAt), false)
+            .has_value();
+    };
+    std::int64_t hitTs = -1;
+    std::int64_t missTs = -1;
+    // 最后一行一秒一秒往后挪，找出算得出会命中、不会命中的现场各一个
+    for (std::int64_t lastTs = 40; lastTs < 400 && (hitTs < 0 || missTs < 0); ++lastTs)
+    {
+        const bool hit = predicted(sceneWith(true, lastTs), lastTs);
+        if (hit && hitTs < 0)
+            hitTs = lastTs;
+        if (!hit && missTs < 0)
+            missTs = lastTs;
+    }
+    ASSERT_GE(hitTs, 0) << "群友 1/12 的话用了标记：带的概率约 0.17，几百个现场里总有命中的";
+    ASSERT_GE(missTs, 0);
+    EXPECT_NE(userText(dump(sceneWith(true, hitTs))).find(styleText), std::string::npos);
+    EXPECT_EQ(userText(dump(sceneWith(true, missTs))).find(styleText), std::string::npos);
+    // 没人用：哪个现场都不带
+    for (const std::int64_t lastTs : {hitTs, missTs, std::int64_t{60}})
+    {
+        EXPECT_FALSE(predicted(sceneWith(false, lastTs), lastTs));
+        EXPECT_EQ(userText(dump(sceneWith(false, lastTs))).find(styleText), std::string::npos) << lastTs;
+    }
+
+    json scoped = sceneWith(true, hitTs);
+    scoped["knowledge"] = {{{"text", styleText}, {"kind", "style"}, {"here", true}}};
+    EXPECT_THROW(dump(scoped), replay::DumpError) << "说话方式只能是全局的";
+}
+
+// 会话轮的“群友的话”只数材料窗口里群友说的：她自己的话、窗口（最近 30 条）之外的旧消息都不算。挑一个
+// “要是把这些也算进去就会带上”的现场，确认实际不带
+TEST(ReplayDumpTest, StylePeerTextsSkipHerOwnLinesAndMessagesOutsideTheWindow)
+{
+    const std::string styleText = "当群友拿自己开玩笑时，我在句尾补一个“（”";
+    // 40 行：前 10 行在窗口之外；outside = 窗口外有两行群友用了标记，self = 窗口里她自己有两行用了标记
+    const auto sceneWith = [&styleText](const std::string &mode, std::int64_t lastTs)
+    {
+        json scene = plainScene();
+        json lines = json::array();
+        for (int index = 0; index < 40; ++index)
+        {
+            const bool marked = (mode == "outside" && (index == 2 || index == 5)) ||
+                                (mode == "self" && (index == 20 || index == 25));
+            const std::string text = "第 " + std::to_string(index) + " 句" + (marked ? "（" : "");
+            const std::int64_t ts = index == 39 ? lastTs : index;
+            if (mode == "self" && (index == 20 || index == 25))
+                lines.push_back(json{{"self", true}, {"text", text}, {"ts", ts}});
+            else
+                lines.push_back(line(index % 2 == 0 ? 1001 : 1002, index % 2 == 0 ? "阿青" : "老余", text, ts));
+        }
+        scene["lines"] = lines;
+        scene["knowledge"] = {{{"text", styleText}, {"kind", "style"}}};
+        return scene;
+    };
+    // 把全部 40 行都当成群友的话时，这一轮会不会带
+    const auto carriedIfAllCounted = [&styleText](const json &scene, std::int64_t lastTs)
+    {
+        std::vector<std::string> all;
+        for (const json &item : scene.at("lines"))
+            all.push_back(item.at("text").get<std::string>());
+        affect::RecalledKnowledge style;
+        style.entry.id = 1;
+        style.entry.kind = "style";
+        style.entry.text = styleText;
+        style.entry.strength = 0.6;
+        style.entry.status = "active";
+        const std::int64_t turnAt = replay::sceneBaseTime() + lastTs + 90;
+        return affect::selectStyle({style}, all,
+                                   std::to_string(replay::kSceneGroup) + "|" + std::to_string(turnAt), false)
+            .has_value();
+    };
+    for (const std::string mode : {"outside", "self"})
+    {
+        std::int64_t chosen = -1;
+        for (std::int64_t lastTs = 40; lastTs < 400 && chosen < 0; ++lastTs)
+            if (carriedIfAllCounted(sceneWith(mode, lastTs), lastTs))
+                chosen = lastTs;
+        ASSERT_GE(chosen, 0) << mode;
+        EXPECT_EQ(userText(dump(sceneWith(mode, chosen))).find(styleText), std::string::npos) << mode;
+    }
+}
+
 TEST(ReplayDumpTest, MentionAndAddressTriggersNeedHerNameInTheLastLine)
 {
     json scene = plainScene();

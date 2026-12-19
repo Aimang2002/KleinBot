@@ -47,7 +47,8 @@
   为空字符串）。对照题的 `expect.baseline_marker` 是基线标记（07 为 `（`，08 为
   `服了服了`），只给汇总脚本用。
 - `bot`、`soul`、`facts`、`group_card`、`knowledge`：角色与材料。`knowledge` 的
-  `kind` / `here` / `user` 与主回放一致；不写 `people`。
+  `kind` / `here` / `user` 与主回放一致（`kind` 还接受 `style`，说话方式只能是全局的）；
+  不写 `people`。
 - `lines`：整条群聊时间线。群友行有 `user`、`nickname`、`text`、`ts`，可带 `id`、
   `reply_to`、`mentions_bot`；她的行是 `self: true`、`id`、`text`、`ts`。
 - `experiences`：每项有 `id`、`ts`、`source`、`action`、`shadow`、`occasion`、

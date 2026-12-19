@@ -115,7 +115,7 @@ GroupCards::WriteResult GroupCards::write(std::uint64_t groupId, const std::stri
     }
     if (codepointCount(attribute) > GroupCardRules::kMaxAttributeCodepoints)
     {
-        result.error = "这一项的名字超过 12 个字";
+        result.error = "这一项的名字超过 " + std::to_string(GroupCardRules::kMaxAttributeCodepoints) + " 个字";
         return result;
     }
     if (codepointCount(value) > GroupCardRules::kMaxValueCodepoints)
@@ -131,9 +131,20 @@ GroupCards::WriteResult GroupCards::write(std::uint64_t groupId, const std::stri
     const std::vector<GroupCardItem> current = load(groupId);
     const bool exists = std::any_of(current.begin(), current.end(),
                                     [&attribute](const GroupCardItem &item) { return item.attribute == attribute; });
-    if (!value.empty() && !exists && current.size() >= GroupCardRules::kMaxItems)
+    // 项数上限：说话形态与其余的事实各算各的（ADR-044），互不挤占
+    const bool shape = isSpeechShapeAttribute(attribute);
+    const std::size_t sameSort = static_cast<std::size_t>(
+        std::count_if(current.begin(), current.end(),
+                      [shape](const GroupCardItem &item) { return isSpeechShapeAttribute(item.attribute) == shape; }));
+    if (!value.empty() && !exists && shape && sameSort >= kMaxSpeechShapeItems)
     {
-        result.error = "群卡已经有 8 项了，先清掉一项再加";
+        result.error = "说话形态已经记了 " + std::to_string(kMaxSpeechShapeItems) +
+                       " 种场合，不再新增场合，改写已有的那几项";
+        return result;
+    }
+    if (!value.empty() && !exists && !shape && sameSort >= GroupCardRules::kMaxItems)
+    {
+        result.error = "群卡已经有 " + std::to_string(GroupCardRules::kMaxItems) + " 项了，先清掉一项再加";
         return result;
     }
     if (value.empty() && !exists)
@@ -198,7 +209,8 @@ std::vector<std::string> GroupCards::namesElsewhere(std::uint64_t groupId)
         if (predicate.size() <= prefix.size() || predicate.compare(0, prefix.size(), prefix) != 0)
             continue;
         const std::string name = predicate.substr(prefix.size());
-        if (own.count(name) != 0)
+        // 说话形态属于各自的群，场合名不跨群统一（ADR-044）：不列，也不占事实项名的名额
+        if (own.count(name) != 0 || isSpeechShapeAttribute(name))
             continue;
         names.push_back(name);
         if (names.size() >= GroupCardRules::kMaxItems)

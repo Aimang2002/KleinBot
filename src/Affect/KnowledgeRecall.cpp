@@ -1,9 +1,11 @@
 #include "KnowledgeRecall.h"
 
+#include "KnowledgeGuard.h"
 #include "../utils/Hash.h"
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 namespace affect
 {
@@ -20,7 +22,9 @@ bool inScope(const KnowledgeEntry &entry, const KnowledgeScope &scope,
         return scope.groupId != 0 && entry.scopeGroup == scope.groupId;
     if (entry.kind == "person")
         return globalOrHere && entry.scopeUser != 0 && present.count(entry.scopeUser) > 0;
-    return false; // 不认识的种类不取（账本只写这三种，这里不猜）
+    // 其余种类不取：说话方式（style）不占这里 6 / 10 条的名额，由 selectStyle 按现场信号带（ADR-044）；
+    // 不认识的种类也不取（账本只写这四种，这里不猜）
+    return false;
 }
 } // namespace
 
@@ -61,6 +65,57 @@ std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge>
     for (const RecalledKnowledge *item : kept)
         chosen.push_back(item->entry);
     return chosen;
+}
+
+std::optional<KnowledgeEntry> selectStyle(const std::vector<RecalledKnowledge> &pool,
+                                          const std::vector<std::string> &peerTexts,
+                                          const std::string &turnKey, bool teachingOnly)
+{
+    if (peerTexts.empty())
+        return std::nullopt;
+    const RecalledKnowledge *best = nullptr;
+    double bestDensity = 0.0;
+    for (const RecalledKnowledge &item : pool)
+    {
+        if (item.entry.kind != "style")
+            continue;
+        if (item.entry.status != "active" || item.entry.text.empty())
+            continue;
+        if (item.entry.scopeGroup != 0 || item.entry.scopeUser != 0)
+            continue;
+        if (teachingOnly && !item.teaching)
+            continue;
+        if (item.entry.strength < KnowledgeRules::kUseThreshold)
+            continue;
+        const std::vector<std::string> markers = KnowledgeGuard::styleMarkers(item.entry.text, KnowledgeGuard::MarkerSpan::BeforeExample);
+        if (markers.empty())
+            continue;
+        std::size_t carrying = 0;
+        for (const std::string &text : peerTexts)
+            if (std::any_of(markers.begin(), markers.end(),
+                            [&text](const std::string &marker) { return text.find(marker) != std::string::npos; }))
+                ++carrying;
+        const double density = static_cast<double>(carrying) / static_cast<double>(peerTexts.size());
+        // 没人用：现场不需要它；用得已经很密：光靠现场她就跟得上，带了反而用过头
+        if (density <= 0.0 || density >= kStyleDenseShare)
+            continue;
+        if (best == nullptr || density > bestDensity ||
+            (density == bestDensity && item.entry.id < best->entry.id))
+        {
+            best = &item;
+            bestDensity = density;
+        }
+    }
+    if (best == nullptr)
+        return std::nullopt;
+    const double probability = std::min(1.0, kStyleBoost * bestDensity);
+    // 键是“群号|秒数”，相邻两轮只差末尾几位数字；FNV-1a 最后一步是乘法，这种键的高位几乎不变，直接用会
+    // 一段时间内全带或全不带。先终混把各位搅匀，再取高 53 位映射到 [0,1)
+    const std::uint64_t hash = utils::mix64(utils::fnv1a64("style|" + turnKey));
+    const double draw = static_cast<double>(hash >> 11) * (1.0 / 9007199254740992.0);
+    if (draw >= probability)
+        return std::nullopt;
+    return best->entry;
 }
 
 bool holdoutDay(std::uint64_t groupId, const std::string &localDateIso)
@@ -104,11 +159,17 @@ KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
     if (pool.empty())
         return card;
     const std::vector<KnowledgeEntry> judge = selectKnowledge(pool, scope, kJudgeKnowledgeMax, teachingOnly);
-    const std::vector<KnowledgeEntry> reply = selectKnowledge(pool, scope, kReplyKnowledgeMax, teachingOnly);
+    std::vector<KnowledgeEntry> reply = selectKnowledge(pool, scope, kReplyKnowledgeMax, teachingOnly);
+    std::vector<std::int64_t> replyIds = idsOf(reply);
+    if (const std::optional<KnowledgeEntry> style = selectStyle(pool, scope.peerTexts, scope.turnKey, teachingOnly))
+    {
+        reply.push_back(*style);
+        replyIds.push_back(style->id);
+    }
     card.judgeSection = knowledgeSection(judge);
     card.judgeIds = idsOf(judge);
     card.replySection = knowledgeSection(reply);
-    card.replyIds = idsOf(reply);
+    card.replyIds = std::move(replyIds);
     return card;
 }
 } // namespace affect

@@ -158,4 +158,14 @@ std::uint64_t fnv1a64(std::string_view text)
     }
     return value;
 }
+
+std::uint64_t mix64(std::uint64_t value)
+{
+    value ^= value >> 33;
+    value *= 0xff51afd7ed558ccdULL;
+    value ^= value >> 33;
+    value *= 0xc4ceb9fe1a85ec53ULL;
+    value ^= value >> 33;
+    return value;
+}
 }

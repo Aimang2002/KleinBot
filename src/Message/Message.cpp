@@ -233,6 +233,8 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 取用（经历层，ADR-029）：同样只在群聊、affect 开着且接了账本时有。现场的人 = 群背景里入选的
 		// 群友 + 触发句的发送者（@ 路径唯一的回复候选）。表达请求的认识段并入尾注、接在现场事实之后
 		// （本轮 user 侧，绝不进 system）；judge 的那一份经 card 放在它 prompt 的尾部
+		// 说话方式（ADR-044）按现场里群友说的话带：这条路径的群背景由 assemble 选出、可能被压成摘要，拿不到
+		// 与它一致的群友原文，所以不给（peerTexts 为空 = 不带说话方式），请求与没有说话方式时相同
 		if (isGroup && current_data.user_id != 0)
 			presentPeople.push_back(current_data.user_id);
 		const affect::KnowledgeCard knowledge = isGroup

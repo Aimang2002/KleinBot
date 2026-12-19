@@ -136,10 +136,12 @@ std::vector<affect::ReflectionKnowledge> knowledgeOf(const json &scene)
         if (!seen.insert(value.id).second)
             throw DumpError("knowledge 的 id 不能重复");
         value.kind = stringField(item, "kind", "habit");
-        if (value.kind != "habit" && value.kind != "group" && value.kind != "person")
-            throw DumpError("knowledge 的 kind 只能是 habit / group / person");
+        if (value.kind != "habit" && value.kind != "style" && value.kind != "group" && value.kind != "person")
+            throw DumpError("knowledge 的 kind 只能是 habit / style / group / person");
         // 与 tools/replay/ReplayDump.cpp 的主回放完全同一套：kind / here / user。
         const bool here = boolField(item, "here", value.kind == "group");
+        if (value.kind == "style" && here)
+            throw DumpError("说话方式（style）只能是全局的，不能写 here");
         value.scopeGroup = here ? kSceneGroup : 0;
         value.scopeUser = value.kind == "person" ? userField(item, "knowledge 的 person 项") : 0;
         value.text = stringField(item, "text");

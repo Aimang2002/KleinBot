@@ -19,7 +19,7 @@
  *
  * 整理（ADR-041）：来源 consolidation 的一次运行只做两件事——merge（把几条做法合成一条全局的模板：新增
  * 一条，强度取被合并条目里最高的；被合并的记 retired，历史里记下去向 merged_into）与 retire。合并只收
- * 在用的、不是教导的 habit；关于群、关于人的旧条目不动。合成之后的正文和已有的某条一字不差时不另起一条：
+ * 在用的、不是教导的 habit；关于群、关于人的旧条目与说话方式（style，ADR-044）不动。合成之后的正文和已有的某条一字不差时不另起一条：
  * 那条是被合并的之一就留下它，那条不在用就重新启用，是别的在用条目才不收。一次整理可以按运行号单独
  * 撤回（undoRun）。
  *
@@ -50,7 +50,7 @@ namespace affect
 // 账本的规则常量：资源预算与安全护栏（设计 §6.2 / §6.3），不是配置。
 // 认识是永久的（ADR-034）：强度不随时间变，只在有证据时变（回想的检验、教导写入）；没有遗忘。
 // 每作用域至多 200 条 active，满了拒绝新增，不自动淡掉旧的。
-// 行为模板化（ADR-035）：新写的一律是全局的习惯，正文写成“当…时，我…。”，可选再接“例：…”
+// 行为模板化（ADR-035）：新写的一律是全局的习惯或说话方式，正文写成“当…时，我…。”，可选再接“例：…”
 struct KnowledgeRules
 {
     static constexpr std::size_t kMaxTextCodepoints = 80;        // 认识正文（“例：”之前的部分）
@@ -77,7 +77,7 @@ struct KnowledgeRules
 struct KnowledgeEntry
 {
     std::int64_t id = 0;     // 编号（账本工具的 id / replaces）
-    std::string kind;        // habit / group / person
+    std::string kind;        // habit / style / group / person（style 是说话方式，ADR-044；group、person 是旧条目）
     std::uint64_t scopeGroup = 0; // 0 = 全局
     std::uint64_t scopeUser = 0;  // 只有 person 非 0
     std::string key;
@@ -136,11 +136,20 @@ struct KnowledgeChange
     std::string searchText;
     std::vector<std::string> evidence; // "decision:<id>" / "feedback:<id>"
     std::string why;
-    // 非 0 时按编号找已有条目（教导改写、撤回某一条），kind/scope/key 取自那一条；
-    // 那一条的作用域按本次所在的群再查一次（私聊里的教导与整理不查）
+    // 非 0 时按编号找已有条目（教导改写、撤回某一条），kind/scope/key 取自那一条，这里写的 kind 不算数：
+    // 护栏也按那一条自己的 kind 选规则（ADR-044）；那一条的作用域按本次所在的群再查一次（私聊里的教导与整理不查）
     std::int64_t targetId = 0;
     // merge：被合并的条目编号（1 到 kMaxMergeSources 条，不重复）
     std::vector<std::int64_t> mergeFrom;
+};
+
+// 本次材料里群友说的一条话（不含她自己），带说话人：说话方式（ADR-044）的证据要数“几个人、几条不同的
+// 消息”。只在内存与学习积压的上下文里，不落账本
+struct KnowledgeUtterance
+{
+    std::string messageKey;    // 这条消息是哪一条：同一条被多次装进材料只算一条
+    std::uint64_t speaker = 0; // 说话的群友
+    std::string text;
 };
 
 // 一次运行的上下文
@@ -152,6 +161,9 @@ struct KnowledgeRunContext
     std::set<std::uint64_t> presentUsers;
     // 本次材料的原文（只在内存里，用来挡照抄）；教导为空
     std::vector<std::string> material;
+    // 本次材料里群友说的话，带说话人（回想由装配方给；教导与整理不用）：回想写说话方式时核对“至少几个人、
+    // 几条不同的消息里用过”（ADR-044）。没有值 = 不知道是谁说的（升级前存下的学习积压），说话方式一律不收
+    std::optional<std::vector<KnowledgeUtterance>> utterances;
     // 本次材料里出现过的人的昵称（回想由装配方给；教导为空）：行为不挂人，写正文、检索词时不得出现（ADR-035）
     std::vector<std::string> presentNicknames;
     // 依据 id 是否存在（回想接 evidenceCheckerFor(DecisionStore)）；空 = 没有核对器，带依据的改动一律不收。
@@ -234,15 +246,17 @@ public:
     // 没有为空串，回滚到“还不存在”为 rollback
     std::string authorOf(std::int64_t id) const;
     // 取用候选（设计 §7；现在只有测试调用，生产的取用走 recallPool + selectKnowledge）：全局习惯 + 本群的群认识与习惯 + 在场的人的认识
+    //（说话方式 style 不在这条旧取用路径里，由 KnowledgeRecall 的 selectStyle 按现场信号带，ADR-044）
     //（person 的 scope_group 为 0 或本群），只取 active 且强度不低于 kUseThreshold；按强度降序。
     // 不做预算（取用的上限与排序在 KnowledgeRecall 的 selectKnowledge）
     std::vector<KnowledgeEntry> candidatesFor(std::uint64_t groupId,
                                               const std::vector<std::uint64_t> &people) const;
 
-    // 取用池（经历层取用，ADR-029）：active 且 scope_group 为 0 或本群的全部条目，带“作者是不是教导”与检验记录。
-    // 只读、不写库（判定在群聊热路径上）；按种类与在场的人过滤、阈值、上限与排序都在 selectKnowledge 里
+    // 取用池（经历层取用，ADR-029）：active 且 scope_group 为 0 或本群的全部条目（含说话方式），带“作者是不是教导”与检验记录。
+    // 只读、不写库（判定在群聊热路径上）；按种类与在场的人过滤、阈值、上限与排序分别在各 select* 里
     std::vector<RecalledKnowledge> recallPool(std::uint64_t groupId) const;
-    // 整理看的全部在用条目（ADR-041）：不分群、不分人，同样带作者与检验记录；按编号升序
+    // 整理看的全部在用条目（ADR-041）：不分群、不分人，同样带作者与检验记录；按编号升序。含 style，
+    // 由整理服务只取 habit（ADR-044）
     std::vector<RecalledKnowledge> allActive() const;
 
     // 回想进度（经历层 E3，ADR-030）：存在同一文件的 perception_meta 表（键 affect.reflection.<群号>），

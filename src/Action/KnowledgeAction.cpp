@@ -98,6 +98,8 @@ std::string changeWord(const std::string &change)
 // 范围的说法与工具参数 scope 的三种写法对得上：全局 / 群 N / 关于 N
 std::string scopeWord(const affect::KnowledgeEntry &entry)
 {
+    if (entry.kind == "style")
+        return "说话方式";
     if (entry.kind == "person")
         return "关于 " + std::to_string(entry.scopeUser) +
                (entry.scopeGroup == 0 ? std::string() : "·群 " + std::to_string(entry.scopeGroup));
@@ -398,12 +400,13 @@ ActionResult ReviewGuidanceAction::run(const nlohmann::json &arguments, const Ac
             return textResult(kScopeUsage);
         affect::KnowledgeQuery filter;
         std::string title;
+        bool globalScope = false;
         switch (scope->kind)
         {
         case GuidanceScope::Kind::Global:
-            filter.kind = std::string("habit");
             filter.scopeGroup = 0;
             title = "全局";
+            globalScope = true;
             break;
         case GuidanceScope::Kind::Group:
             filter.scopeGroup = scope->id; // 那个群的习惯、群认识与那个群里的人
@@ -415,7 +418,13 @@ ActionResult ReviewGuidanceAction::run(const nlohmann::json &arguments, const Ac
             title = "关于 " + std::to_string(scope->id);
             break;
         }
-        return listing(title, ledger.query(filter));
+        std::vector<affect::KnowledgeEntry> rows = ledger.query(filter);
+        if (globalScope)
+            rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                      [](const affect::KnowledgeEntry &entry)
+                                      { return entry.kind != "habit" && entry.kind != "style"; }),
+                       rows.end());
+        return listing(title, rows);
     }
 
     // 全部范围：全局在前，再按群、按人，同一范围里按编号

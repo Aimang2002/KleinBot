@@ -664,8 +664,8 @@ TEST(KnowledgeGuardTest, NewEntriesAreGlobalTemplatedHabitsWithSearchWords)
         EXPECT_TRUE(affect::KnowledgeGuard::check(value, context, reason)) << value.text << "：" << reason;
     };
 
-    // 不挂群、不挂人：kind 只能是 habit，范围只能是全局
-    const std::string global = "新的认识一律是全局的习惯，不挂群和人";
+    // 不挂群、不挂人：kind 只能是 habit / style，范围只能是全局
+    const std::string global = "新的认识一律是全局的习惯或说话方式，不挂群和人";
     EXPECT_EQ(rejects(change("add", "group", "g", "当大家斗图时，我也发一张", kGroup)), global);
     EXPECT_EQ(rejects(change("add", "person", "p", "当别人说话直时，我不绕弯", kGroup, kAqing)), global);
     EXPECT_EQ(rejects(change("add", "habit", "h", "当夜深了时，我少说话", kGroup)), global);
@@ -729,6 +729,321 @@ TEST(KnowledgeGuardTest, NewEntriesAreGlobalTemplatedHabitsWithSearchWords)
     ASSERT_EQ(result.written.size(), 1U);
     EXPECT_EQ(harness.ledger.find(legacy)->kind, "group");
     EXPECT_EQ(harness.ledger.find(legacy)->text, "当大家晚上斗图时，我也发一张");
+}
+
+// ---- 说话方式（ADR-044）：标记、多人证据、照抄、按已有条目自己的 kind 选规则 ----
+namespace
+{
+// 本次材料里群友说的话（带说话人、消息号）
+affect::KnowledgeUtterance said(const std::string &key, std::uint64_t speaker, const std::string &text)
+{
+    return {key, speaker, text};
+}
+
+// 一次回想的上下文：材料里有这些群友的话（material 与 utterances 同一批）
+affect::KnowledgeRunContext heard(const LedgerHarness &harness, const std::vector<affect::KnowledgeUtterance> &lines)
+{
+    affect::KnowledgeRunContext context = harness.reflection();
+    std::vector<affect::KnowledgeUtterance> utterances;
+    for (const affect::KnowledgeUtterance &line : lines)
+    {
+        context.material.push_back(line.text);
+        utterances.push_back(line);
+    }
+    context.utterances = utterances;
+    return context;
+}
+
+// 两个人、三条消息都用过“（”：够说话方式的证据
+std::vector<affect::KnowledgeUtterance> parenLines()
+{
+    return {said("m1", kAqing, "我的厨艺全凭运气（"), said("m2", kLaoyu, "又迟到了（"),
+            said("m3", kAqing, "这次真不怪我（"), said("m4", kLaoyu, "今天又加班到十点")};
+}
+
+const std::string kParenStyle = "当群友拿自己开玩笑时，我在句尾补一个“（”";
+} // namespace
+
+// 标记：正文“例：”之前用中文引号括起的词或符号（1 到 7 个字），按出现顺序去重；只有半个引号、
+// 引号里是空白或一整句（8 个字以上）的都不算
+TEST(KnowledgeGuardTest, StyleMarkersAreShortQuotedFormsBeforeTheExample)
+{
+    using affect::KnowledgeGuard;
+    const KnowledgeGuard::MarkerSpan kBody = KnowledgeGuard::MarkerSpan::BeforeExample;
+    EXPECT_EQ(KnowledgeGuard::styleMarkers(kParenStyle, kBody), (std::vector<std::string>{"（"}));
+    EXPECT_EQ(KnowledgeGuard::styleMarkers("当群友打趣时，我用“哈哈”或“嘿嘿”接，不用“哈哈”以外的", kBody),
+              (std::vector<std::string>{"哈哈", "嘿嘿"}));
+    EXPECT_TRUE(KnowledgeGuard::styleMarkers("当群友打趣时，我笑一下", kBody).empty());
+    EXPECT_TRUE(KnowledgeGuard::styleMarkers("当群友打趣时，我用“哈哈接一句", kBody).empty()) << "只有左引号";
+    EXPECT_TRUE(KnowledgeGuard::styleMarkers("当群友打趣时，我用哈哈”接一句", kBody).empty()) << "只有右引号";
+    EXPECT_EQ(KnowledgeGuard::styleMarkers("当群友打趣时，我用“哈“嘿嘿”接一句", kBody), (std::vector<std::string>{"嘿嘿"}))
+        << "两个左引号之间没有右引号：从后一个算";
+    EXPECT_TRUE(KnowledgeGuard::styleMarkers("当群友打趣时，我用“ ”接一句", kBody).empty());
+    EXPECT_EQ(KnowledgeGuard::styleMarkers("当群友打趣时，我用“七个字的口头禅”接", kBody),
+              (std::vector<std::string>{"七个字的口头禅"}));
+    EXPECT_TRUE(KnowledgeGuard::styleMarkers("当群友打趣时，我说“今天的晚饭真好吃呀”", kBody).empty())
+        << "8 个字以上是一句话，不是标记";
+    EXPECT_TRUE(KnowledgeGuard::styleMarkers("当群友打趣时，我也打趣。例：“绝了”", kBody).empty())
+        << "认识正文：例子里的引号不算";
+    EXPECT_EQ(KnowledgeGuard::styleMarkers("句子短。例：“绝了”", KnowledgeGuard::MarkerSpan::Whole),
+              (std::vector<std::string>{"绝了"}))
+        << "群卡的值整段都看";
+}
+
+// 证据：每个标记要在至少 2 个不同的群友、合计至少 3 条不同的消息里出现；同一条消息装进材料几次都只算一条；
+// 不知道材料是谁说的（旧积压）就不收；教导不核对群聊证据
+TEST(KnowledgeGuardTest, StyleNeedsAMarkerUsedBySeveralPeople)
+{
+    LedgerHarness harness;
+    std::string reason;
+    const auto verdict = [&](const affect::KnowledgeChange &value, const affect::KnowledgeRunContext &context)
+    {
+        reason.clear();
+        return affect::KnowledgeGuard::check(value, context, reason);
+    };
+    const affect::KnowledgeChange style = change("add", "style", "s", kParenStyle);
+
+    // 2 人 3 条：收
+    EXPECT_TRUE(verdict(style, heard(harness, parenLines()))) << reason;
+
+    // 1 人 5 条：不收
+    std::vector<affect::KnowledgeUtterance> onePerson;
+    for (int index = 0; index < 5; ++index)
+        onePerson.push_back(said("p" + std::to_string(index), kAqing, "第 " + std::to_string(index) + " 句（"));
+    EXPECT_FALSE(verdict(style, heard(harness, onePerson)));
+    EXPECT_EQ(reason, "“（”只有一个人说或只出现一两次，不算群里的说话方式");
+
+    // 两个人，但只有两条不同的消息：同一条被装进材料三次也只算一条
+    std::vector<affect::KnowledgeUtterance> repeatedMessage{said("r1", kAqing, "我的厨艺全凭运气（"),
+                                                            said("r2", kLaoyu, "又迟到了（"),
+                                                            said("r2", kLaoyu, "又迟到了（"),
+                                                            said("r2", kLaoyu, "又迟到了（")};
+    EXPECT_FALSE(verdict(style, heard(harness, repeatedMessage)));
+    EXPECT_EQ(reason, "“（”只有一个人说或只出现一两次，不算群里的说话方式");
+
+    // 她自己说的不算（装配方本来就不给，说话人为 0 的也不数）
+    std::vector<affect::KnowledgeUtterance> withHer = repeatedMessage;
+    withHer.push_back(said("self", 0, "我也补一个（"));
+    EXPECT_FALSE(verdict(style, heard(harness, withHer)));
+
+    // 几个标记都要各自够数
+    affect::KnowledgeChange two = change("add", "style", "t", "当群友拿自己开玩笑时，我在句尾补一个“（”或“草”");
+    EXPECT_FALSE(verdict(two, heard(harness, parenLines())));
+    EXPECT_EQ(reason, "“草”只有一个人说或只出现一两次，不算群里的说话方式");
+
+    // 旧积压没有说话人：核对不了，不收；同一次的 habit 照旧收
+    affect::KnowledgeRunContext unknown = heard(harness, parenLines());
+    unknown.utterances.reset();
+    EXPECT_FALSE(verdict(style, unknown));
+    EXPECT_EQ(reason, "不知道材料里的话是谁说的，说话方式核对不了");
+    EXPECT_TRUE(verdict(change("add", "habit", "h", "当别人说加班累时，我先接一句体谅"), unknown)) << reason;
+
+    // 没有标记：不收
+    EXPECT_FALSE(verdict(change("add", "style", "n", "当群友拿自己开玩笑时，我在句尾补一个左括号"),
+                         heard(harness, parenLines())));
+    EXPECT_EQ(reason, "说话方式要把那个词或符号原样写出来，用引号“”括起（不超过 7 个字）");
+
+    // 教导：不核对群聊证据，但同样要有标记
+    EXPECT_TRUE(verdict(style, harness.teaching())) << reason;
+    EXPECT_FALSE(verdict(change("add", "style", "n", "当群友拿自己开玩笑时，我笑一下"), harness.teaching()));
+
+    // 形状、长度与全局：同 habit
+    const affect::KnowledgeRunContext context = heard(harness, parenLines());
+    EXPECT_FALSE(verdict(change("add", "style", "f", "群友开玩笑时，我补一个“（”"), context));
+    EXPECT_EQ(reason, "行为要写成“当…时，我…”");
+    EXPECT_FALSE(verdict(change("add", "style", "l", "当" + repeated("字", 75) + "“（”时，我"), context));
+    EXPECT_EQ(reason, "正文超过 80 个字");
+    EXPECT_FALSE(verdict(change("add", "style", "g", kParenStyle, kGroup), context));
+    EXPECT_EQ(reason, "新的认识一律是全局的习惯或说话方式，不挂群和人");
+    EXPECT_FALSE(verdict(change("add", "style", "u", kParenStyle, 0, kAqing), context));
+    EXPECT_EQ(reason, "新的认识一律是全局的习惯或说话方式，不挂群和人");
+}
+
+// 照抄：与 habit 同一条规则查原文，再去掉引号符号查一次。复读（几个人发完全相同的一整句）时，那句话
+// 够不上标记，整句抄不进正文——拆成几个相邻的标记也不行；habit 的照抄检查一点不放宽
+TEST(KnowledgeGuardTest, StyleCopyCheckIsNoLooserThanHabit)
+{
+    LedgerHarness harness;
+    std::string reason;
+    const std::string echo = "今天的晚饭真好吃呀哈哈";
+    const affect::KnowledgeRunContext context =
+        heard(harness, {said("e1", kAqing, echo), said("e2", kLaoyu, echo), said("e3", 40004, echo),
+                        said("e4", kAqing, "哈哈")});
+    const auto verdict = [&](const affect::KnowledgeChange &value)
+    {
+        reason.clear();
+        return affect::KnowledgeGuard::check(value, context, reason);
+    };
+    // 引号里放整句：不是标记，正文没有标记
+    EXPECT_FALSE(verdict(change("add", "style", "a", "当大家复读时，我也跟一句“" + echo + "”")));
+    EXPECT_EQ(reason, "说话方式要把那个词或符号原样写出来，用引号“”括起（不超过 7 个字）");
+    // 标记够数，但正文其余部分抄了那一整句
+    EXPECT_FALSE(verdict(change("add", "style", "b", "当大家复读时，我说“哈哈”，例如" + echo)));
+    EXPECT_EQ(reason, "照抄了群聊原文");
+    // 拆成两个相邻的标记：各自不超过 7 个字、各自有多人证据，拼起来仍是那一整句
+    EXPECT_FALSE(verdict(change("add", "style", "s", "当大家复读时，我也说“今天的晚饭”“真好吃呀哈哈”")));
+    EXPECT_EQ(reason, "照抄了群聊原文");
+    // 只写标记：收
+    affect::KnowledgeChange ok = change("add", "style", "c", "当大家复读时，我也跟着说“哈哈”");
+    ok.searchText = "复读 哈哈";
+    EXPECT_TRUE(verdict(ok)) << reason;
+    // habit 原样不变：正文里同样带着引号，照抄一样挡
+    EXPECT_FALSE(verdict(change("add", "habit", "d", "当大家复读时，我说“哈哈”，例如" + echo)));
+    EXPECT_EQ(reason, "照抄了群聊原文");
+
+    // 材料本身带着中文引号：说话方式与 habit 一样挡
+    const affect::KnowledgeRunContext quoted =
+        heard(harness, {said("q1", kAqing, "他说“绝了”真是绝了绝了"), said("q2", kLaoyu, "绝了"),
+                        said("q3", 40004, "这也太绝了")});
+    for (const std::string &kind : {std::string("style"), std::string("habit")})
+    {
+        reason.clear();
+        EXPECT_FALSE(affect::KnowledgeGuard::check(
+            change("add", kind, "q", "当大家夸东西时，我说“绝了”真是绝了绝了"), quoted, reason))
+            << kind;
+        EXPECT_EQ(reason, "照抄了群聊原文") << kind;
+    }
+    // 去掉引号才对得上的：说话方式也挡（habit 只查原文）
+    reason.clear();
+    EXPECT_FALSE(affect::KnowledgeGuard::check(
+        change("add", "style", "r", "当大家夸东西时，我说“绝了”真是好东西"),
+        heard(harness, {said("r1", kAqing, "说绝了真是好东西"), said("r2", kLaoyu, "绝了"), said("r3", 40004, "绝了")}),
+        reason));
+    EXPECT_EQ(reason, "照抄了群聊原文");
+    reason.clear();
+    EXPECT_TRUE(affect::KnowledgeGuard::check(
+        change("add", "habit", "r", "当大家夸东西时，我说“绝了”真是好东西"),
+        heard(harness, {said("r1", kAqing, "说绝了真是好东西")}), reason))
+        << "habit 只查原文，不变";
+}
+
+// 对已有条目的改动按那一条自己的 kind 选规则：写 kind=style 不能让 habit 换一套检查；
+// 改已有的 style 不写 kind 也按说话方式查
+TEST(KnowledgeLedgerTest, ChangesToExistingEntriesUseTheEntrysOwnKind)
+{
+    LedgerHarness harness;
+    const std::vector<affect::KnowledgeUtterance> lines{
+        said("m1", kAqing, "加班加到我服了服了服了服了"), said("m2", kLaoyu, "地铁又停了，我服了服了服了服了"),
+        said("m3", kAqing, "我服了服了服了服了"), said("m4", kLaoyu, "又迟到了（"), said("m5", kAqing, "运气不好（"),
+        said("m6", kLaoyu, "算了算了（")};
+    const auto added =
+        harness.ledger.apply({change("add", "habit", "h", "当别人说加班累时，我先接一句体谅")}, harness.reflection());
+    ASSERT_EQ(added.written.size(), 1U);
+    const std::int64_t habit = added.written.front();
+
+    // habit 的改写写成 kind=style：仍按 habit 查照抄（这句在材料里出现过好几次也一样）
+    affect::KnowledgeChange disguised;
+    disguised.op = "modify";
+    disguised.kind = "style";
+    disguised.targetId = habit;
+    disguised.text = "当大家遇到麻烦时，我说服了服了服了服了";
+    disguised.searchText = "麻烦";
+    disguised.evidence = {"decision:dec_1"};
+    auto result = harness.ledger.apply({disguised}, heard(harness, lines));
+    ASSERT_EQ(result.rejected.size(), 1U);
+    EXPECT_EQ(result.rejected.front().reason, "照抄了群聊原文");
+    EXPECT_EQ(harness.ledger.find(habit)->text, "当别人说加班累时，我先接一句体谅");
+    EXPECT_EQ(harness.ledger.find(habit)->kind, "habit");
+
+    // 已有的 style：改写不写 kind，也按说话方式查（要有标记、要有证据）
+    const auto style = harness.ledger.apply({change("add", "style", "s", kParenStyle)}, heard(harness, lines));
+    ASSERT_EQ(style.written.size(), 1U) << (style.rejected.empty() ? "" : style.rejected.front().reason);
+    affect::KnowledgeChange rewrite;
+    rewrite.op = "modify";
+    rewrite.targetId = style.written.front();
+    rewrite.text = "当群友拿自己开玩笑时，我在句尾补一个左括号";
+    rewrite.evidence = {"decision:dec_1"};
+    result = harness.ledger.apply({rewrite}, heard(harness, lines));
+    ASSERT_EQ(result.rejected.size(), 1U);
+    EXPECT_EQ(result.rejected.front().reason, "说话方式要把那个词或符号原样写出来，用引号“”括起（不超过 7 个字）");
+    rewrite.text = "当群友拿自己开玩笑时，我在句尾补一个“嘿”";
+    result = harness.ledger.apply({rewrite}, heard(harness, lines));
+    ASSERT_EQ(result.rejected.size(), 1U);
+    EXPECT_EQ(result.rejected.front().reason, "“嘿”只有一个人说或只出现一两次，不算群里的说话方式");
+    rewrite.text = "当群友抱怨倒霉时，我在句尾补一个“（”";
+    result = harness.ledger.apply({rewrite}, heard(harness, lines));
+    ASSERT_EQ(result.written.size(), 1U);
+    EXPECT_EQ(harness.ledger.find(style.written.front())->kind, "style");
+}
+
+// 锁外核对用的 kind 与事务里读到的不一致（核对期间有人改了库）：这一条不收。正常写入不会改 kind，这里借
+// 依据核对器（在锁外调用）直接改库来造出这段窗口
+TEST(KnowledgeLedgerTest, KindChangedBetweenGuardAndTransactionIsRejected)
+{
+    LedgerHarness harness;
+    const auto added =
+        harness.ledger.apply({change("add", "habit", "h", "当别人说加班累时，我先接一句体谅")}, harness.reflection());
+    ASSERT_EQ(added.written.size(), 1U);
+    const std::int64_t id = added.written.front();
+    affect::KnowledgeRunContext context = harness.reflection();
+    const std::string path = ledgerPath(harness);
+    context.evidenceExists = [path, id](const std::string &)
+    {
+        sqlite3 *db = nullptr;
+        if (sqlite3_open(path.c_str(), &db) == SQLITE_OK)
+        {
+            sqlite3_busy_timeout(db, 2000);
+            const std::string sql = "UPDATE affect_knowledge SET kind='style' WHERE id=" + std::to_string(id) + ";";
+            sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr);
+        }
+        sqlite3_close(db);
+        return true;
+    };
+    affect::KnowledgeChange rewrite;
+    rewrite.op = "modify";
+    rewrite.targetId = id;
+    rewrite.text = "当熟人说加班累时，我先接一句体谅";
+    rewrite.evidence = {"decision:dec_1"};
+    const auto result = harness.ledger.apply({rewrite}, context);
+    ASSERT_EQ(result.rejected.size(), 1U);
+    EXPECT_EQ(result.rejected.front().reason, "#" + std::to_string(id) + " 在核对之后变了种类，这次不改");
+    EXPECT_EQ(harness.ledger.find(id)->text, "当别人说加班累时，我先接一句体谅");
+}
+
+// 说话方式只能全局；回想 add 成功，强度与 habit 一样随检验加减
+TEST(KnowledgeLedgerTest, StyleKnowledgeIsGlobalAndCanBeChecked)
+{
+    LedgerHarness harness;
+    const affect::KnowledgeRunContext context = heard(harness, parenLines());
+    const auto added = harness.ledger.apply({change("add", "style", "style_h", kParenStyle)}, context);
+    ASSERT_EQ(added.written.size(), 1U);
+    const std::int64_t id = added.written.front();
+    const auto entry = harness.ledger.find(id);
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->kind, "style");
+    EXPECT_EQ(entry->scopeGroup, 0U);
+    EXPECT_EQ(entry->scopeUser, 0U);
+    EXPECT_DOUBLE_EQ(entry->strength, affect::KnowledgeRules::kReflectionStrength);
+    EXPECT_EQ(harness.ledger.authorOf(id), "reflection");
+
+    ASSERT_EQ(harness.ledger.apply({change("confirm", "style", "style_h", "")}, harness.reflection()).written.size(),
+              1U);
+    EXPECT_NEAR(harness.ledger.find(id)->strength, 0.7, 1e-9);
+    ASSERT_EQ(
+        harness.ledger.apply({change("contradict", "style", "style_h", "")}, harness.reflection()).written.size(),
+        1U);
+    EXPECT_NEAR(harness.ledger.find(id)->strength, 0.5, 1e-9);
+
+    const auto scoped = harness.ledger.apply({change("add", "style", "style_g", kParenStyle, kGroup)}, context);
+    EXPECT_EQ(scoped.rejected.front().reason, "新的认识一律是全局的习惯或说话方式，不挂群和人");
+}
+
+// 整理（ADR-041）只收 habit；说话方式不进合并
+TEST(KnowledgeLedgerTest, MergeRefusesStyleKnowledge)
+{
+    LedgerHarness harness;
+    const auto style = harness.ledger.apply({change("add", "style", "s", kParenStyle)}, heard(harness, parenLines()));
+    ASSERT_EQ(style.written.size(), 1U);
+    const auto habit =
+        harness.ledger.apply({change("add", "habit", "h", "当别人说加班累时，我先接一句体谅")}, harness.reflection());
+    ASSERT_EQ(habit.written.size(), 1U);
+    const auto result = harness.ledger.apply(
+        {merge({habit.written.front(), style.written.front()}, "当有人聊久了时，我少说一句")}, consolidation());
+    ASSERT_EQ(result.rejected.size(), 1U);
+    EXPECT_EQ(result.rejected.front().reason,
+              "#" + std::to_string(style.written.front()) + " 是说话方式，不参与整理");
+    EXPECT_TRUE(result.written.empty());
+    EXPECT_EQ(harness.ledger.find(style.written.front())->status, "active");
 }
 
 // 依据核对器：decision:<id> 查决策表，feedback:<id> 查反馈表
@@ -1308,6 +1623,38 @@ TEST(KnowledgeToolTest, ReviewListsEntriesWithScopeStrengthOriginAndTime)
     EXPECT_NE(one.find("#2｜群 882926802｜这个群里晚上少说话"), std::string::npos) << one;
     EXPECT_NE(one.find("新增·教导｜这个群里晚上少说话"), std::string::npos) << one;
     EXPECT_EQ(call(review, {{"id", 99}}), "没有这一条。");
+}
+
+// 说话方式（ADR-044）：翻看时标明“说话方式”，全局范围也列得出来；可按编号改写、撤回，改写后仍是 style
+TEST(KnowledgeToolTest, StyleEntriesCanBeReviewedRewrittenAndWithdrawn)
+{
+    LedgerHarness harness;
+    RememberGuidanceAction remember(harness.ledger, affectOn());
+    ReviewGuidanceAction review(harness.ledger, affectOn());
+    ForgetGuidanceAction forget(harness.ledger, affectOn());
+    const auto added = harness.ledger.apply(
+        {change("add", "style", "s", "当群友在句尾带“（”时，我也带一个“（”")}, heard(harness, parenLines()));
+    ASSERT_EQ(added.written.size(), 1U);
+    const std::int64_t id = added.written.front();
+
+    const std::string everything = call(review, nlohmann::json::object());
+    EXPECT_NE(everything.find("#" + std::to_string(id) + "｜说话方式｜当群友在句尾带“（”时，我也带一个“（”"),
+              std::string::npos);
+    const std::string global = call(review, {{"scope", "global"}});
+    EXPECT_NE(global.find("全局（1 条）：\n#" + std::to_string(id) + "｜说话方式｜"), std::string::npos)
+        << "scope=global 也列说话方式";
+
+    // 部署者按编号改写：不核对群聊证据（教导不经群聊材料），只要仍有标记
+    const std::string rewritten =
+        call(remember, {{"text", "当群友句尾带“（”时，我也在句尾补一个“（”"},
+                        {"replaces", "#" + std::to_string(id)}});
+    EXPECT_EQ(rewritten.rfind("改好了（#" + std::to_string(id) + "｜说话方式）：", 0), 0U) << rewritten;
+    EXPECT_EQ(harness.ledger.find(id)->kind, "style");
+    EXPECT_EQ(harness.ledger.find(id)->text, "当群友句尾带“（”时，我也在句尾补一个“（”");
+
+    EXPECT_EQ(call(forget, {{"id", id}}),
+              "#" + std::to_string(id) + " 不作数了（变化记录还在）：当群友句尾带“（”时，我也在句尾补一个“（”");
+    EXPECT_EQ(harness.ledger.find(id)->status, "withdrawn");
 }
 
 TEST(KnowledgeToolTest, ForgetWithdrawsWithHistoryOrClearsAWholeScope)

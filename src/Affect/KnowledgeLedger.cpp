@@ -399,6 +399,20 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
     // 条数上限也在这里数：她写的改动与检验（confirm / contradict）分开计，超出的不校验、直接不收
     std::vector<bool> guardPassed(changes.size(), false);
     std::vector<std::string> guardReasons(changes.size());
+    // 按编号改已有条目时，护栏按那一条自己的 kind 选规则（ADR-044）：改动里写的 kind 不算数，免得写一个
+    // kind 就换了一套检查。条目的 kind 写定后不再变，所以先在锁里读一次、锁外过护栏不会读到过时的值；
+    // 找不到的那一条留空 kind（按最严的规则查），事务里再以“没有这一条”挡下
+    std::vector<KnowledgeChange> guarded = changes;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (KnowledgeChange &change : guarded)
+        {
+            if (change.targetId <= 0)
+                continue;
+            const std::optional<KnowledgeEntry> target = db != nullptr ? entryById(db, change.targetId) : std::nullopt;
+            change.kind = target ? target->kind : std::string();
+        }
+    }
     {
         // 整理要过一遍全部条目，改动的上限单独算（ADR-041）
         const std::size_t authoredMax = context.origin == "consolidation" ? KnowledgeRules::kMaxConsolidationChanges
@@ -414,7 +428,7 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
                                               : "每次至多 " + std::to_string(authoredMax) + " 条改动";
                 continue;
             }
-            guardPassed[index] = KnowledgeGuard::check(changes[index], context, guardReasons[index]);
+            guardPassed[index] = KnowledgeGuard::check(guarded[index], context, guardReasons[index]);
         }
     }
 
@@ -458,7 +472,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
                 else if (source->status != "active")
                     reason = label + " 现在不在用";
                 else if (source->kind != "habit")
-                    reason = label + " 是关于群或人的，这次不动";
+                    reason = source->kind == "style" ? label + " 是说话方式，不参与整理"
+                                                     : label + " 是关于群或人的，这次不动";
                 else if (authorFrom(historyDesc(db, id)) == "teaching")
                     reason = label + " 是教导的，不参与合并";
                 if (!reason.empty())
@@ -530,6 +545,13 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             if (!existing)
             {
                 reject(index, "没有这一条");
+                continue;
+            }
+            // 护栏是按锁外读到的 kind 过的：这期间它变了（正常不会，kind 写定后不改），这一条按哪套规则
+            // 都没核对过，不收
+            if (existing->kind != guarded[index].kind)
+            {
+                reject(index, "#" + std::to_string(existing->id) + " 在核对之后变了种类，这次不改");
                 continue;
             }
             // 部署者在私聊里按编号改、撤回：哪个范围都行；在群里只能动全局或本群的（不跨群）。
@@ -980,6 +1002,7 @@ std::vector<KnowledgeEntry> KnowledgeLedger::candidatesFor(std::uint64_t groupId
     std::vector<std::pair<double, KnowledgeEntry>> kept;
     for (KnowledgeEntry &entry : rows)
     {
+        // 说话方式（style）不在这条旧取用路径里，由 KnowledgeRecall 的 selectStyle 按现场信号带（ADR-044）
         const bool inScope =
             entry.kind == "habit" ||
             (entry.kind == "group" && groupId != 0 && entry.scopeGroup == groupId) ||

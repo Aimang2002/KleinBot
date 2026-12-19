@@ -55,6 +55,8 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --web-tools <场景.json> <�
 
 `ts` 是相对现场起点的秒数，从小到大。`self` 为真的是她自己早先说过的话。`mention` 与 `address` 的最后一行要提到她的名字。
 
+`knowledge` 每项还可以带 `kind`（默认 `habit`；`style` 是 ADR-044 的说话方式，只能是全局的，种法与 habit 相同）与 `here` / `user`（旧认识的挂载范围）。说话方式能不能带，由场景里的群聊决定：这一轮材料窗口里群友（不含她自己）的话有多少条用了它的标记（中文引号括起的词或符号），没人用或用得已经很密（≥ 15%）时一定不带，偶尔用时按密度成比例带（`selectStyle`）。偶尔用时具体带不带，是用这一轮的键“群号|这一轮的时刻”（固定时钟加场景最后一行的 `ts`）做的确定性判定：同一场景每次导出结果相同，把最后一行的时刻挪一挪，结果可能不同。场景里没有说话方式时，请求与以前逐字相同。
+
 题库里的人格、认识都是为了出题编的，不是线上的。要问“线上现在这些认识有没有用”，用下面的滚动题。
 
 ## 滚动题：真实现场
@@ -74,7 +76,7 @@ python3 scripts/affect_eval/export_today.py --db <生产库> --config <运行配
 - 冷启动的时刻不出题（导出器还不支持）；同一个现场只出一题。
 - 一天的量很少（原料只留 24 小时）。要攒到能下结论，每天跑一次：`--since <上次跑的时刻>` 只出新时刻，`--prefix real-<日期>` 免得撞号；已评过的场景文件随手删。
 
-真实场景比固定题库多用三个可选字段：`end_clock`（最后一行落在当天第几秒，保住“几点钟说的”；日期仍是固定的那一天）、`knowledge[].kind / here / user`（线上还留着挂在群上、人上的旧认识）、`people[].slots`（整张人物卡按库里的样子放进去）。
+真实场景比固定题库多用三个可选字段：`end_clock`（最后一行落在当天第几秒，保住“几点钟说的”；日期仍是固定的那一天）、`knowledge[].kind / here / user`（线上还留着挂在群上、人上的旧认识；`kind=style` 也可以写）、`people[].slots`（整张人物卡按库里的样子放进去）。
 
 ## 怎么跑
 
@@ -187,9 +189,10 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --reflection \
   `soul` / `facts` 是可空字符串，`group_card_names_elsewhere` 是可选字符串数组。
 - `bot`：`name` 必需；`aliases` 是可选字符串，和主回放 `ReplayDump.cpp` 一样按字符串读；
   正文点到名字或别名都算提到她。
-- `group_card`：可选数组，每项 `attribute`（非空、不重复）和 `value`；`value` 可空。
+- `group_card`：可选数组，每项 `attribute`（非空、不重复）和 `value`；`value` 可空。`attribute` 以
+  “说话形态”开头的项在回想提示里只出名字、不出值（ADR-044，与线上同一个 `reflectionUserPrompt`）。
 - `knowledge`：可选数组；每项 `id`（正整数、不重复；省略时补下一个空号）、`kind`
-  （`habit` / `group` / `person`，默认 `habit`）、`here`（布尔，默认 `kind == "group"`）、
+  （`habit` / `style` / `group` / `person`，默认 `habit`；`style` 只能是全局的，不能写 `here`）、`here`（布尔，默认 `kind == "group"`）、
   `user`（仅 `person` 需要，正整数）、`text`（必需）、`teaching`（默认假）、`strength`
   （默认 0.6）、`held` / `failed`（默认 0）。`scope_group` / `scope_user` 不接受。
 - `lines`：必需、至少一行。每行支持 `user`、`nickname`、`text`、`ts`，以及可选的
@@ -281,8 +284,10 @@ python3 scripts/affect_eval/reflect_probe.py --out ~/klein-eval/replay.sqlite \
 根不是对象或 JSON 解析失败也为 0。有这四个键之一且能解析成对象时为 1，即使没有 `changes`
 键（这时 `changes_json='[]'`）。`changes` 跳过非对象项并截到 `MAX_CHANGES = 8`（出处
 `KnowledgeRules::kMaxChangesPerRun`，`src/Affect/KnowledgeLedger.h`）；`op == "withdraw"`
-读成 `"retire"`。`group_card` 跳过非对象项并截到 `MAX_GROUP_CARD_WRITES = 4`（出处
-`ReflectionRules::kMaxGroupCardWrites`，`src/Affect/Reflection.h`）。对象的形状如下：
+读成 `"retire"`。`group_card` 跳过非对象项；事实截到 `MAX_GROUP_CARD_WRITES = 4`（出处
+`ReflectionRules::kMaxGroupCardWrites`，`src/Affect/Reflection.h`），说话形态（`attribute` 以
+“说话形态”开头）另截到 `MAX_SPEECH_SHAPE_ITEMS = 6`、`value` 为空的不收（出处
+`src/Memory/GroupCardShape.h`）。对象的形状如下：
 
 ```json
 {
@@ -302,14 +307,20 @@ python3 scripts/affect_eval/reflect_probe.py --out ~/klein-eval/replay.sqlite \
 
 探针不校验 `add` / `modify` / `retire` 的业务约束，也不校验 `readings` / `checks`，只保存
 解析出来的对象；`changes_json` 与 `group_card_json` 用紧凑 JSON 写入 `reflections` 表。
-`--summary` 按 `model + config` 分组，再按场景列样本数、`parse_ok` 成功数、解析失败数和只对
-`parse_ok=1` 样本计算的平均 `changes` 条数；逐条列出每条 `op=add` 的 `text`（去重计数）。
-给 `--scenes` 时，对 `expect.marker` 非空的题另报“add 正文含 marker 的样本数 / parse 成功
-样本数”；`expect.baseline_marker` 非空的对照题用同样的统计，并与对应题并排输出。对照优先
+`--summary` 按 `model + config` 分组，再按场景列样本数、`parse_ok` 成功数、解析失败数、只对
+`parse_ok=1` 样本计算的平均 `changes` 条数，以及“写了 kind=style 的样本数 / 解析成功样本数”；
+逐条列出每条 `op=add` 的 `text`（去重计数）。群卡的说话形态（ADR-044，`attribute` 以“说话形态”开头
+的项）另有一张表：按 `model + config` 报“写了说话形态项的样本数 / 解析成功样本数”，并在每个场景下
+列出各项的 `attribute：value`（去重计数）。解析与线上一致：群卡的事实至多 4 项，说话形态另算、至多
+6 项，说话形态的 `value` 为空的不收。
+给 `--scenes` 时，对 `expect.marker` 非空的题另报“kind=style 的 add 正文含 marker 的样本数 / parse 成功
+样本数”，并另列“写了 kind=style 的样本数 / 解析成功样本数”；`expect.baseline_marker` 非空的对照题
+用同样的统计，并与对应题并排输出。对照优先
 按“只差带标记的句子、经历和其余行相同”识别，认不出再退回时间线行数/经历位置，最后才用
 唯一 marker。
 
-marker 命中只看每条 add 的完整 `text`（包含“例：”后面的部分）。`（` 这个标记不用简单的
+marker 命中只看每条 `kind=style` 的 add 的完整 `text`（包含“例：”后面的部分）；对照题同样。**口径变了**：2026-12-18（ADR-044）之前，命中数的是所有 `op=add` 的正文（不管 kind），之后只数 `kind=style` 的 add；两种口径下的数字不能直接比，要比旧数字，拿旧的 `changes_json` 按旧口径重算。
+`（` 这个标记不用简单的
 子串匹配：正文里出现被引号括起的“（”（如 `“（”`）、正文里“（”的个数多于“）”的个数
 （如直接引了没闭合的 `例：我的厨艺全凭运气（`），或者正文含“括号”且含“句尾 / 句末 /
 结尾 / 收尾 / 半个 / 单个 / 左括号 / 孤立 / 不闭合 / 没闭合 / 开括号”之一，才算命中；

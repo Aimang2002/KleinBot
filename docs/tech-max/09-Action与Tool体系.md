@@ -207,8 +207,8 @@ ToolResult{
 
 - 开放：`managerPrivateOnly()` 为真，只在管理员私聊（`ToolVenue::ManagerPrivate`）出现；`requires_admin` 也为真，工具循环再按调用者核对一道；`affect.enabled` 当前为假时 `available()` 为假，工具表里没有它们、账本不打开。没有使用规则。
 - 每次调用先打开账本（幂等）。账本没有遗忘（ADR-034），调用前不再跑任何维护。
-- `remember_guidance {text, search_text?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）。行为模板化（ADR-035）：`text` 是一行“当<一类情况>时，我<怎么做>。”，可再接“例：<一句例子>”（“例：”之前至多 80 字、例子至多 40 字），不写哪个群、哪个人，不写群号、QQ 号；新记的一律是全局的习惯（`kind=habit`，不挂群和人）。`search_text` 是这类情况的检索词（关键词与常见说法，空格分隔），不填就用正文里“例：”之前的部分。旧的 `scope` 参数已从 schema 去掉：仍给 `global` 照常记；给了 `group:<群号>` / `user:<QQ号>`（或写不对）不记，回一句“新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。”，不悄悄当成全局记。`replaces` 填编号即改写那一条（改写同样要写成模板，条目保留它原来的范围），同一句再记一次算再确认。记下的算教导：回想改不了、只有部署者能让她忘掉。
-- `review_guidance {scope?, id?}`：不给参数列出全部范围的条目（至多 30 条，`kMaxListedEntries`），给 `scope` 只看那个范围，给 `id` 看那一条和它最近的变化（至多 10 行，`kMaxHistoryRows`）；每条有编号、范围、原文、强度、来源、最后确认时间。
+- `remember_guidance {text, search_text?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）。行为模板化（ADR-035）：`text` 是一行“当<一类情况>时，我<怎么做>。”，可再接“例：<一句例子>”（“例：”之前至多 80 字、例子至多 40 字），不写哪个群、哪个人，不写群号、QQ 号；新记的一律是全局的习惯（`kind=habit`，不挂群和人）；说话方式（`kind=style`，ADR-044）不由这个工具新增，但可按编号改写已有的那一种：改写按那一条自己的 kind 查，正文里仍要有用中文引号括起的词或符号，不核对群聊证据。`search_text` 是这类情况的检索词（关键词与常见说法，空格分隔），不填就用正文里“例：”之前的部分。旧的 `scope` 参数已从 schema 去掉：仍给 `global` 照常记；给了 `group:<群号>` / `user:<QQ号>`（或写不对）不记，回一句“新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。”，不悄悄当成全局记。`replaces` 填编号即改写那一条（改写同样要写成模板，条目保留它原来的范围），同一句再记一次算再确认。记下的算教导：回想改不了、只有部署者能让她忘掉。
+- `review_guidance {scope?, id?}`：不给参数列出全部范围的条目（至多 30 条，`kMaxListedEntries`），给 `scope` 只看那个范围，给 `id` 看那一条和它最近的变化（至多 10 行，`kMaxHistoryRows`）；每条有编号、范围、原文、强度、来源、最后确认时间。说话方式（`kind=style`，ADR-044）的范围一栏写“说话方式”，`scope=global` 时也列得出来。
 - `forget_guidance {id | scope}`：给 `id` 撤回那一条，变化记录保留；给 `scope`（`group:<群号>` 或 `user:<QQ号>`）把那个群或那个人的全部条目连同变化记录删掉（`forgetGroup` / `forgetPerson`），不可恢复；按群删时，组合根经 `setGroupFactsEraser` 接上的回调把那个群的群卡也连同历史删掉（ADR-036），回复里另说“群卡 N 项也删了。”。两者只给一个。
 - 回滚（`rollbackTo` / `rollbackBefore`）不对外。回复是给模型看的短文本（`terminal=false`），由她用自己的话说；日志里没有认识正文。
 
@@ -241,6 +241,8 @@ ToolResult{
 ### 6.18 UpdateGroupCardTool `update_group_card`（ADR-036）
 
 `src/Tool/UpdateGroupCardTool.h`（仅头文件，原生 Tool），名字常量 `KleinUpdateGroupCardToolName`。参数 `{attribute, value}` 都必填：`attribute` 是哪一项（几个字，至多 12 字）；`value` 是这一项现在的情况（一行，至多 40 字），留空 = 清掉这一项。描述只讲机制：群卡是关于这个群的几项事实，她在这个群里说话时都会看到；同一项写新的值就取代旧的；说的是已有的某一项就沿用它的名字；至多 8 项；只写群里多数人都知道的事，不写群号、QQ 号，不写针对某一个人的事（那些记在人物卡上）。
+
+工具描述里的“至多 12 字”“至多 8 项”说的是群卡的事实项。ADR-044 起代码对 `attribute` 的实际上限是 16 码点（`GroupCardRules::kMaxAttributeCodepoints`），另有“说话形态（<场合>）”类的项，每群至多 6 项，不占那 8 项（`src/Memory/GroupCardShape.h`）。工具描述没有跟着改：它是工具表的一部分，改了会让每一轮群聊请求都与之前不再逐字节相同；描述里的数字对事实项仍然成立，更宽的属性名上限只是给说话形态留的余量。
 
 - 接线：工具层不认识群卡模块，组合根在 `GroupCards` 构造后调 `bind(write, enabled)`（同 `leave_topic` 的接法）：`write` 调 `GroupCards::write`，成功时把改完之后的整张卡渲染成每项一行，失败时给一句原因；`enabled` 是 `GroupCards::enabled()`。
 - 开放：只在群聊开放（`offeredIn` 只认 `ToolVenue::Group`），不要求管理员；`available()` = 已 `bind` 且群卡可用（记忆库可用且 `memory.enabled` 为真），否则工具表里没有它。组合根也把它放进话题会话轮的注册表工具名单。

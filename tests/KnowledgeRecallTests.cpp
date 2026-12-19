@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -391,4 +393,234 @@ TEST(KnowledgeRecallTest, HoldoutDayIsFnvParityOfGroupAndLocalDate)
     EXPECT_FALSE(affect::holdoutDay(10002, "2026-12-10"));
     EXPECT_TRUE(affect::holdoutDay(10002, "2026-12-11"));
     EXPECT_EQ(affect::holdoutDay(10001, "2026-12-09"), affect::holdoutDay(10001, "2026-12-09"));
+}
+
+// ---- 说话方式（ADR-044）：不占 6 / 10 条的名额，按这一轮现场里群友有没有在用它的标记带 ----
+namespace
+{
+// 一轮现场里群友的话：total 条，其中 carrying 条带着 marker
+std::vector<std::string> peers(std::size_t total, std::size_t carrying, const std::string &marker)
+{
+    std::vector<std::string> texts;
+    for (std::size_t index = 0; index < total; ++index)
+        texts.push_back(index < carrying ? "我的厨艺全凭运气" + marker : "普通的第 " + std::to_string(index) + " 句");
+    return texts;
+}
+
+const std::string kParenStyle = "当群友拿自己开玩笑时，我在句尾补一个“（”";
+
+// 一轮的键：与会话轮一样是“群号|这一轮的时刻”，相邻两轮隔几十秒
+std::string turnKey(int index)
+{
+    return std::to_string(kGroup) + "|" + std::to_string(1766000000LL + 53LL * index);
+}
+
+// 大量不同的键下带上的比例
+double carriedShare(const std::vector<affect::RecalledKnowledge> &pool, const std::vector<std::string> &texts,
+                    int keys, bool teachingOnly = false)
+{
+    int hits = 0;
+    for (int index = 0; index < keys; ++index)
+        hits += affect::selectStyle(pool, texts, turnKey(index), teachingOnly).has_value() ? 1 : 0;
+    return static_cast<double>(hits) / keys;
+}
+} // namespace
+
+TEST(KnowledgeRecallTest, SelectKnowledgeNeverTakesStyle)
+{
+    const std::vector<affect::RecalledKnowledge> pool{
+        item(1, "habit", "当有人问好时，我回一句", 0.6),
+        item(2, "style", kParenStyle, 0.6),
+        item(3, "style", "当大家遇到麻烦时，我在句尾说“服了”", 0.9, true),
+    };
+    const affect::KnowledgeScope scope{kGroup, {}};
+    EXPECT_EQ(idsOf(affect::selectKnowledge(pool, scope, 20, false)), (std::vector<std::int64_t>{1}))
+        << "说话方式不跟着 6 / 10 条的名额走";
+    EXPECT_EQ(idsOf(affect::selectKnowledge(pool, scope, 20, true)), (std::vector<std::int64_t>{}));
+}
+
+// 没人用（d = 0）不带；用得已经很密（d ≥ kStyleDenseShare）不带；没有群友的话也不带
+TEST(KnowledgeRecallTest, SelectStyleSkipsWhenNobodyUsesItOrItIsAlreadyDense)
+{
+    const std::vector<affect::RecalledKnowledge> pool{item(7, "style", kParenStyle, 0.6)};
+    EXPECT_EQ(carriedShare(pool, peers(20, 0, "（"), 2000), 0.0);
+    EXPECT_EQ(carriedShare(pool, peers(20, 3, "（"), 2000), 0.0) << "3/20 = kStyleDenseShare，已经够密";
+    EXPECT_EQ(carriedShare(pool, peers(20, 10, "（"), 2000), 0.0);
+    EXPECT_EQ(carriedShare(pool, {}, 2000), 0.0);
+    EXPECT_DOUBLE_EQ(affect::kStyleBoost, 2.0);
+    EXPECT_DOUBLE_EQ(affect::kStyleDenseShare, 0.15);
+}
+
+// 中间按概率带：p = kStyleBoost × d；同一个键结果确定
+TEST(KnowledgeRecallTest, SelectStyleCarriesWithProbabilityProportionalToDensity)
+{
+    const std::vector<affect::RecalledKnowledge> pool{item(7, "style", kParenStyle, 0.6)};
+    EXPECT_NEAR(carriedShare(pool, peers(20, 2, "（"), 20000), 0.2, 0.015) << "d = 0.1";
+    EXPECT_NEAR(carriedShare(pool, peers(20, 1, "（"), 20000), 0.1, 0.012) << "d = 0.05";
+    EXPECT_NEAR(carriedShare(pool, peers(50, 7, "（"), 20000), 0.28, 0.015) << "d = 0.14";
+    const std::vector<std::string> texts = peers(20, 2, "（");
+    for (int index = 0; index < 200; ++index)
+    {
+        const std::string key = turnKey(index);
+        const std::optional<affect::KnowledgeEntry> first = affect::selectStyle(pool, texts, key, false);
+        const std::optional<affect::KnowledgeEntry> again = affect::selectStyle(pool, texts, key, false);
+        EXPECT_EQ(first.has_value(), again.has_value()) << key;
+        if (first)
+            EXPECT_EQ(first->id, 7);
+    }
+}
+
+// 相邻两轮的键只差几秒：先终混再取高位，“上一轮带了、这一轮也带”的比例与独立时一样接近 p，
+// 不会一段时间里全带或全不带（只用 FNV-1a 的高位时，隔 30 秒的下一轮也带的比例在 0.9 上下）
+TEST(KnowledgeRecallTest, SelectStyleIsIndependentAcrossNearbyTurns)
+{
+    const std::vector<affect::RecalledKnowledge> pool{item(7, "style", kParenStyle, 0.6)};
+    const std::vector<std::string> texts = peers(20, 2, "（"); // p = 0.2
+    const auto carried = [&](long long at)
+    {
+        return affect::selectStyle(pool, texts, std::to_string(kGroup) + "|" + std::to_string(at), false).has_value();
+    };
+    for (const long long gap : {1LL, 30LL, 60LL})
+    {
+        int first = 0;
+        int both = 0;
+        int total = 0;
+        for (int index = 0; index < 20000; ++index)
+        {
+            const long long at = 1766000000LL + 997LL * index;
+            const bool now = carried(at);
+            first += now ? 1 : 0;
+            both += now && carried(at + gap) ? 1 : 0;
+            ++total;
+        }
+        EXPECT_NEAR(static_cast<double>(first) / total, 0.2, 0.02) << gap;
+        ASSERT_GT(first, 0);
+        EXPECT_NEAR(static_cast<double>(both) / first, 0.2, 0.05) << "隔 " << gap << " 秒";
+    }
+}
+
+// 终混的固定向量（MurmurHash3 fmix64）
+TEST(KnowledgeRecallTest, Mix64HasFixedVectors)
+{
+    EXPECT_EQ(utils::mix64(0), 0ULL);
+    EXPECT_EQ(utils::mix64(1), 12994781566227106604ULL);
+    EXPECT_EQ(utils::mix64(0x123456789abcdef0ULL), 1781385183907554200ULL);
+    EXPECT_EQ(utils::mix64(18446744073709551615ULL), 7256831767414464289ULL);
+}
+
+// 几条都满足时取 d 最大的一条，并列取编号小的；同一条消息里有它任一标记就算一条
+TEST(KnowledgeRecallTest, SelectStylePicksTheDensestCandidate)
+{
+    const std::vector<affect::RecalledKnowledge> pool{
+        item(9, "style", "当大家遇到麻烦时，我在句尾说“服了”", 0.6),
+        item(4, "style", kParenStyle, 0.6),
+        item(2, "style", "当群友打趣时，我用“哈哈”或“嘿嘿”接一句", 0.6),
+    };
+    std::vector<std::string> texts = peers(40, 0, "");
+    texts[0] = "真服了";
+    texts[1] = "厨艺全凭运气（";
+    texts[2] = "又搞砸了（";
+    texts[3] = "哈哈哈";
+    texts[4] = "嘿嘿";
+    std::set<std::int64_t> chosen;
+    for (int index = 0; index < 2000; ++index)
+        if (const auto style = affect::selectStyle(pool, texts, turnKey(index), false))
+            chosen.insert(style->id);
+    EXPECT_EQ(chosen, (std::set<std::int64_t>{2})) << "#2 与 #4 都是 2/40，并列取编号小的；#9 只有 1/40";
+}
+
+TEST(KnowledgeRecallTest, SelectStyleKeepsOnlyActiveStrongGlobalMarkedStyleAndHonoursTeachingOnly)
+{
+    const std::vector<std::string> texts = peers(20, 2, "（");
+    const std::vector<affect::RecalledKnowledge> blocked{
+        item(1, "style", kParenStyle, affect::KnowledgeRules::kUseThreshold - 0.01),
+        item(2, "style", kParenStyle, 0.6, false, 0, 0, "retired"),
+        item(3, "style", kParenStyle, 0.6, false, 0, 0, "withdrawn"),
+        item(4, "style", kParenStyle, 0.6, false, kGroup),
+        item(5, "style", kParenStyle, 0.6, false, 0, kAqing),
+        item(6, "habit", kParenStyle, 0.6),
+        item(7, "style", "当群友拿自己开玩笑时，我在句尾补一个（", 0.6), // 没有标记
+    };
+    EXPECT_EQ(carriedShare(blocked, texts, 2000), 0.0);
+    EXPECT_EQ(carriedShare(blocked, texts, 2000, true), 0.0);
+
+    const std::vector<affect::RecalledKnowledge> learnAndTeach{
+        item(8, "style", kParenStyle, 0.6),
+        item(9, "style", "当大家遇到麻烦时，我在句尾说“服了”", 0.6, true),
+    };
+    std::vector<std::string> mixed = peers(20, 2, "（");
+    mixed[19] = "真服了";
+    std::set<std::int64_t> normal;
+    std::set<std::int64_t> holdout;
+    for (int index = 0; index < 2000; ++index)
+    {
+        const std::string key = turnKey(index);
+        if (const auto style = affect::selectStyle(learnAndTeach, mixed, key, false))
+            normal.insert(style->id);
+        if (const auto style = affect::selectStyle(learnAndTeach, mixed, key, true))
+            holdout.insert(style->id);
+    }
+    EXPECT_EQ(normal, (std::set<std::int64_t>{8})) << "照常的日子取最密的那条";
+    EXPECT_EQ(holdout, (std::set<std::int64_t>{9})) << "对照组的日子只带教导的说话方式";
+}
+
+// 说话方式只追加在表达请求的认识段最后一行（没有别的认识时也有标题），编号进 replyIds，判定器不带；
+// 没有 style 条目时，给不给群友的话与键，结果都与以前逐字相同
+TEST(KnowledgeRecallTest, StyleIsAppendedToReplyOnlyAndAbsentWithoutEntries)
+{
+    LedgerHarness harness;
+    ASSERT_TRUE(harness.ledger.open());
+    ASSERT_EQ(harness.ledger.apply({change("add", "habit", "h", "当别人说加班累时，我先接一句体谅")},
+                                   runOf("reflection", kGroup))
+                  .written.size(),
+              1U);
+    const std::vector<std::string> texts = peers(20, 2, "（");
+    const affect::KnowledgeCard plain = affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}}, false);
+    EXPECT_EQ(plain.replySection, "[你的认识]\n当别人说加班累时，我先接一句体谅");
+    for (int index = 0; index < 50; ++index)
+    {
+        const affect::KnowledgeCard withScene = affect::knowledgeCardFor(
+            true, &harness.ledger, {kGroup, {}, texts, turnKey(index)}, false);
+        EXPECT_EQ(withScene.replySection, plain.replySection);
+        EXPECT_EQ(withScene.replyIds, plain.replyIds);
+        EXPECT_EQ(withScene.judgeSection, plain.judgeSection);
+        EXPECT_EQ(withScene.judgeIds, plain.judgeIds);
+    }
+
+    const std::int64_t styleId =
+        seedLegacyKnowledge(harness.dbPath(), "style", 0, 0, "s", kParenStyle, harness.now);
+    ASSERT_NE(styleId, 0);
+    std::string hitKey;
+    std::string missKey;
+    for (int index = 0; index < 500 && (hitKey.empty() || missKey.empty()); ++index)
+    {
+        const std::string key = turnKey(index);
+        const bool hit = affect::selectStyle(harness.ledger.recallPool(kGroup), texts, key, false).has_value();
+        std::string &slot = hit ? hitKey : missKey;
+        if (slot.empty())
+            slot = key;
+    }
+    ASSERT_FALSE(hitKey.empty());
+    ASSERT_FALSE(missKey.empty());
+    const affect::KnowledgeCard hit =
+        affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}, texts, hitKey}, false);
+    EXPECT_EQ(hit.replySection, "[你的认识]\n当别人说加班累时，我先接一句体谅\n" + kParenStyle);
+    EXPECT_EQ(hit.replyIds, (std::vector<std::int64_t>{1, styleId}));
+    EXPECT_EQ(hit.judgeSection, "[你的认识]\n当别人说加班累时，我先接一句体谅");
+    EXPECT_EQ(hit.judgeIds, (std::vector<std::int64_t>{1}));
+    const affect::KnowledgeCard skipped =
+        affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}, texts, missKey}, false);
+    EXPECT_EQ(skipped.replySection, plain.replySection);
+    EXPECT_EQ(skipped.replyIds, plain.replyIds);
+    EXPECT_EQ(affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}, peers(20, 0, "（"), hitKey}, false)
+                  .replySection,
+              plain.replySection)
+        << "群友没人用：不带";
+
+    ASSERT_TRUE(harness.ledger.apply({change("retire", "habit", "h", "")}, runOf("reflection", kGroup)).ok);
+    const affect::KnowledgeCard onlyStyle =
+        affect::knowledgeCardFor(true, &harness.ledger, {kGroup, {}, texts, hitKey}, false);
+    EXPECT_EQ(onlyStyle.replySection, "[你的认识]\n" + kParenStyle);
+    EXPECT_EQ(onlyStyle.replyIds, (std::vector<std::int64_t>{styleId}));
+    EXPECT_TRUE(onlyStyle.judgeSection.empty()) << "只有说话方式时判定器也不带";
 }

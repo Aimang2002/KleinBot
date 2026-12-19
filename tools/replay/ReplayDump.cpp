@@ -228,10 +228,13 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
             const double strength = item.value("strength", teaching ? 1.0 : 0.6);
             // kind / here / user（可选）：线上还留着挂在群上、人上的旧条目，真实场景要原样带得进来
             const std::string kind = textOf(item, "kind", "habit");
-            if (kind != "habit" && kind != "group" && kind != "person")
-                throw DumpError("knowledge 的 kind 只能是 habit / group / person");
+            if (kind != "habit" && kind != "style" && kind != "group" && kind != "person")
+                throw DumpError("knowledge 的 kind 只能是 habit / style / group / person");
             const std::uint64_t scopeGroup = item.value("here", kind == "group") ? kSceneGroup : 0;
             const std::uint64_t scopeUser = kind == "person" ? userOf(item) : 0;
+            // 说话方式（ADR-044）只能是全局的；带不带由这一轮现场里群友说的话决定，种法与 habit 相同
+            if (kind == "style" && (scopeGroup != 0 || scopeUser != 0))
+                throw DumpError("style 只能是全局的，不能挂在群上或人上");
             if (seedLegacyKnowledge(conversationDb, kind, scopeGroup, scopeUser, "scene_" + std::to_string(++index), text, base,
                                     strength, teaching ? "teaching" : "reflection") == 0)
                 throw DumpError("认识种不进账本：" + text);

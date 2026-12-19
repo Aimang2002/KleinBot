@@ -254,6 +254,9 @@ private:
         std::string userPrompt;
         std::vector<std::string> decisionIds;
         std::vector<std::string> material; // 全部现场原文：挡照抄用
+        // 材料里群友说的话，带说话人、按消息去重（说话方式的证据，ADR-044）。没有值 = 升级前存下的学习积压，
+        // 不知道是谁说的：那次重发写的说话方式一条都不收，其余照旧
+        std::optional<std::vector<KnowledgeUtterance>> utterances;
         std::vector<std::string> nicknames;
         std::set<std::uint64_t> presentUsers;
         std::size_t experiences = 0;

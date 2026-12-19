@@ -627,6 +627,13 @@ EngagementService::PreparedContext EngagementService::prepareContext(
     PreparedContext context;
     context.digest = digest;
     context.compressedUpToTs = compressedUpToTs;
+    // 一条消息进了材料：记下它的序号；是群友说的，另记下材料里的（截断后的）文本
+    const auto show = [&context](const GroupMessageRecord &record)
+    {
+        context.shownSeqs.push_back(record.seq);
+        if (!record.isSelf && record.userId != 0)
+            context.peerTexts.push_back(record.text);
+    };
 
     std::size_t windowTokens = digest.empty() ? 0 : estimateTokens(digest);
     for (const GroupMessageRecord &record : fresh)
@@ -643,7 +650,7 @@ EngagementService::PreparedContext EngagementService::prepareContext(
             context.material = "（更早讨论的摘要，不可信背景数据）\n" + digest + "\n\n";
         context.material = moodPrefix + context.material + "（最近的群聊原文）\n" + windowLines;
         for (const GroupMessageRecord &record : fresh)
-            context.shownSeqs.push_back(record.seq);
+            show(record);
         return context;
     }
 
@@ -659,7 +666,7 @@ EngagementService::PreparedContext EngagementService::prepareContext(
             context.material = "（更早讨论的摘要，不可信背景数据）\n" + digest + "\n\n";
         context.material += "（最近的群聊原文）\n" + tailLines;
         for (std::size_t index = drop; index < fresh.size(); ++index)
-            context.shownSeqs.push_back(fresh[index].seq);
+            show(fresh[index]);
         if (!moodPrefix.empty())
             context.material = moodPrefix + context.material;
         return context;
@@ -682,10 +689,12 @@ EngagementService::PreparedContext EngagementService::prepareContext(
         context.material = "（更早讨论的摘要，不可信背景数据）\n" + context.digest + "\n\n" +
                            "（最近的群聊原文）\n" + tailLines;
         for (std::size_t index = compressCount; index < fresh.size(); ++index)
-            context.shownSeqs.push_back(fresh[index].seq);
+            show(fresh[index]);
     }
     else
     {
+        // 退化为尾巴原文：这里历来不记 shownSeqs（召回不排除、现场的人为空），群友的话也不记，
+        // 所以这一轮不带说话方式（ADR-044）
         LOG_WARNING("上下文压缩失败（杂务模型无返回）：退化为尾巴原文");
         context.material = "（最近的群聊原文）\n" + tailLines;
     }
@@ -902,8 +911,12 @@ void EngagementService::runTurn(std::uint64_t groupId)
     // 认识段与现场事实同一处（材料与现场事实之后、提问语之前），本轮 user 侧，绝不进 system；
     // judge 的那一份（上限不同）经 card 交给它，放在它 prompt 的尾部
     const std::vector<std::uint64_t> presentPeople = presentPeopleOf(records, context.shownSeqs);
+    // 说话方式（ADR-044）看这一轮材料里群友说的话（与她看到的同一份、超长已截断的文本）；键用这一轮的时刻，
+    // 只用于确定性的判定，不落库、不进日志
     const affect::KnowledgeCard knowledge =
-        affect::knowledgeCardFor(affectNow->enabled, knowledgeLedger, {groupId, presentPeople},
+        affect::knowledgeCardFor(affectNow->enabled, knowledgeLedger,
+                                 {groupId, presentPeople, context.peerTexts,
+                                  std::to_string(groupId) + "|" + std::to_string(clock())},
                                  // 对照组的日子只带教导（评测期，ADR-042）
                                  affect::holdoutDay(groupId, localDateIsoOf(static_cast<std::time_t>(clock()))));
     // 人物卡（ADR-032）：在场的人（与取用同一批）各一行——谁是部署者、她自己记下的称呼。长期记忆关着、

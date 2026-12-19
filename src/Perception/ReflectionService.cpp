@@ -491,6 +491,17 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     std::map<std::uint64_t, std::string> people; // 材料里出现过的群友（不含她自己）
     std::vector<std::string> material;           // 全部现场原文：挡照抄用
     std::set<std::uint64_t> presentUsers;
+    // 群友说的话带说话人（说话方式的证据，ADR-044）：同一条消息会出现在几次经历的现场里，按消息只记一次
+    std::vector<KnowledgeUtterance> utterances;
+    std::set<std::string> heard;
+    const auto hear = [&utterances, &heard](const GroupMessageRecord &record)
+    {
+        if (record.isSelf || record.userId == 0)
+            return;
+        const std::string key = record.seq != 0 ? "seq:" + std::to_string(record.seq) : "id:" + record.messageId;
+        if (heard.insert(key).second)
+            utterances.push_back({key, record.userId, record.text});
+    };
     std::int64_t shownUpTo = 0;                  // 经历现场覆盖到的时刻
     std::set<std::string> selfMessageIds;        // 她说过的话的消息号：认“引用她的话”用
     for (const GroupMessageRecord &record : records)
@@ -528,6 +539,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
                 break;
             experience.aftermath.push_back({formatGroupLine(identity, record, replies), record.text});
             material.push_back(record.text);
+            hear(record);
             shownUpTo = std::max(shownUpTo, record.timestamp);
             if (!record.isSelf && record.userId != 0)
             {
@@ -551,6 +563,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     {
         input.bystander.push_back({formatGroupLine(identity, *record, replies), record->text});
         material.push_back(record->text);
+        hear(*record);
         if (record->userId != 0)
         {
             people[record->userId] = record->nickname;
@@ -607,6 +620,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     prepared.userPrompt = reflectionUserPrompt(input);
     prepared.decisionIds = decisionIds;
     prepared.material = material;
+    prepared.utterances = std::move(utterances);
     prepared.nicknames = nicknames;
     prepared.presentUsers = presentUsers;
     prepared.experiences = experiences.size();
@@ -794,6 +808,30 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
             ++report.readings;
     }
 
+    // ---- 说话方式一次至多新增 kMaxStyleAddsPerRun 条（ADR-044）：多出的丢弃，计入挡掉 ----
+    {
+        std::size_t styleAdds = 0;
+        std::size_t dropped = 0;
+        std::vector<KnowledgeChange> kept;
+        for (KnowledgeChange &change : output->changes)
+        {
+            if (change.op == "add" && change.kind == "style" && ++styleAdds > ReflectionRules::kMaxStyleAddsPerRun)
+            {
+                ++dropped;
+                continue;
+            }
+            kept.push_back(std::move(change));
+        }
+        output->changes = std::move(kept);
+        if (dropped != 0)
+        {
+            report.rejected += dropped;
+            LOG_INFO("回想：群 " + std::to_string(groupId) + " 说话方式一次至多新增 " +
+                     std::to_string(ReflectionRules::kMaxStyleAddsPerRun) + " 条，多出的 " + std::to_string(dropped) +
+                     " 条没收");
+        }
+    }
+
     // ---- 评测期冻结（ADR-042）：检验与增改整组丢弃，账本的条目、强度、历史都不动；只记个数 ----
     if (learningFrozen)
     {
@@ -849,6 +887,7 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
         context.groupId = groupId;
         context.presentUsers = prepared.presentUsers;
         context.material = material;
+        context.utterances = prepared.utterances;
         context.presentNicknames = nicknames;
         context.evidenceExists = evidenceCheckerFor(store);
         context.runId = report.runId;
@@ -868,9 +907,14 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
         for (const ReflectionGroupFact &fact : output->groupCard)
         {
             std::string reason;
-            if (KnowledgeGuard::quotesMaterial(fact.attribute + fact.value, material))
+            // 说话形态（ADR-044）：值里用引号括起的词或符号，与说话方式同一个提取函数、同一个多人证据核对；
+            // 不通过的整项不写（不替它删词改写，原因写在 reason 里），没有标记的照常
+            const bool heard = !isSpeechShapeAttribute(fact.attribute) ||
+                               KnowledgeGuard::markersHeard(KnowledgeGuard::styleMarkers(fact.value, KnowledgeGuard::MarkerSpan::Whole),
+                                                            prepared.utterances, reason);
+            if (heard && KnowledgeGuard::quotesMaterial(fact.attribute + fact.value, material))
                 reason = "照抄了群聊原文";
-            else if (KnowledgeGuard::mentionsNickname(fact.attribute + fact.value, nicknames))
+            else if (heard && KnowledgeGuard::mentionsNickname(fact.attribute + fact.value, nicknames))
                 reason = "写了在场的人";
             if (reason.empty())
             {
@@ -950,6 +994,7 @@ ConsolidationReport ReflectionService::proposeNow()
     std::map<std::int64_t, std::string> shown; // 这次交给她看的：编号 → 原文
     for (const RecalledKnowledge &item : ledger.allActive())
     {
+        // 整理只收 habit；关于群、人的旧条目与说话方式（style，ADR-044）都不交给她
         if (item.entry.kind != "habit")
             continue;
         if (item.teaching)
@@ -1223,13 +1268,21 @@ ConsolidationUndo ReflectionService::undoLastConsolidation()
 
 std::string ReflectionService::contextJson(const Prepared &prepared)
 {
-    return nlohmann::json{{"decision_ids", prepared.decisionIds},
-                          {"material", prepared.material},
-                          {"nicknames", prepared.nicknames},
-                          {"present_users", prepared.presentUsers},
-                          {"experiences", prepared.experiences},
-                          {"used", prepared.used}}
-        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    nlohmann::json value{{"decision_ids", prepared.decisionIds},
+                         {"material", prepared.material},
+                         {"nicknames", prepared.nicknames},
+                         {"present_users", prepared.presentUsers},
+                         {"experiences", prepared.experiences},
+                         {"used", prepared.used}};
+    // 说话人（ADR-044）：新加的一项，读的时候缺了就当作不知道
+    if (prepared.utterances)
+    {
+        nlohmann::json utterances = nlohmann::json::array();
+        for (const KnowledgeUtterance &utterance : *prepared.utterances)
+            utterances.push_back({{"key", utterance.messageKey}, {"user", utterance.speaker}, {"text", utterance.text}});
+        value["utterances"] = std::move(utterances);
+    }
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 bool ReflectionService::fromContextJson(const std::string &text, Prepared &prepared)
@@ -1245,6 +1298,17 @@ bool ReflectionService::fromContextJson(const std::string &text, Prepared &prepa
         prepared.presentUsers = value.value("present_users", std::set<std::uint64_t>{});
         prepared.experiences = value.value("experiences", std::size_t{0});
         prepared.used = value.value("used", std::map<std::string, std::vector<std::int64_t>>{});
+        // 升级前存下的积压没有说话人：留空（不知道），说话方式核对不了，其余照旧
+        prepared.utterances.reset();
+        if (const auto utterances = value.find("utterances"); utterances != value.end() && utterances->is_array())
+        {
+            std::vector<KnowledgeUtterance> heard;
+            for (const nlohmann::json &item : *utterances)
+                if (item.is_object())
+                    heard.push_back({item.value("key", std::string()), item.value("user", std::uint64_t{0}),
+                                     item.value("text", std::string())});
+            prepared.utterances = std::move(heard);
+        }
         return true;
     }
     catch (const std::exception &)

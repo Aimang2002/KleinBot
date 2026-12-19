@@ -3,13 +3,14 @@
 #include "DecisionStore.h"
 
 #include <algorithm>
+#include <set>
 
 namespace affect
 {
 namespace
 {
 const char *const kOps[] = {"add", "modify", "retire", "withdraw", "confirm", "contradict"};
-const char *const kKinds[] = {"habit", "group", "person"};
+const char *const kKinds[] = {"habit", "style", "group", "person"};
 
 bool oneOf(const std::string &value, const char *const *begin, const char *const *end)
 {
@@ -71,6 +72,16 @@ std::string trimmed(const std::string &text)
 const char *const kExampleMarker = "例：";
 const char *const kTemplateHead = "当";
 const char *const kTemplateTurn = "时，我";
+
+// 去掉中文引号符号本身、保留引号里的文字：说话方式的照抄按内容查，引号不改变是不是照抄
+std::string withoutQuoteMarks(const std::string &text)
+{
+    std::string plain;
+    for (const std::string &unit : codepointsOf(text))
+        if (unit != "“" && unit != "”")
+            plain += unit;
+    return plain;
+}
 } // namespace
 
 bool KnowledgeGuard::templateShaped(const std::string &text, std::string &reason)
@@ -144,6 +155,15 @@ bool KnowledgeGuard::scopeLegal(const std::string &kind, std::uint64_t scopeGrou
         }
         return true;
     }
+    if (kind == "style")
+    {
+        if (scopeGroup != 0 || scopeUser != 0)
+        {
+            reason = "说话方式只能是全局的";
+            return false;
+        }
+        return true;
+    }
     if (kind == "group")
     {
         if (scopeUser != 0 || context.groupId == 0 || scopeGroup != context.groupId)
@@ -167,7 +187,7 @@ bool KnowledgeGuard::scopeLegal(const std::string &kind, std::uint64_t scopeGrou
         }
         return true;
     }
-    reason = "kind 只能是 habit / group / person";
+    reason = "kind 只能是 habit / style / group / person";
     return false;
 }
 
@@ -190,6 +210,74 @@ bool KnowledgeGuard::quotesMaterial(const std::string &text, const std::vector<s
         }
     }
     return false;
+}
+
+std::vector<std::string> KnowledgeGuard::styleMarkers(const std::string &text, MarkerSpan span)
+{
+    static const std::string kOpen = "“";
+    static const std::string kClose = "”";
+    const std::size_t example = span == MarkerSpan::BeforeExample ? text.find(kExampleMarker) : std::string::npos;
+    const std::string body = example == std::string::npos ? text : text.substr(0, example);
+    std::vector<std::string> markers;
+    std::size_t pos = 0;
+    while (true)
+    {
+        std::size_t open = body.find(kOpen, pos);
+        if (open == std::string::npos)
+            break;
+        const std::size_t close = body.find(kClose, open + kOpen.size());
+        if (close == std::string::npos)
+            break; // 只有半个引号：不算
+        // 两个左引号之间没有右引号时，从后一个左引号算起
+        for (std::size_t inner = body.find(kOpen, open + kOpen.size()); inner != std::string::npos && inner < close;
+             inner = body.find(kOpen, inner + kOpen.size()))
+            open = inner;
+        const std::string marker = body.substr(open + kOpen.size(), close - open - kOpen.size());
+        const std::size_t length = codepointsOf(marker).size();
+        if (!blank(marker) && length <= kMaxMarkerCodepoints &&
+            std::find(markers.begin(), markers.end(), marker) == markers.end())
+            markers.push_back(marker);
+        pos = close + kClose.size();
+    }
+    return markers;
+}
+
+KnowledgeGuard::MarkerSpread KnowledgeGuard::markerSpread(const std::string &marker,
+                                                          const std::vector<KnowledgeUtterance> &utterances)
+{
+    std::set<std::uint64_t> speakers;
+    std::set<std::string> messages;
+    for (const KnowledgeUtterance &utterance : utterances)
+    {
+        if (utterance.speaker == 0 || marker.empty() || utterance.text.find(marker) == std::string::npos)
+            continue;
+        speakers.insert(utterance.speaker);
+        messages.insert(utterance.messageKey);
+    }
+    return {speakers.size(), messages.size()};
+}
+
+bool KnowledgeGuard::markersHeard(const std::vector<std::string> &markers,
+                                  const std::optional<std::vector<KnowledgeUtterance>> &utterances,
+                                  std::string &reason)
+{
+    if (markers.empty())
+        return true;
+    if (!utterances)
+    {
+        reason = "不知道材料里的话是谁说的，说话方式核对不了";
+        return false;
+    }
+    for (const std::string &marker : markers)
+    {
+        const MarkerSpread spread = markerSpread(marker, *utterances);
+        if (spread.speakers < kStyleMinSpeakers || spread.messages < kStyleMinMessages)
+        {
+            reason = "“" + marker + "”只有一个人说或只出现一两次，不算群里的说话方式";
+            return false;
+        }
+    }
+    return true;
 }
 
 bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunContext &context,
@@ -246,7 +334,7 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
     {
         if (!oneOf(change.kind, std::begin(kKinds), std::end(kKinds)))
         {
-            reason = "kind 只能是 habit / group / person";
+            reason = "kind 只能是 habit / style / group / person";
             return false;
         }
         if (!validKey(change.key))
@@ -254,12 +342,14 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
             reason = "key 不能为空、不能含空白、不超过 64 字节";
             return false;
         }
-        // 新条目一律是全局的习惯（ADR-035）：行为不挂群、不挂人；关于群和人的事实归群卡与人物卡。
-        // 按 kind/scope/key 找已有旧条目的其余操作照旧核对作用域
+        // 新条目一律是全局的习惯或说话方式（ADR-035 / ADR-044）：行为不挂群、不挂人；关于群和人的事实
+        // 归群卡与人物卡。合并出来的只是习惯（整理不收说话方式，ADR-041）。按 kind/scope/key 找已有旧条目的
+        // 其余操作照旧核对作用域
+        const bool newKindAllowed = change.kind == "habit" || (change.kind == "style" && !isMerge);
         if ((change.op == "add" || isMerge) &&
-            (change.kind != "habit" || change.scopeGroup != 0 || change.scopeUser != 0))
+            (!newKindAllowed || change.scopeGroup != 0 || change.scopeUser != 0))
         {
-            reason = "新的认识一律是全局的习惯，不挂群和人";
+            reason = "新的认识一律是全局的习惯或说话方式，不挂群和人";
             return false;
         }
         if (!scopeLegal(change.kind, change.scopeGroup, change.scopeUser, context, reason))
@@ -309,9 +399,34 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
         reason = "不能写在场的人的昵称";
         return false;
     }
-    if (!context.material.empty() &&
-        (quotesMaterial(change.text, context.material) ||
-         quotesMaterial(change.searchText, context.material)))
+    // 说话方式（ADR-044）：kind 是这一条自己的（改已有条目时由账本换成那一条的 kind）。正文要有标记；
+    // 回想写的，每个标记都要有多人、多条消息的证据——一个人的说法、偶然的一两句不算群里的说话方式
+    if (change.kind == "style" && writesText)
+    {
+        const std::vector<std::string> markers = styleMarkers(change.text, MarkerSpan::BeforeExample);
+        if (markers.empty())
+        {
+            reason = "说话方式要把那个词或符号原样写出来，用引号“”括起（不超过 " +
+                     std::to_string(kMaxMarkerCodepoints) + " 个字）";
+            return false;
+        }
+        if (context.origin == "reflection" && !markersHeard(markers, context.utterances, reason))
+            return false;
+    }
+    // 照抄：与 habit 同一条规则查原文。说话方式另把正文、检索词与材料都去掉引号符号再查一次：几个相邻的
+    // 标记拼起来、或材料里本来带着引号，都不能让一整句绕过去。单个标记至多 kMaxMarkerCodepoints 个码点，
+    // 自己不会凑满照抄的长度，所以原样写出标记不用另开口子
+    bool copied = !context.material.empty() && (quotesMaterial(change.text, context.material) ||
+                                                quotesMaterial(change.searchText, context.material));
+    if (!copied && change.kind == "style" && writesText && !context.material.empty())
+    {
+        std::vector<std::string> plainMaterial;
+        for (const std::string &line : context.material)
+            plainMaterial.push_back(withoutQuoteMarks(line));
+        copied = quotesMaterial(withoutQuoteMarks(change.text), plainMaterial) ||
+                 quotesMaterial(withoutQuoteMarks(change.searchText), plainMaterial);
+    }
+    if (copied)
     {
         reason = "照抄了群聊原文";
         return false;

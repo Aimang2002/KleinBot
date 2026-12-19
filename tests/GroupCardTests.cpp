@@ -161,12 +161,12 @@ TEST(GroupCardTest, GuardsRejectBadShapesIdentifiersAndTheNinthItem)
     EXPECT_EQ(harness.cards.write(kGenshin, " ", "原神").error, "要写是哪一项（attribute）");
     EXPECT_EQ(harness.cards.write(kGenshin, "常玩的\n游戏", "原神").error, "只能是一行");
     EXPECT_EQ(harness.cards.write(kGenshin, "常玩的游戏", "原神\n崩坏").error, "只能是一行");
-    EXPECT_EQ(harness.cards.write(kGenshin, repeated("项", 13), "原神").error, "这一项的名字超过 12 个字");
+    EXPECT_EQ(harness.cards.write(kGenshin, repeated("项", 17), "原神").error, "这一项的名字超过 16 个字");
     EXPECT_EQ(harness.cards.write(kGenshin, "常玩的游戏", repeated("字", 41)).error, "超过 40 个字");
     EXPECT_EQ(harness.cards.write(kGenshin, "群号", "100000001").error, "不能写群号或 QQ 号");
     EXPECT_EQ(harness.cards.write(kGenshin, "管理员", "QQ 10001 的那位").error, "不能写群号或 QQ 号");
     EXPECT_TRUE(harness.cards.write(kGenshin, "建群时间", "2026 年春天").ok) << "四位数的年份可以";
-    EXPECT_TRUE(harness.cards.write(kGenshin, repeated("项", 12), repeated("字", 40)).ok) << "恰好到上限可以";
+    EXPECT_TRUE(harness.cards.write(kGenshin, repeated("项", 16), repeated("字", 40)).ok) << "恰好到上限可以";
     EXPECT_EQ(harness.fixture.writes, 2);
 
     for (int index = 3; index <= 8; ++index)
@@ -176,6 +176,42 @@ TEST(GroupCardTest, GuardsRejectBadShapesIdentifiersAndTheNinthItem)
     EXPECT_TRUE(harness.cards.write(kGenshin, "第3项", "改了").ok) << "满了也能改已有的一项";
     ASSERT_TRUE(harness.cards.write(kGenshin, "第3项", "").ok);
     EXPECT_TRUE(harness.cards.write(kGenshin, "第九项", "有").ok) << "清掉一项后能加";
+}
+
+// 说话形态（ADR-044）：“说话形态（<场合>）”的名字放得下；它们另算项数，每群至多 kMaxSpeechShapeItems 种场合，
+// 满了不再新增场合名、改写已有的照常、不自动删旧的；也不占群卡事实的 8 项
+TEST(GroupCardTest, SpeechShapeItemsHaveTheirOwnCap)
+{
+    Harness harness;
+    EXPECT_TRUE(isSpeechShapeAttribute("说话形态（有人遇到难事）"));
+    EXPECT_TRUE(isSpeechShapeAttribute(" 说话形态"));
+    EXPECT_FALSE(isSpeechShapeAttribute("群里的说话形态"));
+    EXPECT_FALSE(isSpeechShapeAttribute("常玩的游戏"));
+    EXPECT_TRUE(harness.cards.write(kGenshin, "说话形态（有人遇到难事）", "先安慰，句子放慢").ok);
+    EXPECT_TRUE(harness.cards.write(kGenshin, "说话形态（" + repeated("场", 10) + "）", "短句").ok)
+        << "场合名留了 10 个字";
+    for (int index = 3; index <= static_cast<int>(kMaxSpeechShapeItems); ++index)
+        ASSERT_TRUE(harness.cards.write(kGenshin, "说话形态（场合" + std::to_string(index) + "）", "短句").ok);
+    EXPECT_EQ(harness.cards.write(kGenshin, "说话形态（新场合）", "短句").error,
+              "说话形态已经记了 6 种场合，不再新增场合，改写已有的那几项");
+    EXPECT_TRUE(harness.cards.write(kGenshin, "说话形态（场合3）", "长句，带句号").ok) << "改写已有的照常";
+    for (int index = 1; index <= static_cast<int>(GroupCardRules::kMaxItems); ++index)
+        ASSERT_TRUE(harness.cards.write(kGenshin, "第" + std::to_string(index) + "项", "有").ok)
+            << "说话形态不占事实的名额";
+    EXPECT_EQ(harness.cards.write(kGenshin, "第九项", "有").error, "群卡已经有 8 项了，先清掉一项再加");
+    EXPECT_EQ(harness.cards.load(kGenshin).size(), GroupCardRules::kMaxItems + kMaxSpeechShapeItems);
+}
+
+// 别的群的说话形态项名不列给这个群（场合名不跨群统一，ADR-044）。同一个说话形态项名在两个群里都用过，
+// 按用过的群数排在最前；只列事实项名
+TEST(GroupCardTest, NamesElsewhereLeavesOutSpeechShapeItems)
+{
+    Harness harness;
+    constexpr std::uint64_t kThird = kHonkai + 1;
+    ASSERT_TRUE(harness.cards.write(kGenshin, "说话形态（平时闲聊）", "短句").ok);
+    ASSERT_TRUE(harness.cards.write(kHonkai, "说话形态（平时闲聊）", "长句").ok);
+    ASSERT_TRUE(harness.cards.write(kGenshin, "常玩的游戏", "原神").ok);
+    EXPECT_EQ(harness.cards.namesElsewhere(kThird), (std::vector<std::string>{"常玩的游戏"}));
 }
 
 // 群聊里带上的一段：标题 + 每项一行（按属性排序）；没有内容、长期记忆关着时什么都不加

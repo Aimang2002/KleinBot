@@ -964,6 +964,34 @@ TEST(MessageKnowledgeTest, GroupAtReplyAppendsKnowledgeToTailNote)
         << last;
 }
 
+// 说话方式（ADR-044）：被 @ 的回复拿不到与群背景一致的群友原文，不传群友的话，所以账本里有说话方式
+// 也不带——换多少个消息号、触发句里带着它的标记都一样，认识段与没有说话方式时相同
+TEST(MessageKnowledgeTest, GroupAtReplyNeverCarriesStyle)
+{
+    CoalesceTemporaryDirectory directory;
+    const std::string path = directory.path() + "/affect.db";
+    affect::KnowledgeLedger ledger(path);
+    seedAtLedger(ledger, path);
+    ASSERT_NE(seedLegacyKnowledge(path, "style", 0, 0, "paren", "当群友拿自己开玩笑时，我在句尾补一个“（”",
+                                  1'800'000'000, affect::KnowledgeRules::kTeachingStrength, "teaching"),
+              0);
+    PrivateMessageFixture fixture(nullptr, nullptr, nullptr, &ledger);
+    enableAffect(fixture);
+    for (int index = 0; index < 20; ++index)
+    {
+        InboundMessage at = groupAt("我的厨艺全凭运气（");
+        at.message_id = 100 + index;
+        fixture.message.handleMessage(at);
+    }
+    ASSERT_EQ(fixture.captured.size(), 20U);
+    for (const ChatRequest &request : fixture.captured)
+    {
+        const std::string &last = request.history.back().content;
+        EXPECT_EQ(last.substr(last.size() - std::string(kAtSection).size()), kAtSection) << last;
+        EXPECT_EQ(last.find("我在句尾补一个"), std::string::npos);
+    }
+}
+
 // affect 关着（账本里有认识）、私聊（本步不动）、账本为空：请求与此前逐字相同
 TEST(MessageKnowledgeTest, AffectOffPrivateAndEmptyLedgerStayByteIdentical)
 {

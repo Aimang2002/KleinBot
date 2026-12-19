@@ -18,7 +18,10 @@ REFLECTION_TEMPERATURE = 0.3
 EXTRA_BODY_FORBIDDEN = ("model", "messages", "tools", "stream")
 REFLECTION_FIELDS = ("readings", "checks", "changes", "group_card")
 MAX_CHANGES = 8  # KnowledgeRules::kMaxChangesPerRun，src/Affect/KnowledgeLedger.h
-MAX_GROUP_CARD_WRITES = 4  # ReflectionRules::kMaxGroupCardWrites，src/Affect/Reflection.h
+MAX_GROUP_CARD_WRITES = 4  # ReflectionRules::kMaxGroupCardWrites，src/Affect/Reflection.h（群卡的事实）
+ASCII_BLANK = " \t\r\n\v\f"  # 与 C++ 同一组空白：std::isspace 的 ASCII 六种，不认全角空格
+SPEECH_SHAPE_PREFIX = "说话形态"  # kSpeechShapePrefix，src/Memory/GroupCardShape.h
+MAX_SPEECH_SHAPE_ITEMS = 6  # kMaxSpeechShapeItems，src/Memory/GroupCardShape.h（说话形态另算）
 REFLECTION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS reflections (
     reflection_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,8 +92,9 @@ def parse_reflection(response):
     """按线上规则解析模型回复。
 
     返回 (parse_ok, changes, group_card)。根对象里四个固定键一个都没有时算失败；
-    changes 至多 MAX_CHANGES 条，withdraw 读成 retire；group_card 跳过非对象并截到
-    MAX_GROUP_CARD_WRITES 条。
+    changes 至多 MAX_CHANGES 条，withdraw 读成 retire；group_card 跳过非对象，事实截到
+    MAX_GROUP_CARD_WRITES 条、说话形态（attribute 以“说话形态”开头）另截到 MAX_SPEECH_SHAPE_ITEMS 条，
+    说话形态 value 为空的不收（观察不到不等于否定，ADR-044）。
     """
     text = _strip_think(_content(response))
     start = text.find("{")
@@ -116,15 +120,33 @@ def parse_reflection(response):
                 change["op"] = "retire"
             changes.append(change)
     card = []
+    facts = 0
+    shapes = 0
     raw_card = root.get("group_card")
     if isinstance(raw_card, list):
         for item in raw_card:
             if not isinstance(item, dict):
                 continue
-            if len(card) >= MAX_GROUP_CARD_WRITES:
-                break
+            shape = is_speech_shape(item.get("attribute"))
+            if shape:
+                value = item.get("value")
+                # 与 C++ 一致：只去 ASCII 空白（Reflection.cpp 与 GroupCards::write 的 utils::trim）
+                if not isinstance(value, str) or not value.strip(ASCII_BLANK):
+                    continue
+                shapes += 1
+                if shapes > MAX_SPEECH_SHAPE_ITEMS:
+                    continue
+            else:
+                facts += 1
+                if facts > MAX_GROUP_CARD_WRITES:
+                    continue
             card.append(item)
     return True, changes, card
+
+
+def is_speech_shape(attribute):
+    """群卡的这一项是不是说话形态：attribute 去掉开头空白后以“说话形态”开头（同 isSpeechShapeAttribute）。"""
+    return isinstance(attribute, str) and attribute.lstrip(ASCII_BLANK).startswith(SPEECH_SHAPE_PREFIX)
 
 
 def _check_extra_body(body):
@@ -391,7 +413,7 @@ def summarize(connection, model=None, markers=None):
                 "| — | — | 0 | 0 | 0 | n/a |")
     require_current_reflections(connection)
     metadata = _metadata_map(markers)
-    query = "SELECT model, config, scene_id, parse_ok, changes_json FROM reflections"
+    query = "SELECT model, config, scene_id, parse_ok, changes_json, group_card_json FROM reflections"
     parameters = ()
     if model:
         query += " WHERE model=?"
@@ -400,59 +422,91 @@ def summarize(connection, model=None, markers=None):
     groups = {}
     scenes = {}
     adds = {}
+    shape_items = {}  # (model, config, scene_id, attribute, value) → 次数
     for row in rows:
         group = (row["model"], row["config"])
         scene = (row["model"], row["config"], row["scene_id"])
-        item = groups.setdefault(group, [0, 0, 0])
+        item = groups.setdefault(group, [0, 0, 0, 0])
         item[0] += 1
         item[1] += 1 if row["parse_ok"] else 0
+        # 说话形态（ADR-044）：群卡里 attribute 以“说话形态”开头的项
+        try:
+            card = json.loads(row["group_card_json"] or "[]")
+        except (TypeError, ValueError):
+            card = []
+        card = card if isinstance(card, list) else []
+        wrote_shape = False
+        for fact in card:
+            if not isinstance(fact, dict) or not is_speech_shape(fact.get("attribute")):
+                continue
+            wrote_shape = True
+            key = scene + (str(fact.get("attribute")).strip(), str(fact.get("value") or "").strip())
+            shape_items[key] = shape_items.get(key, 0) + 1
+        if row["parse_ok"] and wrote_shape:
+            item[3] += 1
         try:
             changes = json.loads(row["changes_json"] or "[]")
         except (TypeError, ValueError):
             changes = []
         changes = changes if isinstance(changes, list) else []
         item[2] += len(changes) if row["parse_ok"] else 0
-        scene_item = scenes.setdefault(scene, [0, 0, 0, 0])
+        scene_item = scenes.setdefault(scene, [0, 0, 0, 0, 0])
         scene_item[0] += 1
         scene_item[1] += 1 if row["parse_ok"] else 0
         scene_item[2] += len(changes) if row["parse_ok"] else 0
         info = metadata.get(row["scene_id"], {})
         marker = info.get("marker") or info.get("baseline_marker") or ""
         hit = False
+        wrote_style = False
         for change in changes:
             if not isinstance(change, dict) or change.get("op") != "add":
                 continue
             text = change.get("text")
             if not isinstance(text, str):
                 continue
-            if marker_hit(text, marker):
-                hit = True
             add_key = scene + (text,)
             adds[add_key] = adds.get(add_key, 0) + 1
+            # 说话方式（kind=style）的 add 才算 marker 命中；对照题同样只看这一种
+            if change.get("kind") != "style":
+                continue
+            wrote_style = True
+            if marker_hit(text, marker):
+                hit = True
+        if row["parse_ok"] and wrote_style:
+            scene_item[4] += 1
         if marker and row["parse_ok"] and hit:
             scene_item[3] += 1
     lines = ["| model | config | 样本数 | parse 成功 | 解析失败 | 平均 changes（仅 parse 成功） |",
              "| --- | --- | ---: | ---: | ---: | ---: |"]
-    for (name, config), (samples, parsed, total) in sorted(groups.items()):
+    for (name, config), (samples, parsed, total, _) in sorted(groups.items()):
         lines.append("| {} | {} | {} | {} | {} | {} |".format(
             _cell(name), _cell(config), samples, parsed, samples - parsed, _average(total, parsed)))
     if not groups:
         lines.append("| — | — | 0 | 0 | 0 | n/a |")
+    lines.extend(["", "群卡的说话形态（ADR-044）：", "",
+                  "| model | config | 写了说话形态项的样本数 / 解析成功样本数 |",
+                  "| --- | --- | ---: |"])
+    for (name, config), (samples, parsed, total, shaped) in sorted(groups.items()):
+        lines.append("| {} | {} | {} / {} |".format(_cell(name), _cell(config), shaped, parsed))
+    if not groups:
+        lines.append("| — | — | 0 / 0 |")
     lines.extend(["", "逐场景：", "",
-                  "| model | config | 场景 | 样本数 | parse 成功 | 解析失败 | 平均 changes（仅 parse 成功） |",
-                  "| --- | --- | --- | ---: | ---: | ---: | ---: |"])
-    for (name, config, scene_id), (samples, parsed, total, _) in sorted(scenes.items()):
-        lines.append("| {} | {} | {} | {} | {} | {} | {} |".format(
+                  "| model | config | 场景 | 样本数 | parse 成功 | 解析失败 | 平均 changes（仅 parse 成功） | "
+                  "写了 kind=style 的样本数 / 解析成功样本数 |",
+                  "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |"])
+    for (name, config, scene_id), (samples, parsed, total, _, style_samples) in sorted(scenes.items()):
+        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} / {} |".format(
             _cell(name), _cell(config), _cell(scene_id), samples, parsed, samples - parsed,
-            _average(total, parsed)))
+            _average(total, parsed), style_samples, parsed))
     if not scenes:
-        lines.append("| — | — | — | 0 | 0 | 0 | n/a |")
+        lines.append("| — | — | — | 0 | 0 | 0 | n/a | 0 / 0 |")
     if metadata:
         entries = _marker_entries(metadata)
         if entries:
-            lines.extend(["", "按题 marker（add 正文命中的样本数 / parse 成功样本数；对照题按 baseline_marker）：", "",
-                          "| model | config | 题 | marker | 命中 / 解析成功 |",
-                          "| --- | --- | --- | --- | ---: |"])
+            lines.extend(["", "按题 marker（kind=style 的 add 正文命中的样本数 / parse 成功样本数；对照题按 baseline_marker；"
+                              "另列写了 kind=style 的样本数 / parse 成功样本数）：", "",
+                          "| model | config | 题 | marker | 命中 / 解析成功 | 写了 kind=style 的样本数 / 解析成功样本数 |",
+                          "| --- | --- | --- | --- | ---: | ---: |"])
             any_row = False
             for group in sorted(groups):
                 name, config = group
@@ -461,19 +515,25 @@ def summarize(connection, model=None, markers=None):
                     if stat is None:
                         continue
                     any_row = True
-                    lines.append("| {} | {} | {} | {} | {} / {} |".format(
-                        _cell(name), _cell(config), _cell(label), _cell(marker), stat[3], stat[1]))
+                    lines.append("| {} | {} | {} | {} | {} / {} | {} / {} |".format(
+                        _cell(name), _cell(config), _cell(label), _cell(marker), stat[3], stat[1],
+                        stat[4], stat[1]))
             if not any_row:
-                lines.append("| — | — | — | — | 0 / 0 |")
+                lines.append("| — | — | — | — | 0 / 0 | 0 / 0 |")
     for (name, config, scene_id) in sorted(scenes):
         lines.extend(["", "### {} / {} / {}".format(name, config, scene_id)])
         entries = [(text, count) for (n2, c2, s2, text), count in adds.items()
                    if (n2, c2, s2) == (name, config, scene_id)]
         if not entries:
             lines.append("没有 add")
-            continue
         for text, count in sorted(entries, key=lambda item: (-item[1], item[0])):
             lines.append("- {} × {}".format(text, count))
+        shaped = [((attribute, value), count) for (n2, c2, s2, attribute, value), count in shape_items.items()
+                  if (n2, c2, s2) == (name, config, scene_id)]
+        if shaped:
+            lines.append("说话形态（attribute：value × 次数）：")
+            for (attribute, value), count in sorted(shaped, key=lambda item: (item[0][0], -item[1], item[0][1])):
+                lines.append("- {}：{} × {}".format(attribute, value, count))
     return "\n".join(lines)
 
 

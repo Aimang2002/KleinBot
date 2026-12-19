@@ -243,6 +243,9 @@ private:
         std::int64_t compressedUpToTs = 0;
         bool digestUpdated = false;
         std::vector<std::int64_t> shownSeqs; // 材料里出现过的消息（召回排除用）
+        // 材料里出现过的群友消息（不含她自己），与材料里同一份（超长的已截断）文本：说话方式按现场信号
+        // 取用的统计对象（ADR-044）。压缩失败退化为尾巴原文时 shownSeqs 与它都为空，这一轮不带说话方式
+        std::vector<std::string> peerTexts;
     };
 
     void createSessionLocked(std::uint64_t groupId, const std::string &topicLine,

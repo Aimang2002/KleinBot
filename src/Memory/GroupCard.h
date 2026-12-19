@@ -9,6 +9,9 @@
  * 形状：属性 + 值（“常玩的游戏：原神”）。同一属性写新的值就取代旧的，旧值在事实表的历史里记 superseded——
  * “以前是 A、现在是 B”就是这样处理的。每群至多 kMaxItems 项；值留空 = 这一项不再成立、清掉。
  * 护栏只查形状（资源与安全，不判断语义）：一行、长度、不含连续 5 个以上的数字（像群号、QQ 号）、项数上限。
+ * 说话形态（ADR-044，GroupCardShape.h）：属性名以“说话形态”开头的项记这个群怎么说话，按场合一种一项；
+ * 它们另算项数（每群至多 kMaxSpeechShapeItems 种场合，不占上面的 kMaxItems），满了不再新增场合名、
+ * 改写已有的照常，不自动删旧的。
  *
  * 存哪：不建新表、不加列。复用长期记忆的事实表，和人物卡同一套机制（MemoryStore::subjectSlots /
  * setSubjectSlot / clearSubject）：属主记为 kGroupCardOwner（0，群卡不属于任何一个人；群号不放进属主，
@@ -22,6 +25,7 @@
  * 线程：缓存自带互斥锁；后端的读写由记忆库自己的锁保护。
  */
 
+#include "GroupCardShape.h"
 #include "MemoryStore.h"
 
 #include <cstddef>
@@ -35,8 +39,9 @@
 
 struct GroupCardRules
 {
-    static constexpr std::size_t kMaxItems = 8;                // 每群至多几项
-    static constexpr std::size_t kMaxAttributeCodepoints = 12; // 属性名
+    static constexpr std::size_t kMaxItems = 8;                // 每群至多几项（不含说话形态，它另算）
+    // 属性名：说话形态的“说话形态（…）”占 6 个字，留 10 个字写场合（ADR-044 起由 12 放宽）
+    static constexpr std::size_t kMaxAttributeCodepoints = 16;
     static constexpr std::size_t kMaxValueCodepoints = 40;     // 一项的值
     static constexpr std::size_t kMaxDigitRun = 4;             // 至多连续几个数字：再长就像群号或 QQ 号
 };
@@ -91,7 +96,8 @@ public:
 
     // 群聊里带上的一段：标题行 + 每项一行；卡是空的、未启用返回空串
     std::string section(std::uint64_t groupId);
-    // 别的群的群卡用过、这个群还没有的项名（至多 kMaxItems 个，按用过的群数从多到少；只有名字、没有内容）。
+    // 别的群的群卡用过、这个群还没有的项名（至多 kMaxItems 个，按用过的群数从多到少；只有名字、没有内容；
+    // 说话形态项不列——它属于各自的群，场合名不跨群统一，ADR-044）。
     // 回想写群卡时列给她，说的是同一类事就用这个名字（S3c，ADR-038）
     std::vector<std::string> namesElsewhere(std::uint64_t groupId);
     // 每项一行“属性：值”

@@ -7,6 +7,7 @@
 #include "Affect/DecisionRecord.h"
 #include "Affect/DecisionRecorder.h"
 #include "Affect/DecisionStore.h"
+#include "Affect/KnowledgeGuard.h"
 #include "Affect/KnowledgeLedger.h"
 #include "Affect/Reflection.h"
 #include "Perception/GroupContextStore.h"
@@ -212,6 +213,31 @@ struct Harness
         return result.written.empty() ? 0 : result.written.front();
     }
 
+    // 她自己在回想里学到的一条说话方式（kind=style，ADR-044）
+    std::int64_t learnStyle(const std::string &text)
+    {
+        affect::KnowledgeChange change;
+        change.op = "add";
+        change.kind = "style";
+        change.key = affect::reflectionKey(text);
+        change.text = text;
+        change.searchText = text;
+        change.evidence = {"decision:seed"};
+        affect::KnowledgeRunContext context;
+        context.origin = "reflection";
+        context.groupId = kGroup;
+        context.evidenceExists = [](const std::string &) { return true; };
+        // 说话方式要有多人证据：每个标记都由两个群友在三条消息里用过
+        std::vector<affect::KnowledgeUtterance> heard;
+        for (const std::string &marker : affect::KnowledgeGuard::styleMarkers(text, affect::KnowledgeGuard::MarkerSpan::BeforeExample))
+            for (const std::uint64_t speaker : {kAqing, kLaoyu, kAqing})
+                heard.push_back({"seed" + std::to_string(heard.size()), speaker, "用过" + marker});
+        context.utterances = heard;
+        const affect::KnowledgeRunResult result = ledger.apply({change}, context);
+        EXPECT_EQ(result.written.size(), 1u);
+        return result.written.empty() ? 0 : result.written.front();
+    }
+
     // 一次带着认识的经历（ADR-040）：判定器读到的记在决策的 state_json，表达时拿到的记在执行的 recall_json
     std::string speakUsing(const std::string &text, std::int64_t at, const std::vector<std::int64_t> &judgeIds,
                            const std::vector<std::int64_t> &replyIds, const std::string &status = "sent")
@@ -290,6 +316,7 @@ TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
 {
     Harness harness;
     const std::int64_t taught = harness.teach("当有人聊政治时，我不接话");
+    const std::int64_t style = harness.learnStyle("当群友在玩笑句尾带一个孤立的“（”时，我也在句尾补一个“（”");
     const std::string id = harness.typicalExperience();
     harness.say(kManager, "阿芒", "克莱茵今天状态不错", harness.now - 30 * kMinute);
     harness.reply = okOutput(id);
@@ -307,6 +334,9 @@ TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
     EXPECT_NE(prompt.find("部署者在这个群里的昵称是“阿芒”"), std::string::npos);
     // 她的认识带编号与“教导”标记
     EXPECT_NE(prompt.find("#" + std::to_string(taught) + "｜到处都算｜教导：当有人聊政治时，我不接话"), std::string::npos);
+    // 说话方式标“说话方式”，让她看得出已经记过
+    EXPECT_NE(prompt.find("#" + std::to_string(style) + "｜说话方式：当群友在玩笑句尾带一个孤立的“（”时，我也在句尾补一个“（”"),
+              std::string::npos);
     // 没接群卡：那一段写“还没有”
     EXPECT_NE(prompt.find("这个群的群卡（关于这个群的事实；说同一件事沿用已有的项）：\n（还没有）\n"), std::string::npos);
     // 经历：编号、场合、做法、她的话、之后的现场、已有读法
@@ -332,6 +362,18 @@ TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
     EXPECT_NE(system.find("“当<一类情况>时，我<怎么做>。”"), std::string::npos);
     EXPECT_NE(system.find("\"group_card\":[{\"attribute\""), std::string::npos);
     EXPECT_EQ(system.find("\"kind\":\"habit|group|person\""), std::string::npos) << "不再让她选作用域";
+    EXPECT_NE(system.find("\"op\":\"add|modify|retire\",\"kind\":\"habit|style\""), std::string::npos);
+    EXPECT_NE(system.find("- 回想时另外做一件事：把现场里群友的话只按“形式”再扫一遍"), std::string::npos);
+    EXPECT_NE(system.find("kind 写 style：“当<一类情况>时，我<怎么说>。”"), std::string::npos);
+    EXPECT_NE(system.find("evidence 写看到这种形式时离得最近的那次经历的编号。"), std::string::npos);
+    EXPECT_NE(system.find("只有一个人这么说的不写；"), std::string::npos);
+    EXPECT_NE(system.find("一次回想至多写一条这样的认识（多写的不收），它算在 changes 至多 8 条之内，"
+                          "但不要因此少写上面那些“说什么”的认识。"),
+              std::string::npos);
+    EXPECT_NE(system.find("并用引号“”括起，引号里不超过 7 个字（这不算照抄现场原文）"), std::string::npos);
+    EXPECT_NE(system.find("值里提到具体的词或符号时用引号“”括起，而且得是几个人都在用的；"), std::string::npos);
+    EXPECT_NE(system.find("- 群卡里专门记这个群的“说话形态”："), std::string::npos);
+    EXPECT_LT(system.find("- 先看“这个群的群卡”里已有的项"), system.find("- 群卡里专门记这个群的“说话形态”："));
 }
 
 TEST(ReflectionTest, WritesReadingsAsFeedbackAndChangesIntoLedgerThenAdvancesCursor)
@@ -380,6 +422,215 @@ TEST(ReflectionTest, WritesReadingsAsFeedbackAndChangesIntoLedgerThenAdvancesCur
     EXPECT_FALSE(again.ran);
     EXPECT_EQ(again.skipped, "没有待回想的经历");
     EXPECT_EQ(harness.users.size(), 1u);
+}
+
+// 一次回想的输出：只写一条说话方式
+std::string styleOutput(const std::string &decisionId)
+{
+    return nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"changes",
+         {{{"op", "add"},
+           {"kind", "style"},
+           {"text", "当群友在玩笑句尾带一个孤立的“（”时，我也在句尾补一个“（”"},
+           {"search_text", "括号 句尾 自嘲"},
+           {"evidence", {"decision:" + decisionId}}}}}}
+        .dump();
+}
+
+// 回想能从群友的话里写一条 kind=style 的说话方式（ADR-044）：两个群友、三条消息用过那个标记
+TEST(ReflectionTest, ReflectionAddsStyleKnowledgeWithKind)
+{
+    Harness harness;
+    const std::string id = harness.typicalExperience();
+    harness.say(kAqing, "阿青", "我的厨艺全凭运气（", harness.now - kHour + 4 * kMinute);
+    harness.say(kLaoyu, "老余", "又迟到了（", harness.now - kHour + 6 * kMinute);
+    harness.say(kAqing, "阿青", "这次真不怪我（", harness.now - kHour + 7 * kMinute);
+    harness.reply = styleOutput(id);
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    ASSERT_TRUE(report.ran);
+    EXPECT_EQ(report.written, 1u);
+    EXPECT_EQ(report.rejected, 0u);
+    const std::vector<affect::KnowledgeEntry> entries = harness.ledger.query({});
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries.front().kind, "style");
+    EXPECT_EQ(entries.front().scopeGroup, 0U);
+    EXPECT_EQ(entries.front().scopeUser, 0U);
+    EXPECT_DOUBLE_EQ(entries.front().strength, affect::KnowledgeRules::kReflectionStrength);
+}
+
+// 证据到哪一层记到哪一层（ADR-044）：只有一个人每句都这样说，不是群里的说话方式，不收
+TEST(ReflectionTest, StyleUsedByOnlyOnePersonIsNotLearned)
+{
+    Harness harness;
+    const std::string id = harness.typicalExperience();
+    for (int index = 0; index < 5; ++index)
+        harness.say(kAqing, "阿青", "第 " + std::to_string(index) + " 句（", harness.now - kHour + (4 + index) * kMinute);
+    harness.reply = styleOutput(id);
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    ASSERT_TRUE(report.ran);
+    EXPECT_EQ(report.written, 0u);
+    EXPECT_EQ(report.rejected, 1u);
+    EXPECT_TRUE(harness.ledger.query({}).empty());
+}
+
+// 升级前存下的学习积压没有说话人：重发时说话方式核对不了、不收，同一次的其余改动照旧
+TEST(ReflectionTest, ReplayedBacklogWithoutSpeakersRejectsStyleButKeepsTheRest)
+{
+    Harness harness;
+    LearningBacklog backlog(harness.directory.path() + "/backlog.db", [&harness] { return harness.now; });
+    harness.service.setBacklog(&backlog);
+    const std::string id = harness.typicalExperience();
+    const nlohmann::json oldContext{{"decision_ids", {id}},
+                                    {"material", {"我的厨艺全凭运气（", "又迟到了（", "这次真不怪我（"}},
+                                    {"nicknames", {"阿青", "老余"}},
+                                    {"present_users", {kAqing, kLaoyu}},
+                                    {"experiences", 1},
+                                    {"used", nlohmann::json::object()}};
+    ASSERT_NE(backlog.store(affect::ReflectionService::kBacklogKind, kGroup, "system", "user", oldContext.dump()), 0);
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    nlohmann::json output = nlohmann::json::parse(styleOutput(id));
+    output["changes"].push_back({{"op", "add"},
+                                 {"text", "当别人说加班累时，我先接一句体谅"},
+                                 {"search_text", "加班 累"},
+                                 {"evidence", {"decision:" + id}}});
+    harness.reply = output.dump();
+    const affect::ReflectionReport replayed = harness.service.replayDue();
+    ASSERT_TRUE(replayed.ran) << replayed.skipped;
+    EXPECT_EQ(replayed.written, 1u);
+    EXPECT_EQ(replayed.rejected, 1u);
+    const std::vector<affect::KnowledgeEntry> entries = harness.ledger.query({});
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries.front().kind, "habit");
+}
+
+// 说话方式的证据随学习积压一起存下：重发时照样核对
+TEST(ReflectionTest, ReplayedBacklogKeepsTheSpeakers)
+{
+    Harness harness;
+    LearningBacklog backlog(harness.directory.path() + "/backlog.db", [&harness] { return harness.now; });
+    harness.service.setBacklog(&backlog);
+    const std::string id = harness.typicalExperience();
+    harness.say(kAqing, "阿青", "我的厨艺全凭运气（", harness.now - kHour + 4 * kMinute);
+    harness.say(kLaoyu, "老余", "又迟到了（", harness.now - kHour + 6 * kMinute);
+    harness.say(kAqing, "阿青", "这次真不怪我（", harness.now - kHour + 7 * kMinute);
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    harness.reply = styleOutput(id);
+    const affect::ReflectionReport replayed = harness.service.replayDue();
+    EXPECT_EQ(replayed.written, 1u);
+    EXPECT_EQ(replayed.rejected, 0u);
+}
+
+// 一次回想至多新增 kMaxStyleAddsPerRun 条说话方式（ADR-044）：多出的丢弃、计入挡掉；habit 照收
+TEST(ReflectionTest, StyleAddsBeyondTheBudgetAreDropped)
+{
+    EXPECT_EQ(affect::ReflectionRules::kMaxStyleAddsPerRun, 1u);
+    Harness harness;
+    const std::string id = harness.typicalExperience();
+    harness.say(kAqing, "阿青", "我的厨艺全凭运气（服了", harness.now - kHour + 4 * kMinute);
+    harness.say(kLaoyu, "老余", "又迟到了（服了", harness.now - kHour + 6 * kMinute);
+    harness.say(kAqing, "阿青", "这次真不怪我（服了", harness.now - kHour + 7 * kMinute);
+    nlohmann::json output = nlohmann::json::parse(styleOutput(id));
+    output["changes"].push_back({{"op", "add"},
+                                 {"kind", "style"},
+                                 {"text", "当群友抱怨倒霉时，我在句尾补一句“服了”"},
+                                 {"search_text", "倒霉 服了"},
+                                 {"evidence", {"decision:" + id}}});
+    output["changes"].push_back({{"op", "add"},
+                                 {"text", "当别人说加班累时，我先接一句体谅"},
+                                 {"search_text", "加班 累"},
+                                 {"evidence", {"decision:" + id}}});
+    harness.reply = output.dump();
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    ASSERT_TRUE(report.ran);
+    EXPECT_EQ(report.written, 2u) << "第一条说话方式与 habit";
+    EXPECT_EQ(report.rejected, 1u) << "第二条说话方式超出预算";
+    std::size_t styles = 0;
+    for (const affect::KnowledgeEntry &entry : harness.ledger.query({}))
+        styles += entry.kind == "style" ? 1 : 0;
+    EXPECT_EQ(styles, 1u);
+}
+
+// 原则二也管群卡的说话形态（ADR-044）：值里用引号括起的词或符号要有多人证据，一个人的口癖进不了；
+// 几个人都在用的可以；没有标记的照常写
+TEST(ReflectionTest, SpeechShapeQuotedWordsNeedSeveralPeople)
+{
+    const nlohmann::json card = {{{"attribute", "说话形态（平时闲聊）"}, {"value", "句子短，常带“喵~”收尾"}},
+                                 {{"attribute", "说话形态（说正事）"}, {"value", "句子长一点，带句号"}}};
+    {
+        Harness harness;
+        harness.service.setGroupCards(&harness.groupFacts.cards);
+        const std::string id = harness.typicalExperience();
+        for (int index = 0; index < 5; ++index)
+            harness.say(kAqing, "阿青", "第 " + std::to_string(index) + " 句喵~", harness.now - kHour + (4 + index) * kMinute);
+        harness.reply = nlohmann::json{{"readings", nlohmann::json::array()}, {"group_card", card}}.dump();
+        const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+        ASSERT_TRUE(report.ran);
+        EXPECT_EQ(report.cardWritten, 1u);
+        EXPECT_EQ(report.rejected, 1u);
+        EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)), "说话形态（说正事）：句子长一点，带句号")
+            << "一个人的口癖整项不写，也不替它删词改写";
+        (void)id;
+    }
+    {
+        Harness harness;
+        harness.service.setGroupCards(&harness.groupFacts.cards);
+        harness.typicalExperience();
+        harness.say(kAqing, "阿青", "好耶喵~", harness.now - kHour + 4 * kMinute);
+        harness.say(kLaoyu, "老余", "下班了喵~", harness.now - kHour + 6 * kMinute);
+        harness.say(kAqing, "阿青", "吃饭去喵~", harness.now - kHour + 7 * kMinute);
+        harness.reply = nlohmann::json{{"readings", nlohmann::json::array()}, {"group_card", card}}.dump();
+        const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+        EXPECT_EQ(report.cardWritten, 2u);
+        EXPECT_EQ(report.rejected, 0u);
+    }
+    {
+        // 值里“例：”之后的标记同样要核对（群卡的值整段都看）：只有一个人说的，整项不写
+        Harness harness;
+        harness.service.setGroupCards(&harness.groupFacts.cards);
+        harness.typicalExperience();
+        for (int index = 0; index < 3; ++index)
+            harness.say(kAqing, "阿青", "第 " + std::to_string(index) + " 句嗷呜", harness.now - kHour + (4 + index) * kMinute);
+        harness.reply = nlohmann::json{{"readings", nlohmann::json::array()},
+                                       {"group_card",
+                                        {{{"attribute", "说话形态（平时闲聊）"}, {"value", "句子短。例：“嗷呜”"}}}}}
+                            .dump();
+        const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+        EXPECT_EQ(report.cardWritten, 0u);
+        EXPECT_EQ(report.rejected, 1u);
+        EXPECT_TRUE(harness.groupFacts.cards.load(kGroup).empty());
+    }
+}
+
+// 升级前存下的积压没有说话人：带标记的说话形态项核对不了、不写，不带标记的照写
+TEST(ReflectionTest, ReplayedBacklogWithoutSpeakersSkipsQuotedSpeechShape)
+{
+    Harness harness;
+    harness.service.setGroupCards(&harness.groupFacts.cards);
+    LearningBacklog backlog(harness.directory.path() + "/backlog.db", [&harness] { return harness.now; });
+    harness.service.setBacklog(&backlog);
+    const std::string id = harness.typicalExperience();
+    const nlohmann::json oldContext{{"decision_ids", {id}},
+                                    {"material", {"好耶喵~", "下班了喵~", "吃饭去喵~"}},
+                                    {"nicknames", {"阿青", "老余"}},
+                                    {"present_users", {kAqing, kLaoyu}},
+                                    {"experiences", 1},
+                                    {"used", nlohmann::json::object()}};
+    ASSERT_NE(backlog.store(affect::ReflectionService::kBacklogKind, kGroup, "system", "user", oldContext.dump()), 0);
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    harness.reply = nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"group_card",
+         {{{"attribute", "说话形态（平时闲聊）"}, {"value", "句子短，常带“喵~”收尾"}},
+          {{"attribute", "说话形态（说正事）"}, {"value", "句子长一点，带句号"}}}}}
+                        .dump();
+    const affect::ReflectionReport replayed = harness.service.replayDue();
+    ASSERT_TRUE(replayed.ran) << replayed.skipped;
+    EXPECT_EQ(replayed.cardWritten, 1u);
+    EXPECT_EQ(replayed.rejected, 1u);
+    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)), "说话形态（说正事）：句子长一点，带句号");
 }
 
 TEST(ReflectionTest, DropsInvalidReadingsAndChangesButKeepsTheRest)
@@ -652,9 +903,13 @@ TEST(ReflectionTest, FrozenLearningKeepsReadingsAndGroupCardButLeavesTheLedgerAl
         {"checks", {{{"id", habit}, {"decision_id", id}, {"result", "failed"}}}},
         {"changes",
          {{{"op", "add"}, {"text", "当有人抱怨天气时，我顺着说一句"}, {"search_text", "天气"}, {"evidence", {"decision:" + id}}},
+          {{"op", "add"}, {"kind", "style"}, {"text", "当群友句尾带“（”时，我也带一个“（”"},
+           {"search_text", "括号"}, {"evidence", {"decision:" + id}}},
           {{"op", "modify"}, {"id", habit}, {"text", "当熟人说加班累时，我先接一句体谅"}, {"evidence", {"decision:" + id}}},
           {{"op", "retire"}, {"id", other}, {"evidence", {"decision:" + id}}}}},
-        {"group_card", {{{"attribute", "常聊的话题"}, {"value", "加班"}}}}}
+        {"group_card",
+         {{{"attribute", "常聊的话题"}, {"value", "加班"}},
+          {{"attribute", "说话形态（平时闲聊）"}, {"value", "短句，句尾不加句号"}}}}}
         .dump();
     const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
     ASSERT_TRUE(report.ran);
@@ -664,13 +919,15 @@ TEST(ReflectionTest, FrozenLearningKeepsReadingsAndGroupCardButLeavesTheLedgerAl
     // 读法与群卡照常
     EXPECT_EQ(report.readings, 1u);
     EXPECT_EQ(harness.store.feedbackFor(id).size(), feedbackBefore + 1);
-    EXPECT_EQ(report.cardWritten, 1u);
-    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)), "常聊的话题：加班");
+    // 冻结不管群卡：说话形态照常写；说话方式（style）的 add 与其余增改一起丢弃
+    EXPECT_EQ(report.cardWritten, 2u);
+    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)),
+              "常聊的话题：加班\n说话形态（平时闲聊）：短句，句尾不加句号");
     // 账本：条目数、正文、状态、强度、历史行数都没变
     EXPECT_EQ(report.checked, 0u);
     EXPECT_EQ(report.written, 0u);
     EXPECT_EQ(report.frozenChecks, 1u);
-    EXPECT_EQ(report.frozenChanges, 3u);
+    EXPECT_EQ(report.frozenChanges, 4u);
     EXPECT_EQ(report.rejected, 0u) << "丢弃的不算挡掉";
     EXPECT_EQ(harness.ledger.query({}).size(), entriesBefore);
     EXPECT_EQ(harness.ledger.find(habit)->text, "当别人说加班累时，我先接一句体谅");
@@ -747,6 +1004,8 @@ TEST(ConsolidationTest, ProposesFirstAndAppliesOnlyAfterTheDeployerHasSeenIt)
     const std::int64_t person = seedLegacyKnowledge(path, "person", kGroup, kAqing, "p", "阿青说话直", harness.now);
     const std::int64_t taught = harness.teach("当有人聊政治时，我不接话");
     const std::int64_t fine = harness.learn("当别人说加班累时，我先接一句体谅");
+    const std::int64_t style =
+        harness.learnStyle("当群友在玩笑句尾带一个孤立的“（”时，我也在句尾补一个“（”");
     harness.speak("在", harness.now - 2 * kMinute);              // 这个群有过决策：整理会看它的缓冲里有谁
     harness.say(kAqing, "阿青", "在吗", harness.now - kMinute); // 群缓冲里出现过的昵称：合并出的正文里不许写
 
@@ -762,14 +1021,15 @@ TEST(ConsolidationTest, ProposesFirstAndAppliesOnlyAfterTheDeployerHasSeenIt)
     EXPECT_EQ(harness.service.showProposal(1).state, affect::ProposalView::State::None);
     const affect::ConsolidationReport proposed = harness.service.proposeNow();
     ASSERT_TRUE(proposed.ran) << proposed.skipped;
-    EXPECT_EQ(proposed.entries, 5u) << "a b c d 与 fine；关于群、人的和教导的不在待整理的里面";
+    EXPECT_EQ(proposed.entries, 5u) << "a b c d 与 fine；关于群、人的、教导的和说话方式不在待整理的里面";
     EXPECT_EQ(proposed.merged, 2u);
     EXPECT_EQ(proposed.retired, 4u) << "a b c 并入新的，d 放下";
     EXPECT_EQ(proposed.rejected, 3u);
     // 账本一条都没动
     for (const std::int64_t id : {a, b, c, d, fine})
         EXPECT_EQ(harness.ledger.find(id)->status, "active");
-    EXPECT_EQ(harness.ledger.recallPool(kGroup).size(), 8u);
+    EXPECT_EQ(harness.ledger.recallPool(kGroup).size(), 9u);
+    EXPECT_EQ(harness.ledger.find(style)->status, "active");
 
     // prompt：待整理的带编号、范围与检验记录；教导的单列、只供对照；关于群和人的不出现
     const std::string &prompt = harness.users.back();
@@ -778,6 +1038,8 @@ TEST(ConsolidationTest, ProposesFirstAndAppliesOnlyAfterTheDeployerHasSeenIt)
     EXPECT_NE(prompt.find("#" + std::to_string(taught) + "：当有人聊政治时，我不接话"), std::string::npos);
     EXPECT_EQ(prompt.find("这个群主要是闲聊"), std::string::npos);
     EXPECT_EQ(prompt.find("阿青说话直"), std::string::npos);
+    EXPECT_EQ(prompt.find("当群友在玩笑句尾带一个孤立的“（”时"), std::string::npos)
+        << "说话方式不进整理";
     EXPECT_NE(harness.systems.back().find("\"merges\":[{\"from\":[0]"), std::string::npos);
 
     // 没给部署者看过：不能执行
@@ -810,7 +1072,8 @@ TEST(ConsolidationTest, ProposesFirstAndAppliesOnlyAfterTheDeployerHasSeenIt)
         active.push_back(item.entry.text);
     std::sort(active.begin(), active.end());
     std::vector<std::string> expected{"当我想发长段分析时，我先说短的一句", "当我要离场时，我安静走开", "这个群主要是闲聊",
-                                      "阿青说话直", "当有人聊政治时，我不接话", "当别人说加班累时，我先接一句体谅"};
+                                      "阿青说话直", "当有人聊政治时，我不接话", "当别人说加班累时，我先接一句体谅",
+                                      "当群友在玩笑句尾带一个孤立的“（”时，我也在句尾补一个“（”"};
     std::sort(expected.begin(), expected.end());
     EXPECT_EQ(active, expected);
     for (const std::int64_t id : {a, b, c, d})
@@ -1061,6 +1324,34 @@ TEST(ReflectionTest, GroupCardIsShownAndWrittenThroughTheSameGuards)
     EXPECT_NE(harness.users.front().find("这个群的群卡（关于这个群的事实；说同一件事沿用已有的项）：\n常玩的游戏：原神\n"),
               std::string::npos);
     (void)id;
+}
+
+// 说话形态（ADR-044）：回想里只给名字、不给旧值（观察和更新分开）；值为空的不收（观察不到 ≠ 否定）；
+// 其余群卡项照旧连值一起给
+TEST(ReflectionTest, SpeechShapeItemsShowOnlyTheirNamesAndEmptyValuesAreIgnored)
+{
+    Harness harness;
+    harness.service.setGroupCards(&harness.groupFacts.cards);
+    ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "常玩的游戏", "原神").ok);
+    ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "说话形态（平时闲聊）", "短句，句尾不加句号").ok);
+    harness.typicalExperience();
+    harness.reply = nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"group_card",
+         {{{"attribute", "说话形态（平时闲聊）"}, {"value", ""}},
+          {{"attribute", "说话形态（有人遇到难事）"}, {"value", "先安慰，句子放慢，带句号"}}}}}
+        .dump();
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    ASSERT_TRUE(report.ran);
+    ASSERT_EQ(harness.users.size(), 1u);
+    const std::string &prompt = harness.users.front();
+    EXPECT_NE(prompt.find("常玩的游戏：原神\n"), std::string::npos);
+    EXPECT_NE(prompt.find("说话形态（平时闲聊）：（已记过；照这次现场重新写）\n"), std::string::npos);
+    EXPECT_EQ(prompt.find("短句，句尾不加句号"), std::string::npos) << "旧值不给她看";
+    EXPECT_EQ(report.cardWritten, 1u);
+    EXPECT_EQ(report.rejected, 0u) << "忽略的不算挡掉";
+    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)),
+              "常玩的游戏：原神\n说话形态（平时闲聊）：短句，句尾不加句号\n说话形态（有人遇到难事）：先安慰，句子放慢，带句号");
 }
 
 // 没接群卡：模型给了 group_card 也不写，不算挡掉；读法与认识照常
@@ -1350,6 +1641,8 @@ TEST(ReflectionTest, GroupCardSectionOffersNamesOtherGroupsUse)
     Harness harness;
     harness.service.setGroupCards(&harness.groupFacts.cards);
     ASSERT_TRUE(harness.groupFacts.cards.write(kGroup + 1, "常玩的游戏", "原神").ok);
+    // 别的群的说话形态不列（ADR-044）：场合名不跨群统一；这个群没有说话形态时提示里一点都不出现
+    ASSERT_TRUE(harness.groupFacts.cards.write(kGroup + 1, "说话形态（平时闲聊）", "短句").ok);
     const std::string id = harness.typicalExperience();
     harness.reply = okOutput(id);
     ASSERT_TRUE(harness.service.runNow(kGroup, true).ran);
@@ -1358,6 +1651,7 @@ TEST(ReflectionTest, GroupCardSectionOffersNamesOtherGroupsUse)
                                          "别的群的群卡用过的项名（说的是同一类事就用这个名字）：常玩的游戏\n"),
               std::string::npos)
         << harness.users.front();
+    EXPECT_EQ(harness.users.front().find("说话形态"), std::string::npos);
 }
 
 TEST(ReflectionTest, AffectOffOrNoWorkerDoesNothing)
@@ -1582,6 +1876,17 @@ TEST(ReflectionParseTest, ToleratesFencesAndRejectsGarbage)
     EXPECT_EQ(fenced->changes.front().targetId, 7);
     EXPECT_EQ(fenced->changes.front().op, "strengthen") << "解析不管 op 认不认识，由账本挡";
 
+    // 说话方式（ADR-044）：add 写 kind=style 原样带出；没写 kind 仍按 habit
+    const std::optional<affect::ReflectionOutput> styled = affect::parseReflection(
+        "{\"changes\":[{\"op\":\"add\",\"kind\":\"style\","
+        "\"text\":\"当群友句尾带“（”时，我也带一个“（”\",\"search_text\":\"括号\"},"
+        "{\"op\":\"add\",\"text\":\"当有人问好时，我回一句\",\"search_text\":\"问好\"}]}",
+        error);
+    ASSERT_TRUE(styled.has_value());
+    ASSERT_EQ(styled->changes.size(), 2u);
+    EXPECT_EQ(styled->changes[0].kind, "style");
+    EXPECT_EQ(styled->changes[1].kind, "habit");
+
     // 检验（ADR-040）：编号、经历、结论原样带出；她写的 withdraw 读成 retire
     const std::optional<affect::ReflectionOutput> checked = affect::parseReflection(
         "{\"checks\":[{\"id\":3,\"decision_id\":\"d1\",\"result\":\"held\"},"
@@ -1644,4 +1949,33 @@ TEST(ReflectionParseTest, ReadingCheckGuardsIdPolarityLengthAndQuoting)
     EXPECT_FALSE(affect::checkReading(reading, ids, material, reason));
     reading.reading = "一行\n两行";
     EXPECT_FALSE(affect::checkReading(reading, ids, material, reason));
+}
+
+// 群卡的说话形态（ADR-044）：与事实各算各的条数；值为空（与群卡写入同一组 ASCII 空白）的不收，
+// 全角空格不算空；事实的空值照旧表示清掉
+TEST(ReflectionParseTest, SpeechShapeHasItsOwnBudgetAndDropsBlankValues)
+{
+    nlohmann::json card = nlohmann::json::array();
+    card.push_back({{"attribute", "常聊"}, {"value", ""}});
+    card.push_back({{"attribute", "说话形态（甲）"}, {"value", " \v\f"}});
+    card.push_back({{"attribute", "说话形态（乙）"}, {"value", "　"}});
+    for (int index = 0; index < 5; ++index)
+        card.push_back({{"attribute", "事实" + std::to_string(index)}, {"value", "有"}});
+    for (int index = 0; index < 7; ++index)
+        card.push_back({{"attribute", "说话形态（场合" + std::to_string(index) + "）"}, {"value", "短句"}});
+    std::string error;
+    const std::optional<affect::ReflectionOutput> output =
+        affect::parseReflection(nlohmann::json{{"group_card", card}}.dump(), error);
+    ASSERT_TRUE(output.has_value()) << error;
+    std::size_t facts = 0;
+    std::size_t shapes = 0;
+    for (const affect::ReflectionGroupFact &fact : output->groupCard)
+    {
+        EXPECT_NE(fact.attribute, "说话形态（甲）");
+        (isSpeechShapeAttribute(fact.attribute) ? shapes : facts) += 1;
+    }
+    EXPECT_EQ(facts, affect::ReflectionRules::kMaxGroupCardWrites);
+    EXPECT_EQ(shapes, kMaxSpeechShapeItems);
+    EXPECT_EQ(output->groupCard.front().attribute, "常聊");
+    EXPECT_EQ(output->groupCard[1].attribute, "说话形态（乙）") << "全角空格不算空";
 }

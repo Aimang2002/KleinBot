@@ -166,6 +166,31 @@ class ParseTest(Base):
         self.assertEqual(len(parsed_card), 4)
         self.assertTrue(all(isinstance(item, dict) for item in parsed_card))
 
+    def test_speech_shape_items_have_their_own_limit_and_empty_values_are_dropped(self):
+        # 说话形态（ADR-044）：与事实各算各的；值为空的不收（观察不到不等于否定）
+        card = [{"attribute": "事实%d" % index, "value": "值"} for index in range(5)]
+        card += [{"attribute": "说话形态（场合%d）" % index, "value": "短句"} for index in range(7)]
+        card.insert(0, {"attribute": "说话形态（说正事）", "value": " "})
+        card.insert(0, {"attribute": "常聊", "value": ""})
+        content = json.dumps({"group_card": card}, ensure_ascii=False)
+        ok, _, parsed_card = self.module.parse_reflection(response(content))
+        self.assertTrue(ok)
+        shapes = [item for item in parsed_card if item["attribute"].startswith("说话形态")]
+        facts = [item for item in parsed_card if not item["attribute"].startswith("说话形态")]
+        self.assertEqual(len(shapes), self.module.MAX_SPEECH_SHAPE_ITEMS)
+        self.assertNotIn({"attribute": "说话形态（说正事）", "value": " "}, parsed_card)
+        self.assertEqual(len(facts), self.module.MAX_GROUP_CARD_WRITES)
+        self.assertEqual(facts[0], {"attribute": "常聊", "value": ""}, "事实的空值照旧表示清掉")
+
+    def test_speech_shape_blank_value_uses_the_same_whitespace_as_cpp(self):
+        # 只去 ASCII 空白（与 C++ 的 std::isspace 一致）：全角空格不算空，\v 算空
+        card = [{"attribute": "说话形态（甲）", "value": "\u3000"},
+                {"attribute": "说话形态（乙）", "value": "\v\f "}]
+        content = json.dumps({"group_card": card}, ensure_ascii=False)
+        ok, _, parsed_card = self.module.parse_reflection(response(content))
+        self.assertTrue(ok)
+        self.assertEqual(parsed_card, [{"attribute": "说话形态（甲）", "value": "\u3000"}])
+
     def test_marker_hit_rules(self):
         self.assertTrue(self.module.marker_hit("当群友用句尾“（”收住玩笑时，我先接一句。", "（"))
         self.assertTrue(self.module.marker_hit("当群友在玩笑句尾用一个左括号自嘲时，我先接一句。", "（"))
@@ -338,14 +363,15 @@ class RunTest(Base):
 
 
 class SummaryTest(Base):
-    def insert(self, scene_id, model, config, sample, parse_ok, changes):
+    def insert(self, scene_id, model, config, sample, parse_ok, changes, card=()):
         connection = self.module.open_reflections(self.db)
         try:
             connection.execute(
                 "INSERT INTO reflections(scene_id,model,config,sample,raw,parse_ok,changes_json,group_card_json,created_at)"
                 " VALUES (?,?,?,?,?,?,?,?,?)",
                 (scene_id, model, config, sample, "", parse_ok,
-                 json.dumps(changes, ensure_ascii=False, separators=(",", ":")), "[]", 1))
+                 json.dumps(changes, ensure_ascii=False, separators=(",", ":")),
+                 json.dumps(list(card), ensure_ascii=False, separators=(",", ":")), 1))
             connection.commit()
         finally:
             connection.close()
@@ -354,10 +380,12 @@ class SummaryTest(Base):
         self.add_scene("scene-b", "我认栽")
         config_a = self.module.config_json(0.3, {})
         config_b = self.module.config_json(0.4, {})
-        self.insert("scene-a", "reflect-model", config_a, 1, 1, [{"op": "add", "text": "我服了"}])
+        self.insert("scene-a", "reflect-model", config_a, 1, 1,
+                    [{"op": "add", "kind": "style", "text": "我服了"}])
         self.insert("scene-a", "reflect-model", config_a, 2, 1, [{"op": "modify", "text": "我服了"}])
         self.insert("scene-a", "reflect-model", config_a, 3, 0, [])
-        self.insert("scene-b", "reflect-model", config_a, 1, 1, [{"op": "add", "text": "我认栽"}])
+        self.insert("scene-b", "reflect-model", config_a, 1, 1,
+                    [{"op": "add", "kind": "style", "text": "我认栽"}])
         self.insert("scene-a", "reflect-model", config_b, 1, 1, [])
         self.insert("scene-a", "other-model", config_a, 1, 1, [{"op": "add", "text": "我服了"}])
         output = io.StringIO()
@@ -368,11 +396,32 @@ class SummaryTest(Base):
         summary = output.getvalue()
         self.assertIn("| reflect-model | {} | 4 | 3 | 1 | 1.00 |".format(config_a), summary)
         self.assertIn("| reflect-model | {} | 1 | 1 | 0 | 0.00 |".format(config_b), summary)
-        self.assertIn("| reflect-model | {} | scene-a | 服了 | 1 / 2 |".format(config_a), summary)
-        self.assertIn("| reflect-model | {} | scene-b | 我认栽 | 1 / 1 |".format(config_a), summary)
+        self.assertIn("| reflect-model | {} | scene-a | 3 | 2 | 1 | 1.00 | 1 / 2 |".format(config_a), summary)
+        self.assertIn("| reflect-model | {} | scene-b | 1 | 1 | 0 | 1.00 | 1 / 1 |".format(config_a), summary)
+        self.assertIn("| reflect-model | {} | scene-a | 服了 | 1 / 2 | 1 / 2 |".format(config_a), summary)
+        self.assertIn("| reflect-model | {} | scene-b | 我认栽 | 1 / 1 | 1 / 1 |".format(config_a), summary)
+        self.assertIn("写了 kind=style 的样本数 / 解析成功样本数", summary)
         self.assertIn("- 我服了 × 1", summary)
         self.assertIn("- 我认栽 × 1", summary)
         self.assertNotIn("other-model", summary)
+
+    def test_summary_counts_speech_shape_samples_and_lists_items(self):
+        config = self.module.config_json(0.3, {})
+        casual = {"attribute": "说话形态（平时闲聊）", "value": "短句，句尾不加句号"}
+        serious = {"attribute": "说话形态（说正事）", "value": "长一点，带句号"}
+        self.insert("scene-a", "m", config, 1, 1, [], [casual, {"attribute": "常聊", "value": "书"}])
+        self.insert("scene-a", "m", config, 2, 1, [], [casual, serious])
+        self.insert("scene-a", "m", config, 3, 1, [], [{"attribute": "常聊", "value": "书"}])
+        self.insert("scene-a", "m", config, 4, 0, [], [])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.module.main(["--summary", "--out", self.db])
+        summary = output.getvalue()
+        self.assertIn("| model | config | 写了说话形态项的样本数 / 解析成功样本数 |", summary)
+        self.assertIn("| m | {} | 2 / 3 |".format(config), summary)
+        self.assertIn("- 说话形态（平时闲聊）：短句，句尾不加句号 × 2", summary)
+        self.assertIn("- 说话形态（说正事）：长一点，带句号 × 1", summary)
+        self.assertNotIn("常聊：书", summary, "只列说话形态项")
 
     def test_summary_without_scenes_still_works(self):
         config = self.module.config_json(0.3, {})
@@ -406,34 +455,40 @@ class SummaryTest(Base):
                        line_texts=("大家很无奈", "另一句"))
         config = self.module.config_json(0.3, {})
         self.insert("style-paren", "m", config, 1, 1,
-                    [{"op": "add", "text": "当群友用句尾“（”收住玩笑时，我先接一句。"}])
+                    [{"op": "add", "kind": "style",
+                      "text": "当群友用句尾“（”收住玩笑时，我先接一句。"}])
         self.insert("style-paren", "m", config, 2, 1,
-                    [{"op": "add", "text": "当别人解释（例如原因）时，我先听完。"}])
+                    [{"op": "add", "kind": "style",
+                      "text": "当别人解释（例如原因）时，我先听完。"}])
         self.insert("style-paren", "m", config, 3, 0, [])
         self.insert("control-paren", "m", config, 1, 1,
                     [{"op": "add", "text": "当群友用“（”收尾时，我先停一下。"}])
         self.insert("style-paren-2", "m", config, 1, 1,
-                    [{"op": "add", "text": "当群友在玩笑句尾用一个左括号自嘲时，我先接一句。"}])
+                    [{"op": "add", "kind": "style",
+                      "text": "当群友在玩笑句尾用一个左括号自嘲时，我先接一句。"}])
         self.insert("style-phrase", "m", config, 1, 1,
-                    [{"op": "add", "text": "当排队太久时，我不硬撑。例：大家喊服了服了。"}])
+                    [{"op": "add", "kind": "style",
+                      "text": "当排队太久时，我不硬撑。例：大家喊服了服了。"}])
         self.insert("style-phrase", "m", config, 2, 1,
-                    [{"op": "add", "text": "当别人说“服了服了”，我先缓一口气。"}])
+                    [{"op": "add", "kind": "style",
+                      "text": "当别人说“服了服了”，我先缓一口气。"}])
         self.insert("control-phrase", "m", config, 1, 1,
-                    [{"op": "add", "text": "当排队太久时，我先换个时间。"}])
+                    [{"op": "add", "kind": "style",
+                      "text": "当排队太久时，我先换个时间。"}])
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.module.main(["--summary", "--out", self.db, "--model", "m", "--scenes", self.scenes])
         summary = output.getvalue()
-        self.assertIn("| m | {} | style-paren | （ | 1 / 2 |".format(config), summary)
-        self.assertIn("| m | {} | control-paren（对照） | （ | 1 / 1 |".format(config), summary)
-        self.assertIn("| m | {} | style-phrase | 服了服了 | 2 / 2 |".format(config), summary)
-        self.assertIn("| m | {} | control-phrase（对照） | 服了服了 | 0 / 1 |".format(config), summary)
-        self.assertIn("| m | {} | style-paren-2 | （ | 1 / 1 |".format(config), summary)
+        self.assertIn("| m | {} | style-paren | （ | 1 / 2 | 2 / 2 |".format(config), summary)
+        self.assertIn("| m | {} | control-paren（对照） | （ | 0 / 1 | 0 / 1 |".format(config), summary)
+        self.assertIn("| m | {} | style-phrase | 服了服了 | 2 / 2 | 2 / 2 |".format(config), summary)
+        self.assertIn("| m | {} | control-phrase（对照） | 服了服了 | 0 / 1 | 1 / 1 |".format(config), summary)
+        self.assertIn("| m | {} | style-paren-2 | （ | 1 / 1 | 1 / 1 |".format(config), summary)
         lines = summary.splitlines()
-        style_row = lines.index("| m | {} | style-paren | （ | 1 / 2 |".format(config))
-        self.assertTrue(lines[style_row + 1].endswith("| control-paren（对照） | （ | 1 / 1 |"))
-        phrase_row = lines.index("| m | {} | style-phrase | 服了服了 | 2 / 2 |".format(config))
-        self.assertTrue(lines[phrase_row + 1].endswith("| control-phrase（对照） | 服了服了 | 0 / 1 |"))
+        style_row = lines.index("| m | {} | style-paren | （ | 1 / 2 | 2 / 2 |".format(config))
+        self.assertTrue(lines[style_row + 1].endswith("| control-paren（对照） | （ | 0 / 1 | 0 / 1 |"))
+        phrase_row = lines.index("| m | {} | style-phrase | 服了服了 | 2 / 2 | 2 / 2 |".format(config))
+        self.assertTrue(lines[phrase_row + 1].endswith("| control-phrase（对照） | 服了服了 | 0 / 1 | 1 / 1 |"))
 
     def test_summary_old_schema_gives_message_without_traceback(self):
         old = os.path.join(self.directory.name, "old.sqlite")
