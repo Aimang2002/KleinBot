@@ -67,6 +67,15 @@ class DecisionStore;
 class DeployerFacts;
 class KnowledgeLedger;
 
+// 群卡的一项说话形态有没有足够的证据（ADR-044 原则二：证据到哪一层就记到哪一层），两步都过才写：
+// 1. 材料够不够：群友的文字消息（按 messageKey 去重，只有图片、表情等占位的不算，见 hasWordsBesideLabels）
+//    至少 ReflectionRules::kMinShapeEvidenceTexts 条，且来自至少 KnowledgeGuard::kStyleMinSpeakers 个群友
+//    （与标记的多人证据同一个数），否则看不出大家通常怎么说话；
+// 2. 几个人在用：值里用引号括起的每个标记都通过 KnowledgeGuard::markersHeard（与说话方式同一个核对）。
+// utterances 没有值（不知道是谁说的：ADR-044 之前存下的学习积压）时两步都核对不了，不通过。不通过时 reason 写一句中文原因
+bool speechShapeHeard(const std::string &value, const std::optional<std::vector<KnowledgeUtterance>> &utterances,
+                      std::string &reason);
+
 // 每群的进度（perception_meta 里的 JSON）
 struct ReflectionProgress
 {
@@ -254,8 +263,8 @@ private:
         std::string userPrompt;
         std::vector<std::string> decisionIds;
         std::vector<std::string> material; // 全部现场原文：挡照抄用
-        // 材料里群友说的话，带说话人、按消息去重（说话方式的证据，ADR-044）。没有值 = 升级前存下的学习积压，
-        // 不知道是谁说的：那次重发写的说话方式一条都不收，其余照旧
+        // 材料里群友说的话，带说话人、按消息去重（说话方式与说话形态的证据，ADR-044）。没有值 = ADR-044 之前存下的学习积压，
+        // 不知道是谁说的：那次重发写的说话方式与群卡的说话形态一条都不收，其余照旧
         std::optional<std::vector<KnowledgeUtterance>> utterances;
         std::vector<std::string> nicknames;
         std::set<std::uint64_t> presentUsers;

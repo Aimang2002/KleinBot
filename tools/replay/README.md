@@ -312,7 +312,8 @@ python3 scripts/affect_eval/reflect_probe.py --out ~/klein-eval/replay.sqlite \
 逐条列出每条 `op=add` 的 `text`（去重计数）。群卡的说话形态（ADR-044，`attribute` 以“说话形态”开头
 的项）另有一张表：按 `model + config` 报“写了说话形态项的样本数 / 解析成功样本数”，并在每个场景下
 列出各项的 `attribute：value`（去重计数）。解析与线上一致：群卡的事实至多 4 项，说话形态另算、至多
-6 项，说话形态的 `value` 为空的不收。
+6 项，说话形态的 `value` 为空的不收。探针不做多人证据与材料量的核对（线上由 `speechShapeHeard` 做，
+ADR-044），所以用它看说话形态时，会看到线上会被挡掉的项。
 给 `--scenes` 时，对 `expect.marker` 非空的题另报“kind=style 的 add 正文含 marker 的样本数 / parse 成功
 样本数”，并另列“写了 kind=style 的样本数 / 解析成功样本数”；`expect.baseline_marker` 非空的对照题
 用同样的统计，并与对应题并排输出。对照优先

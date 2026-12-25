@@ -282,6 +282,14 @@ struct Harness
         return id;
     }
 
+    // 群友再聊几句（阿青、老余轮着说，都在经历的现场里）：说话形态要有足够的文字材料才写（ADR-044）
+    void chatter(std::size_t count)
+    {
+        for (std::size_t index = 0; index < count; ++index)
+            say(index % 2 == 0 ? kAqing : kLaoyu, index % 2 == 0 ? "阿青" : "老余",
+                "闲聊第 " + std::to_string(index) + " 句", now - 40 * kMinute + static_cast<std::int64_t>(index));
+    }
+
     // 一次典型的经历：她 10:00 说了一句，之后两人接话，10:05 判定器写了当场察觉；现在是 11:00
     std::string typicalExperience()
     {
@@ -372,7 +380,13 @@ TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
               std::string::npos);
     EXPECT_NE(system.find("并用引号“”括起，引号里不超过 7 个字（这不算照抄现场原文）"), std::string::npos);
     EXPECT_NE(system.find("值里提到具体的词或符号时用引号“”括起，而且得是几个人都在用的；"), std::string::npos);
-    EXPECT_NE(system.find("- 群卡里专门记这个群的“说话形态”："), std::string::npos);
+    // 说话形态那一条整条核对：场合是在干什么、什么气氛，不是话题；材料太少就不写。旧的那一条不在
+    EXPECT_NE(system.find(
+                  "\n- 群卡里专门记这个群的“说话形态”：这个群的人整体怎么说话——一句话大概多长、句尾加不加标点、是不是同一个人常把话拆成几条连着发、客气还是随意、玩笑和尺度开到哪、大家怎么起哄接话。说话形态跟着场合变，所以按场合分开记，一种场合一项，attribute 写成“说话形态（<什么场合>）”。场合指的是大家当时在干什么、是什么气氛（比如平时闲聊、起哄玩梗、认真讨论、商量办事、有人遇到难事），不是聊的话题：话题换了、气氛和说话的样子没变，就还是同一个场合。“这个群的群卡”里已经有的场合，名字照用；这次看到的场合，说话的样子和已有的某一种差不多就归进那一种，确实是另一种样子（比如平时闲聊是短句连发，认真讨论时句子变长、变完整）才起新名字。内容写这个群在这种场合通常怎么说话，照现场里看得见的写，但不是记这一段发生了什么；这一段消息太少、太冷清，看不出大家通常怎么说话时，就不写这一项。已有的内容不给你看，免得照着旧的写；这次现场里没出现的场合不要动，不要输出那一项。值里提到具体的词或符号时用引号“”括起，而且得是几个人都在用的；写的是对这个群的描述，不是她的做法；每项一行、不超过 40 个字。\n"),
+              std::string::npos);
+    EXPECT_EQ(system.find("说话形态是跟着场合变的，所以按场合分开记"), std::string::npos);
+    EXPECT_EQ(system.find("例如平时闲聊、说正事、有人遇到难事；这次现场里看到几种场合就写几种"), std::string::npos);
+    EXPECT_EQ(system.find("内容照这次现场重新写（已有的内容不给你看，免得照着旧的写）"), std::string::npos);
     EXPECT_LT(system.find("- 先看“这个群的群卡”里已有的项"), system.find("- 群卡里专门记这个群的“说话形态”："));
 }
 
@@ -474,7 +488,7 @@ TEST(ReflectionTest, StyleUsedByOnlyOnePersonIsNotLearned)
     EXPECT_TRUE(harness.ledger.query({}).empty());
 }
 
-// 升级前存下的学习积压没有说话人：重发时说话方式核对不了、不收，同一次的其余改动照旧
+// ADR-044 之前存下的学习积压没有说话人：重发时说话方式核对不了、不收，同一次的其余改动照旧
 TEST(ReflectionTest, ReplayedBacklogWithoutSpeakersRejectsStyleButKeepsTheRest)
 {
     Harness harness;
@@ -565,6 +579,7 @@ TEST(ReflectionTest, SpeechShapeQuotedWordsNeedSeveralPeople)
         const std::string id = harness.typicalExperience();
         for (int index = 0; index < 5; ++index)
             harness.say(kAqing, "阿青", "第 " + std::to_string(index) + " 句喵~", harness.now - kHour + (4 + index) * kMinute);
+        harness.chatter(10);
         harness.reply = nlohmann::json{{"readings", nlohmann::json::array()}, {"group_card", card}}.dump();
         const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
         ASSERT_TRUE(report.ran);
@@ -581,6 +596,7 @@ TEST(ReflectionTest, SpeechShapeQuotedWordsNeedSeveralPeople)
         harness.say(kAqing, "阿青", "好耶喵~", harness.now - kHour + 4 * kMinute);
         harness.say(kLaoyu, "老余", "下班了喵~", harness.now - kHour + 6 * kMinute);
         harness.say(kAqing, "阿青", "吃饭去喵~", harness.now - kHour + 7 * kMinute);
+        harness.chatter(10);
         harness.reply = nlohmann::json{{"readings", nlohmann::json::array()}, {"group_card", card}}.dump();
         const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
         EXPECT_EQ(report.cardWritten, 2u);
@@ -593,6 +609,7 @@ TEST(ReflectionTest, SpeechShapeQuotedWordsNeedSeveralPeople)
         harness.typicalExperience();
         for (int index = 0; index < 3; ++index)
             harness.say(kAqing, "阿青", "第 " + std::to_string(index) + " 句嗷呜", harness.now - kHour + (4 + index) * kMinute);
+        harness.chatter(10);
         harness.reply = nlohmann::json{{"readings", nlohmann::json::array()},
                                        {"group_card",
                                         {{{"attribute", "说话形态（平时闲聊）"}, {"value", "句子短。例：“嗷呜”"}}}}}
@@ -604,8 +621,8 @@ TEST(ReflectionTest, SpeechShapeQuotedWordsNeedSeveralPeople)
     }
 }
 
-// 升级前存下的积压没有说话人：带标记的说话形态项核对不了、不写，不带标记的照写
-TEST(ReflectionTest, ReplayedBacklogWithoutSpeakersSkipsQuotedSpeechShape)
+// ADR-044 之前存下的积压没有说话人：数不出群友说了几句、也核对不了标记，说话形态项一律不写；普通事实项照写
+TEST(ReflectionTest, ReplayedBacklogWithoutSpeakersSkipsSpeechShape)
 {
     Harness harness;
     harness.service.setGroupCards(&harness.groupFacts.cards);
@@ -624,13 +641,154 @@ TEST(ReflectionTest, ReplayedBacklogWithoutSpeakersSkipsQuotedSpeechShape)
         {"readings", nlohmann::json::array()},
         {"group_card",
          {{{"attribute", "说话形态（平时闲聊）"}, {"value", "句子短，常带“喵~”收尾"}},
-          {{"attribute", "说话形态（说正事）"}, {"value", "句子长一点，带句号"}}}}}
+          {{"attribute", "说话形态（说正事）"}, {"value", "句子长一点，带句号"}},
+          {{"attribute", "常聊的话题"}, {"value", "加班"}}}}}
                         .dump();
     const affect::ReflectionReport replayed = harness.service.replayDue();
     ASSERT_TRUE(replayed.ran) << replayed.skipped;
     EXPECT_EQ(replayed.cardWritten, 1u);
-    EXPECT_EQ(replayed.rejected, 1u);
-    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)), "说话形态（说正事）：句子长一点，带句号");
+    EXPECT_EQ(replayed.rejected, 2u);
+    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)), "常聊的话题：加班");
+}
+
+// 证据到哪一层记到哪一层的另一面（ADR-044）：群友的文字消息不足 kMinShapeEvidenceTexts 条时，看不出大家通常
+// 怎么说话，这次回想不改写说话形态、已有的值不动；够 10 条就照写。普通事实项与认识不受影响，冻结与否都一样
+TEST(ReflectionTest, SpeechShapeNeedsEnoughTextFromTheGroup)
+{
+    EXPECT_EQ(affect::ReflectionRules::kMinShapeEvidenceTexts, 10u);
+    for (const bool frozen : {false, true})
+        for (const std::size_t texts : {std::size_t{9}, std::size_t{10}})
+        {
+            SCOPED_TRACE(std::to_string(texts) + (frozen ? " 条，冻结" : " 条"));
+            Harness harness;
+            harness.service.setLearningFrozen(frozen);
+            harness.service.setGroupCards(&harness.groupFacts.cards);
+            ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "说话形态（平时闲聊）", "短句，句尾不加句号").ok);
+            const std::string id = harness.typicalExperience(); // 她那句之后群友有 2 条文字
+            harness.chatter(texts - 2);
+            nlohmann::json output = nlohmann::json::parse(okOutput(id));
+            output["group_card"] = {{{"attribute", "说话形态（平时闲聊）"}, {"value", "消息稀疏，没人接话"}},
+                                    {{"attribute", "说话形态（认真讨论）"}, {"value", "句子长一点，带句号"}},
+                                    {{"attribute", "常聊的话题"}, {"value", "加班"}}};
+            harness.reply = output.dump();
+            const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+            ASSERT_TRUE(report.ran);
+            EXPECT_EQ(report.readings, 1u);
+            EXPECT_EQ(report.written, frozen ? 0u : 1u) << "认识不受门槛影响";
+            EXPECT_EQ(report.cardWritten, texts < 10 ? 1u : 3u);
+            EXPECT_EQ(report.rejected, texts < 10 ? 2u : 0u) << "没写的说话形态逐项计入挡掉";
+            EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)),
+                      texts < 10 ? "常聊的话题：加班\n说话形态（平时闲聊）：短句，句尾不加句号"
+                                 : "常聊的话题：加班\n说话形态（平时闲聊）：消息稀疏，没人接话\n"
+                                   "说话形态（认真讨论）：句子长一点，带句号");
+        }
+}
+
+// 数的是群友的文字消息：她自己的话、只有图片表情卡片这类占位的消息不算；同一条被几次经历的现场装进来只算一条
+TEST(ReflectionTest, SpeechShapeEvidenceCountsDistinctTextsFromOthers)
+{
+    for (const bool enough : {false, true})
+    {
+        SCOPED_TRACE(enough ? "10 条" : "9 条");
+        Harness harness;
+        harness.service.setGroupCards(&harness.groupFacts.cards);
+        harness.typicalExperience();
+        harness.speak("那早点睡", harness.now - kHour + 90); // 第二次经历：后面的现场两次都装
+        harness.chatter(7);
+        const std::vector<std::string> labels{"[图片]", "[image asset_id=gimg_1 source=inbound | 截图：[公告 几行字]",
+                                              "[表情 狗头] [表情 face:14]", "[卡片 [小程序]一个视频]", "[语音]",
+                                              "[视频]", "[文件 a[1].png]", "[合并转发]", "[非文本消息]", "[@Klein]"};
+        for (std::size_t index = 0; index < labels.size(); ++index)
+            harness.say(kLaoyu, "老余", labels[index], harness.now - 38 * kMinute + static_cast<std::int64_t>(index));
+        if (enough)
+            harness.say(kLaoyu, "老余", "看这个 [图片]", harness.now - 37 * kMinute);
+        harness.reply = nlohmann::json{
+            {"readings", nlohmann::json::array()},
+            {"group_card", {{{"attribute", "说话形态（平时闲聊）"}, {"value", "短句，句尾不加句号"}}}}}
+                            .dump();
+        const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+        ASSERT_TRUE(report.ran);
+        EXPECT_EQ(report.experiences, 2u);
+        EXPECT_EQ(report.cardWritten, enough ? 1u : 0u);
+        EXPECT_EQ(report.rejected, enough ? 0u : 1u);
+    }
+}
+
+// 一个人的说法不算群的：值里没有引号标记时，10 条文字全出自一个人也不写；两个人合计 10 条就写
+TEST(ReflectionTest, SpeechShapeNeedsMoreThanOneSpeaker)
+{
+    for (const bool several : {false, true})
+    {
+        SCOPED_TRACE(several ? "两个人" : "一个人");
+        Harness harness;
+        harness.service.setGroupCards(&harness.groupFacts.cards);
+        harness.speak("辛苦了", harness.now - kHour);
+        for (int index = 0; index < 9; ++index)
+            harness.say(kAqing, "阿青", "第 " + std::to_string(index) + " 句", harness.now - 50 * kMinute + index);
+        harness.say(several ? kLaoyu : kAqing, several ? "老余" : "阿青", "最后一句", harness.now - 49 * kMinute);
+        harness.say(kLaoyu, "老余", "[图片]", harness.now - 48 * kMinute); // 只发了图的人不算在说
+        harness.reply = nlohmann::json{
+            {"readings", nlohmann::json::array()},
+            {"group_card", {{{"attribute", "说话形态（平时闲聊）"}, {"value", "短句，句尾不加句号"}}}}}
+                            .dump();
+        const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+        ASSERT_TRUE(report.ran);
+        EXPECT_EQ(report.cardWritten, several ? 1u : 0u);
+        EXPECT_EQ(report.rejected, several ? 0u : 1u);
+    }
+}
+
+// 说话人随学习积压一起存下：存下时材料够（两个人、10 条文字），重发时说话形态照常写入
+TEST(ReflectionTest, ReplayedBacklogWithEnoughTextWritesSpeechShape)
+{
+    Harness harness;
+    harness.service.setGroupCards(&harness.groupFacts.cards);
+    LearningBacklog backlog(harness.directory.path() + "/backlog.db", [&harness] { return harness.now; });
+    harness.service.setBacklog(&backlog);
+    harness.typicalExperience();
+    harness.chatter(8);
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    harness.reply = nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"group_card", {{{"attribute", "说话形态（平时闲聊）"}, {"value", "短句，句尾不加句号"}}}}}
+                        .dump();
+    const affect::ReflectionReport replayed = harness.service.replayDue();
+    ASSERT_TRUE(replayed.ran) << replayed.skipped;
+    EXPECT_EQ(replayed.cardWritten, 1u);
+    EXPECT_EQ(replayed.rejected, 0u);
+    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)), "说话形态（平时闲聊）：短句，句尾不加句号");
+}
+
+// 两步证据的先后与原因：没有说话人、材料太少、只有一个人在说、标记只有一个人用
+TEST(ReflectionTest, SpeechShapeHeardSaysWhy)
+{
+    std::string reason;
+    EXPECT_FALSE(affect::speechShapeHeard("短句", std::nullopt, reason));
+    EXPECT_EQ(reason, "不知道材料里的话是谁说的，说话形态核对不了");
+
+    std::vector<affect::KnowledgeUtterance> heard;
+    for (int index = 0; index < 9; ++index)
+        heard.push_back({"seq:" + std::to_string(index), index % 2 == 0 ? kAqing : kLaoyu, "好耶"});
+    heard.push_back(heard.back()); // 同一条
+    heard.push_back({"seq:unknown", 0, "好耶"}); // 不知道是谁说的：不计条数
+    reason.clear();
+    EXPECT_FALSE(affect::speechShapeHeard("常说“好耶”", heard, reason));
+    EXPECT_EQ(reason, "材料里群友的文字消息只有 9 条，不足 10 条，看不出大家通常怎么说话");
+
+    heard.push_back({"seq:9", kAqing, "收工喵~"});
+    reason.clear();
+    EXPECT_TRUE(affect::speechShapeHeard("常说“好耶”", heard, reason)) << reason;
+    EXPECT_TRUE(reason.empty());
+    EXPECT_FALSE(affect::speechShapeHeard("常带“喵~”收尾", heard, reason));
+    EXPECT_NE(reason.find("“喵~”只有一个人说"), std::string::npos);
+
+    for (affect::KnowledgeUtterance &utterance : heard)
+        if (utterance.speaker != 0) // 不知道是谁说的那条也不计人
+            utterance.speaker = kAqing;
+    EXPECT_FALSE(affect::speechShapeHeard("短句", heard, reason));
+    EXPECT_EQ(reason, "材料里的文字消息只有 1 个群友在说，不足 2 个，不算这个群的说话形态");
 }
 
 TEST(ReflectionTest, DropsInvalidReadingsAndChangesButKeepsTheRest)
@@ -893,6 +1051,7 @@ TEST(ReflectionTest, FrozenLearningKeepsReadingsAndGroupCardButLeavesTheLedgerAl
     harness.say(kAqing, "阿青", "今天又加班到十点", harness.now - kHour);
     const std::string id = harness.speakUsing("辛苦了，先吃口热的", harness.now - kHour + kMinute, {habit}, {});
     harness.say(kLaoyu, "老余", "加班狗抱团取暖才是正经事", harness.now - kHour + 2 * kMinute);
+    harness.chatter(9);
     const std::size_t entriesBefore = harness.ledger.query({}).size();
     const std::size_t historyBefore = harness.ledger.history(habit).size();
     const std::size_t feedbackBefore = harness.store.feedbackFor(id).size();
@@ -1335,6 +1494,7 @@ TEST(ReflectionTest, SpeechShapeItemsShowOnlyTheirNamesAndEmptyValuesAreIgnored)
     ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "常玩的游戏", "原神").ok);
     ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "说话形态（平时闲聊）", "短句，句尾不加句号").ok);
     harness.typicalExperience();
+    harness.chatter(8);
     harness.reply = nlohmann::json{
         {"readings", nlohmann::json::array()},
         {"group_card",

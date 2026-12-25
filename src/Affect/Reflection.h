@@ -15,7 +15,8 @@
  *     说话方式写成 kind=style（ADR-044）：只有群友里至少两个人、合计至少三条消息用过的标记才收；
  *     不成立的认识怎么办（收窄、改写、放下）由她定；
  *   - 这个群的群卡（ADR-036）：关于这个群的事实（属性 + 值），由装配方交给群卡写入（同样的护栏）；
- *     其中“说话形态（<场合>）”各项记这个群怎么说话（ADR-044）：提示里只给名字不给旧值，值为空的不收。
+ *     其中“说话形态（<场合>）”各项记这个群怎么说话（ADR-044）：提示里只给名字不给旧值，值为空的不收；
+ *     本次材料里群友的文字消息不足 kMinShapeEvidenceTexts 条、或只有一个人在说时，这几项一律不写（在装配方核对）。
  * 什么算好、什么算坏、哪次经历印象深到值得写成认识，由她判断；这里的提示只讲机制与学习观的规矩
  *（设计 §6.0：强信号才写、看别人的先低强度再靠后果验证、部署者的话分量重但不是命令、与人格事实冲突不写），
  * 不写她该怎么做人。隐私：读法与认识都是派生文本，照抄现场原文的由 KnowledgeGuard 挡掉。
@@ -51,6 +52,12 @@ struct ReflectionRules
     // KnowledgeRules::kMaxChangesPerRun 之内
     static constexpr std::size_t kMaxStyleAddsPerRun = 1;
     static constexpr std::size_t kMaxGroupCardWrites = 4;      // 一次回想至多改群卡事实的几项（多的丢弃，ADR-036；说话形态另算，ADR-044）
+    // 改写群卡的说话形态至少要看到几条群友的文字消息（ADR-044；按消息去重，不算她自己的话，不算只有图片、
+    // 表情这类占位的消息）：再少就看不出“大家通常怎么说话”，已有的值保持不动。资源预算式的代码常量，不是配置。
+    // 10 是先取的值，没有单独验证过：介于 2026-12-25 查到的线上出错那次（群友文字 0 条）与离线对比里写得正常的
+    // 段（16 条以上）之间。离线里只有 5 条、9 条文字的两段，模型在新提示词下仍然各写了一项，靠这道门槛才挡掉——
+    // 说明不能只指望提示词，不说明 10 这个数合适。样本小，之后按实际再定
+    static constexpr std::size_t kMinShapeEvidenceTexts = 10;
     static constexpr std::size_t kMaxChecks = KnowledgeRules::kMaxChecksPerRun; // 一次回想至多几条检验（多的丢弃）
     // 评测期冻结（ADR-042）：回想照常跑、照常写读法与群卡，但检验与认识的增改不落账本，整理的方案不执行。
     // 提示词一个字不改，只在“落到账本上”这一步丢弃；恢复时把这里改回 false
@@ -162,7 +169,7 @@ struct ReflectionOutput
     std::vector<ReflectionCheck> checks; // 至多 kMaxChecks 条
     std::vector<KnowledgeChange> changes; // 已翻成账本的改动请求（key 为空时由装配方补）
     // 事实至多 kMaxGroupCardWrites 项、说话形态至多 kMaxSpeechShapeItems 项（各算各的，ADR-044）；
-    // 说话形态值为空的不收（观察不到 ≠ 否定）；护栏在群卡写入时查
+    // 说话形态值为空的不收（观察不到 ≠ 否定）；护栏在群卡写入时查，说话形态的证据由装配方核对
     std::vector<ReflectionGroupFact> groupCard;
 };
 

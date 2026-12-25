@@ -88,6 +88,21 @@ std::string nonTextWord(const std::string &text)
         return {};
     return std::string(word) + (labels > 1 ? "等" : "");
 }
+
+// 从 open 处的“[”起，配对的“]”之后的位置；配不上时退回第一个“]”，一个都没有时返回 npos
+std::size_t labelEnd(const std::string &text, std::size_t open)
+{
+    std::size_t depth = 0;
+    for (std::size_t pos = open; pos < text.size(); ++pos)
+    {
+        if (text[pos] == '[')
+            ++depth;
+        else if (text[pos] == ']' && --depth == 0)
+            return pos + 1;
+    }
+    const std::size_t close = text.find(']', open);
+    return close == std::string::npos ? close : close + 1;
+}
 } // namespace
 
 std::string replyQuoteOf(const std::string &text)
@@ -147,6 +162,28 @@ std::string replyQuoteOf(const std::string &text)
     for (const std::string &codepoint : codepoints)
         quote += codepoint;
     return "「" + quote + (longer ? "…" : "") + "」";
+}
+
+bool hasWordsBesideLabels(const std::string &text)
+{
+    std::size_t pos = 0;
+    while (pos < text.size())
+    {
+        const char byte = text[pos];
+        if (byte == ' ' || byte == '\n' || byte == '\r' || byte == '\t')
+        {
+            ++pos;
+            continue;
+        }
+        const std::size_t end = byte == '[' ? labelEnd(text, pos) : std::string::npos;
+        if (end == std::string::npos)
+            return true;
+        const std::string label = text.substr(pos, end - pos);
+        if (labelWord(label) == nullptr && !startsWith(label, "[@"))
+            return true;
+        pos = end;
+    }
+    return false;
 }
 
 GroupReplyIndex::GroupReplyIndex(const std::vector<GroupMessageRecord> &records)

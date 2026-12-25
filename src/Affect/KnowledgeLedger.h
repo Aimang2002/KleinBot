@@ -143,8 +143,8 @@ struct KnowledgeChange
     std::vector<std::int64_t> mergeFrom;
 };
 
-// 本次材料里群友说的一条话（不含她自己），带说话人：说话方式（ADR-044）的证据要数“几个人、几条不同的
-// 消息”。只在内存与学习积压的上下文里，不落账本
+// 本次材料里群友说的一条话（不含她自己），带说话人：说话方式与群卡说话形态（ADR-044）的证据要数
+// “几个人、几条不同的消息”。只在内存与学习积压的上下文里，不落账本
 struct KnowledgeUtterance
 {
     std::string messageKey;    // 这条消息是哪一条：同一条被多次装进材料只算一条
@@ -162,7 +162,7 @@ struct KnowledgeRunContext
     // 本次材料的原文（只在内存里，用来挡照抄）；教导为空
     std::vector<std::string> material;
     // 本次材料里群友说的话，带说话人（回想由装配方给；教导与整理不用）：回想写说话方式时核对“至少几个人、
-    // 几条不同的消息里用过”（ADR-044）。没有值 = 不知道是谁说的（升级前存下的学习积压），说话方式一律不收
+    // 几条不同的消息里用过”（ADR-044）。没有值 = 不知道是谁说的（ADR-044 之前存下的学习积压），说话方式一律不收
     std::optional<std::vector<KnowledgeUtterance>> utterances;
     // 本次材料里出现过的人的昵称（回想由装配方给；教导为空）：行为不挂人，写正文、检索词时不得出现（ADR-035）
     std::vector<std::string> presentNicknames;

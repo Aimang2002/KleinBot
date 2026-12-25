@@ -86,6 +86,39 @@ bool windowIntact(const std::vector<GroupMessageRecord> &records, std::int64_t a
 }
 } // namespace
 
+bool speechShapeHeard(const std::string &value, const std::optional<std::vector<KnowledgeUtterance>> &utterances,
+                      std::string &reason)
+{
+    if (!utterances)
+    {
+        reason = "不知道材料里的话是谁说的，说话形态核对不了";
+        return false;
+    }
+    std::set<std::string> texts;       // 群友的文字消息，按消息去重
+    std::set<std::uint64_t> speakers;  // 说了这些话的群友
+    for (const KnowledgeUtterance &utterance : *utterances)
+    {
+        if (utterance.speaker == 0 || !hasWordsBesideLabels(utterance.text))
+            continue;
+        texts.insert(utterance.messageKey);
+        speakers.insert(utterance.speaker);
+    }
+    if (texts.size() < ReflectionRules::kMinShapeEvidenceTexts)
+    {
+        reason = "材料里群友的文字消息只有 " + std::to_string(texts.size()) + " 条，不足 " +
+                 std::to_string(ReflectionRules::kMinShapeEvidenceTexts) + " 条，看不出大家通常怎么说话";
+        return false;
+    }
+    if (speakers.size() < KnowledgeGuard::kStyleMinSpeakers)
+    {
+        reason = "材料里的文字消息只有 " + std::to_string(speakers.size()) + " 个群友在说，不足 " +
+                 std::to_string(KnowledgeGuard::kStyleMinSpeakers) + " 个，不算这个群的说话形态";
+        return false;
+    }
+    return KnowledgeGuard::markersHeard(KnowledgeGuard::styleMarkers(value, KnowledgeGuard::MarkerSpan::Whole),
+                                        utterances, reason);
+}
+
 ReflectionService::ReflectionService(DecisionStore &store, DecisionRecorder &recorder,
                                      KnowledgeLedger &ledger, const GroupContextStore *groups,
                                      const Live<AffectOptions> &affectOptions,
@@ -491,7 +524,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     std::map<std::uint64_t, std::string> people; // 材料里出现过的群友（不含她自己）
     std::vector<std::string> material;           // 全部现场原文：挡照抄用
     std::set<std::uint64_t> presentUsers;
-    // 群友说的话带说话人（说话方式的证据，ADR-044）：同一条消息会出现在几次经历的现场里，按消息只记一次
+    // 群友说的话带说话人（说话方式与说话形态的证据，ADR-044）：同一条消息会出现在几次经历的现场里，按消息只记一次
     std::vector<KnowledgeUtterance> utterances;
     std::set<std::string> heard;
     const auto hear = [&utterances, &heard](const GroupMessageRecord &record)
@@ -907,11 +940,10 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
         for (const ReflectionGroupFact &fact : output->groupCard)
         {
             std::string reason;
-            // 说话形态（ADR-044）：值里用引号括起的词或符号，与说话方式同一个提取函数、同一个多人证据核对；
-            // 不通过的整项不写（不替它删词改写，原因写在 reason 里），没有标记的照常
+            // 说话形态（ADR-044）另要有足够的证据（材料够不够、几个人在用）；不通过的整项不写，已有的值不动
+            //（不替它删词改写，原因写在 reason 里）
             const bool heard = !isSpeechShapeAttribute(fact.attribute) ||
-                               KnowledgeGuard::markersHeard(KnowledgeGuard::styleMarkers(fact.value, KnowledgeGuard::MarkerSpan::Whole),
-                                                            prepared.utterances, reason);
+                               speechShapeHeard(fact.value, prepared.utterances, reason);
             if (heard && KnowledgeGuard::quotesMaterial(fact.attribute + fact.value, material))
                 reason = "照抄了群聊原文";
             else if (heard && KnowledgeGuard::mentionsNickname(fact.attribute + fact.value, nicknames))
@@ -1298,7 +1330,7 @@ bool ReflectionService::fromContextJson(const std::string &text, Prepared &prepa
         prepared.presentUsers = value.value("present_users", std::set<std::uint64_t>{});
         prepared.experiences = value.value("experiences", std::size_t{0});
         prepared.used = value.value("used", std::map<std::string, std::vector<std::int64_t>>{});
-        // 升级前存下的积压没有说话人：留空（不知道），说话方式核对不了，其余照旧
+        // ADR-044 之前存下的积压没有说话人：留空（不知道），说话方式与说话形态核对不了，其余照旧
         prepared.utterances.reset();
         if (const auto utterances = value.find("utterances"); utterances != value.end() && utterances->is_array())
         {

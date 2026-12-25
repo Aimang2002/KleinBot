@@ -54,6 +54,11 @@ std::string groupClock(std::int64_t timestamp);
 // 被回复消息在行里的样子：「前 12 码点…」或短词（GroupReplyIndex 建索引时用，单测可直接调）
 std::string replyQuoteOf(const std::string &text);
 
+// 这条消息去掉非文字内容的占位（图片占位符、[表情 …]、[卡片 …]、[语音] 等，与引语用同一份标签定义）和裸 @ 的
+// 记法（[@名字]）之后，还有没有文字。回想数“群友说了几句话”用（ADR-044）。标签里再套一层方括号（卡片标题、
+// 文件名里常见）时整个算标签；不认识的方括号算文字
+bool hasWordsBesideLabels(const std::string &text);
+
 // 一行群聊材料（不含行尾换行）：她自己的发言人写 bot.name + "（你）"
 std::string formatGroupLine(const BotIdentity &bot, const GroupMessageRecord &record,
                             const GroupReplyIndex &replies);

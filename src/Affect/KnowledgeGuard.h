@@ -13,7 +13,7 @@
  *   没有就不收；对已有条目的改动按那一条自己的 kind 选规则（由 KnowledgeLedger::apply 换好再交来）。
  *   回想写说话方式时，每个标记都要在本次材料里至少 kStyleMinSpeakers 个不同的群友（不含她自己）、合计至少
  *   kStyleMinMessages 条不同的消息里出现过（证据到哪一层就记到哪一层：一个人的说法不算群里的）；不知道材料
- *   是谁说的（旧的学习积压）就核对不了，不收。教导不核对群聊证据。照抄检查：先与 habit 同一条规则查原文，
+ *   是谁说的（ADR-044 之前存下的学习积压，没有说话人）就核对不了，不收。教导不核对群聊证据。照抄检查：先与 habit 同一条规则查原文，
  *   再把正文、检索词与材料都去掉引号符号（保留引号里的文字）查一次——相邻标记拼成的整句、材料里本来带引号
  *   的整句都挡得住；单个标记不超过 kMaxMarkerCodepoints 个码点，自己凑不满照抄的长度；
  * - 作用域（按 kind/scope/key 找已有的旧条目时）：group 只能是本群；person 的 scope_user 非 0，回想时必须是
@@ -40,7 +40,8 @@ public:
     // 说话方式的标记是“一个词或符号”（ADR-044）：至多比照抄的长度少一个码点。再长就是一句话，不算标记，
     // 照常按照抄查——复读的整句因此抄不进正文
     static constexpr std::size_t kMaxMarkerCodepoints = kQuoteRunCodepoints - 1;
-    // 说话方式的证据（ADR-044）：每个标记至少几个不同的群友、合计至少几条不同的消息用过
+    // 说话方式的证据（ADR-044）：每个标记至少几个不同的群友、合计至少几条不同的消息用过。
+    // 群卡说话形态看材料够不够时，人数也用 kStyleMinSpeakers（speechShapeHeard）
     static constexpr std::size_t kStyleMinSpeakers = 2;
     static constexpr std::size_t kStyleMinMessages = 3;
 

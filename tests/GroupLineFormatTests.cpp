@@ -133,6 +133,25 @@ TEST(GroupLineFormatTest, PlaceholderQuoteUsesShortWordWithoutAssetId)
     EXPECT_EQ(line.find("asset_id"), std::string::npos);
 }
 
+// 去掉非文字内容的占位后还有没有文字（ADR-044 数群友的文字消息用）：标签与引语同一份定义；标签里再套方括号时
+// 整个算标签；瞥视写回的描述里“]”已换成空格、“[”还在，左括号不成对也算标签；不认识的方括号算文字
+TEST(GroupLineFormatTest, WordsBesideLabelsAreRecognized)
+{
+    const std::string image = formatImagePlaceholder("gimg_abc123", "inbound");
+    for (const std::string &text :
+         {std::string(), std::string(" \n"), image, attachImageCaption(image, "gimg_abc123", "截图：[公告 几行字"),
+          attachImageCaption(image, "gimg_abc123", "截图：[公告 几行字") + " [图片]",
+          formatImagePlaceholder("gimg_x", "inbound", true) + " [图片]", std::string("[表情 狗头][表情 face:14]"),
+          std::string("[卡片 [小程序]一个视频]"), std::string("[文件 a[1].png] [语音]"), std::string("[卡片 a[b] [视频]"),
+          std::string("[合并转发]"), std::string("[音乐]"), std::string("[非文本消息]"), std::string("[@Klein]")})
+        EXPECT_FALSE(hasWordsBesideLabels(text)) << text;
+    for (const std::string &text : {std::string("？"), "看这个 " + image, image + " 笑死",
+                                    attachImageCaption(image, "gimg_abc123", "截图：[公告 几行字") + " 笑死",
+                                    attachImageCaption(image, "gimg_abc123", "截图：[公告 几行字") + " 笑死 [图片]", std::string("[笑哭]"),
+                                    std::string("[图片"), std::string("[表情 狗头] 好")})
+        EXPECT_TRUE(hasWordsBesideLabels(text)) << text;
+}
+
 // 被回复的消息不在索引里（已过期、更早）：如实说是一条更早的消息
 TEST(GroupLineFormatTest, MissingTargetSaysEarlierMessage)
 {
