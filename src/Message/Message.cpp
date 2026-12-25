@@ -28,12 +28,24 @@
 #include "../Port/RecallTrace.h"
 #include <algorithm>
 #include <ctime>
+#include <cstdint>
 #include <iomanip>
+#include <random>
 #include <sstream>
 #include <thread>
 #include <chrono>
 
 std::mt19937 mt_rand(1000);
+
+namespace
+{
+// 回复在多个工作线程里发送，每个线程各用一个引擎
+std::uint32_t randomBits()
+{
+	thread_local std::mt19937 engine(std::random_device{}());
+	return static_cast<std::uint32_t>(engine());
+}
+} // namespace
 
 Message::Message(Dock &dock, UserSessionService &userSession, ChatService &chatService,
                  MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
@@ -501,13 +513,14 @@ void Message::dispatchText(const InboundMessage &data, const std::string &text,
 						   bool withReplyContext, const std::string &correlationId)
 {
 	// 群消息上限 5000 字节，私聊 4096 字符。私聊整条单发（换行原样保留，
-	// 仅超协议上限才按 UTF-8 字符硬切）；群聊按"一句一条"分条（真人打字习惯：
-	// 换行即分条、代码块整发、空行丢弃），超长段硬切防截断
+	// 仅超协议上限才按 UTF-8 字符硬切）；群聊先抽这次发成几条，再把整段话合并成
+	// 那么多条：条数由概率定、有上限，不随她写了多少行增长，话再长也不会刷屏
 	const bool is_group = (data.message_type == "group");
 	const size_t max_chars = is_group ? 5000 : 4096;
 
-	const auto segments = is_group ? splitTextSegments(text, max_chars)
-								   : splitTextWhole(text, max_chars);
+	const auto segments = is_group
+		? splitTextMessages(text, replyMessageCount(randomBits()), max_chars)
+		: splitTextWhole(text, max_chars);
 	for (std::size_t index = 0; index < segments.size(); ++index)
 	{
 		// 只有第一段是"回复"（引用+@）；后续段直接发到群里，
