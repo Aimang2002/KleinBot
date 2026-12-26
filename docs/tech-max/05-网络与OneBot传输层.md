@@ -261,6 +261,16 @@ WS 模式整体 toJson().dump() 后作为一帧文本发出；HTTP 模式 action
 
 新增 `OutboundMessage` 变体或 `OutboundTarget` 变体时，两个 `static_assert(!sizeof(T*))` 会让编译期直接报错强制补分支。
 
+### 8.4 第二段翻译（OneBotEventTranslator.cpp，ADR-046，未接入运行路径）
+
+`namespace onebot` 下的一组纯函数，把 `InboundMessage` 变成平台无关的 `InboundEvent`（类型见[卷06](06-消息模型与队列.md)），目前只有测试在用：
+
+- **编号**：会话 `onebot:group:<群号>` / `onebot:dm:<对方号>`，参与者 `onebot:user:<号>`，号码是不带前导零的正整数。`conversationId` / `parseConversationId`、`participantId` / `parseParticipantId` 成对，解析失败返回 nullopt。
+- **`toInboundEvent(message, bot)`**：只翻译 `post_type == "message"`；缺群号或发送者号的也返回 nullopt。内容块固定按文字、图片、表情、附件的顺序放（第一段没有保留原本的先后）。
+- **`toOutboundTarget` / `toConversationRef`**：会话引用 ↔ `OutboundTarget`。编号不是本平台的、写法不对、或与 `kind` 不符时返回 nullopt。
+- **`toReplyContext` / `toMessageRef`**：消息引用 ↔ `ReplyContext` 的消息号部分，正整数写法还原成数字形态，其余走字符串形态；`at_user_id` 留给调用方填。
+- **`oneBotCapabilities()`**：QQ 固有的能力与限制；单条上限与 `Message::dispatchText` 的两个数相同（私聊 4096、群 5000，按 UTF-8 字符计）。
+
 ## 9. API 调用通道（OneBotApiChannel / WebSocketApiChannel / HttpApiChannel）
 
 v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接口：`call(action, params, timeout=10s) → OneBotApiResult{echo, status, retcode, data, networkError}`。与 fire-and-forget 的业务投递相对，调用方在同步等答案（首个消费者是 v2.4.1 T2 的能力探测）。
@@ -311,5 +321,6 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | `src/Protocol/OneBot/OneBotAction.h` | action 信封（含 echo 序列化） |
 | `src/Protocol/OneBot/OneBotApiResult.h` | API 调用统一回报结构 |
 | `src/Protocol/OneBot/OneBotEventDecoder.h/.cpp` | 事件 → InboundMessage；响应帧 → OneBotApiResult |
+| `src/Protocol/OneBot/OneBotEventTranslator.h/.cpp` | InboundMessage → 平台无关的 InboundEvent；编号的写法与解析（ADR-046，未接入运行路径） |
 | `src/Protocol/OneBot/OneBotMessageEncoder.h/.cpp` | OutboundDelivery → action |
 | `src/Protocol/OneBot/OneBotMessageId.h` | `data.message_id` 数字/字符串双形态读取（WS 与 HTTP 回执共用） |

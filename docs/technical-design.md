@@ -448,6 +448,7 @@ flowchart TB
 | `MyReverseWebSocket` | Upgrade 请求、两类队列、OneBot codec | `InboundMessage` 入队或 OneBot action write | 连接状态和两类队列 | 401/404 拒绝握手；连接失败或断线后立即接受下一个连接，仅监听失败时 10 秒后重建监听 |
 | `OneBotHttpTransport` | HTTP API/Webhook、两类队列、OneBot codec | HTTP action 或 `InboundMessage` | 连接状态和两类队列 | 协议/鉴权错误返回状态码，网络错误记录日志 |
 | `OneBotEventDecoder` | OneBot JSON | `InboundMessage` 或忽略结果 | 无 | 非法 JSON 抛异常，由传输边缘捕获；标量字段类型宽容（数字字段字符串化可解析、垃圾值回退默认值，JS 系实现端差异不丢事件） |
+| `OneBotEventTranslator`（未接入运行路径，ADR-046） | `InboundMessage`、`BotIdentity` | 平台无关的 `InboundEvent`；会话引用、消息引用与现有出站结构的互换 | 无 | 非 message 事件、指不出会话或发送者的消息、解析不了的编号返回空，不抛异常 |
 | `CapabilityBroker` | `poll(now)` 周期调用 | 能力位（`supports(BotFeature)`）与端点摘要 | 探测状态机（互斥锁） | 探测失败 60s 冷却重试；未就绪/不支持一律 false（保守关闭） |
 | `Message` | `InboundMessage` | 调用 sender | 无用户持久状态；仅持全局开关和适配器资源 | 单消息异常不得终止进程 |
 | `CommandRegistry` | 文本、`CommandContext` | `optional<CommandResult>` | 无 | 未匹配返回 nullopt；权限失败返回文本结果 |
@@ -519,6 +520,7 @@ flowchart TB
 | [ADR-043](adr/ADR-043.md) | 主动消息出口与健康汇总器：所有“主动找管理员”的地基 |
 | [ADR-044](adr/ADR-044.md) | 学说话：群卡记这个群的说话形态，说话方式（kind=style）记可以带走的具体写法；有多人证据才记、按现场信号带 |
 | [ADR-045](adr/ADR-045.md) | 模块分层与包含方向由依赖检查机检 |
+| [ADR-046](adr/ADR-046.md) | 核心入站契约（草案）：平台无关的事件类型，由边缘分两段翻译 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -713,6 +715,8 @@ InboundMessage
 ## 6. JSON 解析与消息过滤
 
 `OneBotEventDecoder` 在网络边缘把 OneBot 事件投影为 `InboundMessage`，字段包括用户 ID、群 ID、昵称、群名片、消息类型、post 类型、原始文本、纯文本、图片 URL、@ 名单、消息 ID、时间戳和原始 payload 字节数。
+
+第二段翻译 `OneBotEventTranslator` 把 `InboundMessage` 变成平台无关的 `InboundEvent`（ADR-046，契约草案）。它目前只被测试使用，没有接进运行路径，下文描述的处理都仍基于 `InboundMessage`。
 
 解析 `message` 数组时：
 

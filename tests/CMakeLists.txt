@@ -51,6 +51,7 @@ add_executable(kleinbot_tests
     MultimodalRoutingTests.cpp
     NetworkAuthTests.cpp
     OneBotApiCallerTests.cpp
+    OneBotEventTranslatorTests.cpp
     OutboundInfrastructureTests.cpp
     OutreachTests.cpp
     PerceptionChannelTests.cpp
