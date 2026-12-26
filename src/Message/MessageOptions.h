@@ -1,7 +1,7 @@
 #ifndef MESSAGE_OPTIONS_H
 #define MESSAGE_OPTIONS_H
 
-#include "../Application/BotIdentity.h"
+#include "../Port/BotIdentity.h"
 
 struct MessageOptions
 {

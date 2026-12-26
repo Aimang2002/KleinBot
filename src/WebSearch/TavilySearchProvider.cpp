@@ -1,5 +1,5 @@
 #include "TavilySearchProvider.h"
-#include "../Network/CurlRequestControl.h"
+#include "../utils/CurlRequestControl.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
 #include <curl/curl.h>

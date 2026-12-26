@@ -124,6 +124,12 @@ if(Python3_Interpreter_FOUND)
             --source-root ${PROJECT_SOURCE_DIR}/src
     )
     add_test(
+        NAME ArchitectureDependencySelfTestPython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/architecture_dependency_test.py
+            --self-test
+    )
+    add_test(
         NAME AffectEvalStylePython
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/affect_eval_style_test.py

@@ -42,7 +42,7 @@
 #include "../Affect/AffectOptions.h"
 #include "../Persistence/LearningBacklog.h"
 #include "../Affect/Reflection.h"
-#include "../Application/BotIdentity.h"
+#include "../Port/BotIdentity.h"
 #include "../utils/Live.h"
 
 #include <condition_variable>

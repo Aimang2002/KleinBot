@@ -19,7 +19,7 @@
  */
 #include "GroupContextStore.h"
 #include "GroupListService.h"
-#include "../Application/BotIdentity.h"
+#include "../Port/BotIdentity.h"
 #include "../utils/Live.h"
 #include "../Asset/ImageAsset.h"
 #include "../Port/InboundMessage.h"

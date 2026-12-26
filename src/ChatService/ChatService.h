@@ -5,7 +5,7 @@
 #include "../ModelApiCaller/ModelEndpointOptions.h"
 #include "../UserSession/UserSessionService.h"
 #include "../ModelRegistry/ModelRegistry.h"
-#include "ChatOptions.h"
+#include "../UserSession/ChatOptions.h"
 #include "../Tool/ToolRegistry.h"
 #include "../Port/OutboundMessage.h"
 #include "../Port/ChatRequest.h"

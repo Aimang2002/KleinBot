@@ -383,6 +383,8 @@ flowchart TB
 
 反方向的约束：`Bootstrap/`（运行时设置映射、规则表、活值集合、重载入口）只允许组合根 `src/main.cpp` 与面板 `WebUI/` 包含，任何业务模块都不得包含（ADR-023，2026-11-15 起由 `ArchitectureDependencyPython` 机检）。
 
+更一般的约束是下层模块不得包含上层模块，同层可以互相包含，同样由 `ArchitectureDependencyPython` 机检（ADR-045）。模块属于哪一层，以 `tests/architecture_dependency_test.py` 里的 `LAYERS` 为准，新增模块必须登记；暂时没理顺的反向包含逐条登记在同一文件的 `KNOWN_UPWARD_INCLUDES`，现有一条：`Persistence/ConversationStore.cpp` 包含 `Memory/TextRecall.h`。
+
 依赖方向规则的目的不是追求图形上的“纯洁”，而是控制变化的爆炸半径：
 
 - OneBot 协议变化只应影响入站 OneBot 解析和 `Protocol/OneBot`；Milky、Satori 等协议应新增边缘适配器，不修改语义队列；
@@ -516,6 +518,7 @@ flowchart TB
 | [ADR-042](adr/ADR-042.md) | 评测期：冻结回想对账本的写入，并留出只带教导的对照组 |
 | [ADR-043](adr/ADR-043.md) | 主动消息出口与健康汇总器：所有“主动找管理员”的地基 |
 | [ADR-044](adr/ADR-044.md) | 学说话：群卡记这个群的说话形态，说话方式（kind=style）记可以带走的具体写法；有多人证据才记、按现场信号带 |
+| [ADR-045](adr/ADR-045.md) | 模块分层与包含方向由依赖检查机检 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 

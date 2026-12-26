@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include "Network/CurlRequestControl.h"
+#include "utils/CurlRequestControl.h"
 #include "Network/HttpApiChannel.h"
 #include "../Library/httplib/httplib.h"
 #include "Action/WebFetchAction.h"

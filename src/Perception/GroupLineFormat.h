@@ -19,7 +19,7 @@
  * 这是感知层的忠实度，不受 affect.enabled 控制。
  */
 #include "GroupContextStore.h"
-#include "../Application/BotIdentity.h"
+#include "../Port/BotIdentity.h"
 
 #include <cstdint>
 #include <string>

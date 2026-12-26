@@ -1,7 +1,7 @@
 #ifndef KEYED_TASK_SCHEDULER_H
 #define KEYED_TASK_SCHEDULER_H
 
-#include "../Application/MessageExecutionOptions.h"
+#include "MessageExecutionOptions.h"
 
 #include <atomic>
 #include <condition_variable>

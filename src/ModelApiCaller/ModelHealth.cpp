@@ -1,6 +1,6 @@
 #include "ModelHealth.h"
 
-#include "../Network/CurlRequestControl.h"
+#include "../utils/CurlRequestControl.h"
 
 #include <cctype>
 #include <string>

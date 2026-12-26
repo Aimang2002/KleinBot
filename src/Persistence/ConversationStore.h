@@ -1,7 +1,7 @@
 #ifndef CONVERSATION_STORE_H
 #define CONVERSATION_STORE_H
 
-#include "../Message/Person.hpp" // TimestampedMessage
+#include "../Port/TimestampedMessage.h"
 #include <sqlite3.h>
 #include <string>
 #include <vector>

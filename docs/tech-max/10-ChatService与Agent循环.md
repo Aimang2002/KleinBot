@@ -1,6 +1,6 @@
 # 卷 10 · ChatService 与 Agent 循环：一次回复的全部逻辑
 
-> 源码基准：`src/ChatService/ChatService.cpp`、`src/Application/`（CurrentImageRouting、RecallContextInjection、ToolLoop、ToolGuidance、BotIdentity）、`src/Port/ToolNames.h`、`src/utils/LocalDate.h`。这是全项目的心脏：`reply()` 把"一句用户消息"变成"最终回复"的全过程。
+> 源码基准：`src/ChatService/ChatService.cpp`、`src/Application/`（CurrentImageRouting、RecallContextInjection、ToolLoop、ToolGuidance）、`src/Port/BotIdentity.h`、`src/Port/ToolNames.h`、`src/utils/LocalDate.h`。这是全项目的心脏：`reply()` 把"一句用户消息"变成"最终回复"的全过程。
 
 ## 0. 与 technical-design.md 的差异声明
 
@@ -170,7 +170,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 | 文件 | 内容 |
 | --- | --- |
 | `src/ChatService/ChatService.h/.cpp` | reply/replyInCharacter/buildOnce/buildOnceWith/requestInCharacter 全部 |
-| `src/ChatService/ChatOptions.h` | 默认模型/采样/长度/存活秒（组合根以 `Live<ChatOptions>` 持有，L1.a 起全部重载即生效；`top_p` 于 2026-11-15 L2.e 删除，它从未送进请求） |
+| `src/UserSession/ChatOptions.h` | 默认模型/采样/长度/存活秒（组合根以 `Live<ChatOptions>` 持有，L1.a 起全部重载即生效；`top_p` 于 2026-11-15 L2.e 删除，它从未送进请求） |
 | `src/Application/CurrentImageRouting.h/.cpp` | 三态路由 + removeRequestImages |
 | `src/Application/RecallContextInjection.h/.cpp` | attachRecallContext / attachDigestContext（前插）/ appendContextNote（尾插） |
 | `src/Application/ContextDigest.h/.cpp` | mergeDigest（私聊与群会话轮共用的滚动摘要合并） |
@@ -178,7 +178,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 | `src/Application/ToolGuidance.h/.cpp` | composeToolGuidance：按固定顺序组装工具自带的使用规则 |
 | `src/Port/ToolNames.h` | 全部工具名常量（唯一定义处，2026-11-01） |
 | `src/utils/LocalDate.h/.cpp` | currentLocalDateIso（系统提示与工具说明的日期锚点）；`localTimeOf`（线程安全的本地时间，事实卡与群聊材料时刻共用，ADR-026） |
-| `src/Application/BotIdentity.h` / `MessageExecutionOptions.h` | 身份与调度参数结构 |
+| `src/Port/BotIdentity.h` / `src/utils/MessageExecutionOptions.h` | 身份与调度参数结构 |
 
 ## 附：R1 决策层对 ChatService 的接口（2026-11-01，分支 `feat/v2.4.2-r1-judge`）
 

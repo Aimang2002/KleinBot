@@ -3,7 +3,6 @@
 
 #include "OpenAIStandard/OpenAIStandard.h"
 #include "AnthropicStandard/AnthropicStandard.h"
-#include "../Message/Person.hpp"
 #include "../Port/ChatResponse.h"
 #include "../Port/VisionResponse.h"
 #include "../Port/ImageResponse.h"

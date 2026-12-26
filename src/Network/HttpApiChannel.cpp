@@ -1,5 +1,5 @@
 #include "HttpApiChannel.h"
-#include "CurlRequestControl.h"
+#include "../utils/CurlRequestControl.h"
 #include "../Log/Log.h"
 
 #include <curl/curl.h>

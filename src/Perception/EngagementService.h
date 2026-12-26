@@ -56,7 +56,7 @@
  */
 #include "../Affect/AffectOptions.h"
 #include "../Affect/GroupPresence.h"
-#include "../Application/BotIdentity.h"
+#include "../Port/BotIdentity.h"
 #include "../utils/Live.h"
 #include "GroupContextStore.h"
 #include "../../Library/nlohmann/json_fwd.hpp"

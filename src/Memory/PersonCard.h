@@ -37,7 +37,7 @@
  * 开关：长期记忆可用且 memory.enabled 为真时才有（卡片就存在记忆库里）；否则什么都不加、请求逐字不变。
  * 线程：缓存自带互斥锁；后端的读写由记忆库自己的锁保护。
  */
-#include "../Application/BotIdentity.h"
+#include "../Port/BotIdentity.h"
 #include "../utils/Live.h"
 
 #include <array>

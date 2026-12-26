@@ -2,6 +2,7 @@
 
 import argparse
 import re
+import tempfile
 from pathlib import Path
 
 
@@ -30,6 +31,49 @@ BOOTSTRAP_ALLOWED_OWNERS = {
     None,
     "Bootstrap",
     "WebUI",
+}
+
+SOURCE_SUFFIXES = {".h", ".hpp", ".cpp"}
+# 模块层次，从低到高（ADR-045）：一个模块不得包含层次比它高的模块，同层互相包含允许。
+# 模块名是 src 下的一级目录名；src 顶层的源文件用不带后缀的文件名（main.cpp → main）。
+# 新增模块必须在这里登记，没登记的会报错
+LAYERS = (
+    ("Log", "utils", "JsonParse", "Version"),
+    ("Port", "ModelRegistry"),
+    (
+        "Configuration",
+        "Network",
+        "Protocol",
+        "ModelApiCaller",
+        "Persistence",
+        "MessageQueue",
+        "MessageSender",
+    ),
+    (
+        "UserSession",
+        "Memory",
+        "Asset",
+        "Reminder",
+        "WebSearch",
+        "WebFetch",
+        "Health",
+        "Outreach",
+        "ComputerStatus",
+        "submodules",
+        "Affect",
+    ),
+    ("Tool", "Action", "Application", "ChatService", "Perception", "Command", "Event"),
+    ("Message",),
+    ("Bootstrap",),
+    ("WebUI",),
+    ("main",),
+)
+# 已知例外：（包含方，被包含方）→ 原因，路径相对 src。只登记暂时还没理顺的反向包含；
+# 理顺之后要把对应的一条删掉，留着过期的条目同样会报错
+KNOWN_UPWARD_INCLUDES = {
+    ("Persistence/ConversationStore.cpp", "Memory/TextRecall.h"): (
+        "历史检索复用长期记忆的词面匹配打分，这份通用算法还没挪到下层"
+    ),
 }
 
 
@@ -70,12 +114,117 @@ def scan(source_root: Path):
     return violations
 
 
+def module_of(relative: Path):
+    return relative.parts[0] if len(relative.parts) > 1 else relative.stem
+
+
+def resolve_include(include: str, including_file: Path, source_root: Path, source_files):
+    """把包含目标解析成 src 下的真实文件（相对 src 的路径）；不在 src 下的返回空列表。"""
+    include = include.replace("\\", "/")
+    for base in (including_file.parent, source_root, source_root.parent):
+        candidate = (base / include).resolve()
+        if candidate.is_file():
+            return [candidate.relative_to(source_root)] if source_root in candidate.parents else []
+    # CMake 的 include_directories 还列了若干模块目录，裸文件名（如 "ChatModel.h"）靠它们找到。
+    # 这里不照抄那份目录清单，而是按路径结尾在 src 全部源文件里找；重名时每个都算
+    tail = tuple(part for part in include.split("/") if part not in {"", ".", ".."})
+    return [path for path in source_files if tail and path.parts[-len(tail) :] == tail]
+
+
+def scan_layers(source_root: Path, layers, known_upward_includes):
+    level_of = {module: level for level, modules in enumerate(layers) for module in modules}
+    source_files = sorted(
+        path.relative_to(source_root)
+        for path in source_root.rglob("*")
+        if path.is_file() and path.suffix in SOURCE_SUFFIXES
+    )
+    violations = [
+        f"module {module} is not in the layer table: register it in LAYERS "
+        "(tests/architecture_dependency_test.py)（把它登记进层次表）"
+        for module in sorted({module_of(path) for path in source_files} - level_of.keys())
+    ]
+
+    used_exceptions = set()
+    for relative in source_files:
+        owner = module_of(relative)
+        text = (source_root / relative).read_text(encoding="utf-8", errors="replace")
+        for line_number, line in enumerate(text.splitlines(), 1):
+            match = INCLUDE_PATTERN.match(line)
+            if not match:
+                continue
+            for target_path in resolve_include(
+                match.group(1), source_root / relative, source_root, source_files
+            ):
+                target = module_of(target_path)
+                # 没登记的模块上面已经报过
+                if owner not in level_of or target not in level_of:
+                    continue
+                if level_of[target] <= level_of[owner]:
+                    continue
+                key = (relative.as_posix(), target_path.as_posix())
+                if key in known_upward_includes:
+                    used_exceptions.add(key)
+                    continue
+                violations.append(
+                    f"{relative}:{line_number}: module {owner} (layer {level_of[owner]}) must not "
+                    f"include higher-layer module {target} (layer {level_of[target]}): {target_path}"
+                )
+
+    for including, included in sorted(known_upward_includes.keys() - used_exceptions):
+        violations.append(
+            f"stale known exception {including} -> {included}: "
+            "remove it from KNOWN_UPWARD_INCLUDES（例外已不存在，从清单里删掉）"
+        )
+    return violations
+
+
+def self_test():
+    """不依赖真实源码树：在临时目录里造几个小模块，核对层次规则放行与报错的各种情形。"""
+    layers = (("Low",), ("High",))
+
+    def run(files, known=None):
+        with tempfile.TemporaryDirectory() as directory:
+            source_root = Path(directory).resolve() / "src"
+            for name, text in files.items():
+                path = source_root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            return scan_layers(source_root, layers, known or {})
+
+    def expect(violations, *fragments):
+        assert len(violations) == len(fragments), violations
+        for violation, fragment in zip(violations, fragments):
+            assert fragment in violation, violations
+
+    headers = {"Low/Low.h": "#include <string>\n", "High/High.h": "\n"}
+    upward = "Low/Low.cpp:2: module Low (layer 0) must not include higher-layer module High"
+
+    # 合法：上层包含下层、同模块包含、标准库
+    expect(run({**headers, "High/High.cpp": '#include "High.h"\n#include "../Low/Low.h"\n'}))
+    # 反向包含：相对路径、以 src 为根、以仓库根为根、裸文件名四种写法都要报出来
+    for include in ("../High/High.h", "High/High.h", "src/High/High.h", "High.h"):
+        source = {**headers, "Low/Low.cpp": f'#include "Low.h"\n#include "{include}"\n'}
+        expect(run(source), upward)
+        # 登记过的例外放行
+        expect(run(source, {("Low/Low.cpp", "High/High.h"): "self-test"}))
+    # 过期的例外、没登记的模块
+    expect(run(headers, {("Low/Low.cpp", "High/High.h"): "self-test"}), "stale known exception")
+    expect(run({**headers, "New/New.h": "\n"}), "module New is not in the layer table")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source-root", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--source-root", type=Path)
+    mode.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
-    violations = scan(args.source_root.resolve())
+    if args.self_test:
+        self_test()
+        return 0
+
+    source_root = args.source_root.resolve()
+    violations = scan(source_root) + scan_layers(source_root, LAYERS, KNOWN_UPWARD_INCLUDES)
     if violations:
         print("Architecture dependency violations:")
         for violation in violations:

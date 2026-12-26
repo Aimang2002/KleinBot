@@ -5,7 +5,7 @@
 #include "Affect/AffectOptions.h"
 #include "Affect/FactsCard.h"
 #include "Affect/KnowledgeLedger.h"
-#include "Application/BotIdentity.h"
+#include "Port/BotIdentity.h"
 #include "ChatService/ChatService.h"
 #include "Memory/GroupCard.h"
 #include "Memory/MemoryService.h"

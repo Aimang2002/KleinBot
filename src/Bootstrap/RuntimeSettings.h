@@ -2,9 +2,9 @@
 #define RUNTIME_SETTINGS_H
 
 #include "../Affect/AffectOptions.h"
-#include "../Application/BotIdentity.h"
-#include "../Application/MessageExecutionOptions.h"
-#include "../ChatService/ChatOptions.h"
+#include "../Port/BotIdentity.h"
+#include "../utils/MessageExecutionOptions.h"
+#include "../UserSession/ChatOptions.h"
 #include "../Configuration/SchemaConfig.h"
 #include "../Memory/MemoryOptions.h"
 #include "../Message/MessageOptions.h"

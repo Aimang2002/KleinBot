@@ -1,7 +1,7 @@
 #include "AnthropicStandard.h"
 #include "../ChatPayloadBuilder.h"
 #include "../Log/Log.h"
-#include "../../Network/CurlRequestControl.h"
+#include "../../utils/CurlRequestControl.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <chrono>
 #include <thread>

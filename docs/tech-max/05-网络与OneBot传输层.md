@@ -303,7 +303,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | `src/Network/DeliveryReceiptRegistry.h/.cpp` | 业务投递回执：echo 高段分配、超时/断连按 unknown 兑现、sink 扇出 |
 | `src/Network/BearerAuth.h/.cpp` | Bearer 构造/常数时间校验 |
 | `src/Network/WebhookSignature.h/.cpp` | SHA-1/HMAC-SHA1 + X-Signature 校验 |
-| `src/Network/CurlRequestControl.h/.cpp` | curl 超时/取消/错误映射 |
+| `src/utils/CurlRequestControl.h/.cpp` | curl 超时/取消/错误映射 |
 | `src/Network/VoiceAttachmentCleanup.h` | 语音附件 RAII 清理 |
 | `src/Network/OneBotApiChannel.h` | API 调用通道接口（echo 关联语义） |
 | `src/Network/WebSocketApiChannel.h/.cpp` | WS 模式 API 通道：echo 未决表 + action 队列 |

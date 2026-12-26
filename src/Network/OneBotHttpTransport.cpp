@@ -1,5 +1,5 @@
 #include "OneBotHttpTransport.h"
-#include "CurlRequestControl.h"
+#include "../utils/CurlRequestControl.h"
 
 #include "BearerAuth.h"
 #include "VoiceAttachmentCleanup.h"

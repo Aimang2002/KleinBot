@@ -2,7 +2,7 @@
 
 #include "ModelApiCaller/Dock.hpp"
 #include "ModelApiCaller/ModelHealth.h"
-#include "Network/CurlRequestControl.h"
+#include "utils/CurlRequestControl.h"
 #include "Port/HealthReporter.h"
 
 #include <curl/curl.h>

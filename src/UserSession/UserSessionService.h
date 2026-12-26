@@ -7,11 +7,11 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
-#include "../Message/Person.hpp"
+#include "Person.hpp"
 #include "../ModelRegistry/ModelRegistry.h"
 #include "../ModelRegistry/ChatModel.h"
-#include "../Application/BotIdentity.h"
-#include "../ChatService/ChatOptions.h"
+#include "../Port/BotIdentity.h"
+#include "ChatOptions.h"
 #include "../Port/ChatRequest.h"
 #include "../utils/Live.h"
 
