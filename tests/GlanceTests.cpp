@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -733,6 +734,37 @@ TEST(GlanceServiceTest, BudgetFollowsLiveValueOnNextImage)
     ASSERT_TRUE(waitFor([&] { return harness.glanced(third) && harness.glanced(fourth); }));
     EXPECT_NE(harness.textOf(third).find("| 照片：一张图]"), std::string::npos);
     EXPECT_NE(harness.textOf(fourth).find("| 照片：一张图]"), std::string::npos);
+    EXPECT_EQ(calls.load(), 3);
+    service.shutdown();
+}
+
+// 视觉调用抛异常（标准异常与别的类型）只跳过那一张：瞥视线程不退出，后面的图照常看
+TEST(GlanceServiceTest, ThrowingVisionSkipsThatImageAndKeepsTheWorkerAlive)
+{
+    Harness harness;
+    std::atomic<int> calls{0};
+    Live<GlanceOptions> options(enabledOptions());
+    GlanceService service(harness.store.get(), harness.assets.get(), options);
+    service.setVision([&calls](const ImageAsset &, const std::string &) -> std::string {
+        const int call = ++calls;
+        if (call == 1)
+            throw std::runtime_error("视觉接口坏了");
+        if (call == 2)
+            throw 42;
+        return "照片：一张图";
+    });
+    service.start();
+    ASSERT_TRUE(service.isRunning());
+
+    const GlanceJob first = harness.addImage(88, "throwing-1");
+    const GlanceJob second = harness.addImage(88, "throwing-2");
+    const GlanceJob third = harness.addImage(88, "throwing-3");
+    service.enqueue(first);
+    service.enqueue(second);
+    service.enqueue(third);
+    ASSERT_TRUE(waitFor([&] { return harness.glanced(third); }));
+    EXPECT_FALSE(harness.glanced(first));
+    EXPECT_FALSE(harness.glanced(second));
     EXPECT_EQ(calls.load(), 3);
     service.shutdown();
 }

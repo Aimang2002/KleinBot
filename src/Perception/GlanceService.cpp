@@ -3,6 +3,7 @@
 #include "../Asset/ImageAssetStore.h"
 #include "../Asset/ImagePlaceholder.h"
 #include "../Log/Log.h"
+#include "../utils/StepGuard.h"
 #include "../utils/Utils.hpp"
 
 #include <fstream>
@@ -145,6 +146,7 @@ void GlanceService::shutdown()
 
 void GlanceService::workerLoop()
 {
+    StepGuard guard("瞥视线程"); // 一张图出异常只跳过这一张
     while (true)
     {
         GlanceJob job;
@@ -170,9 +172,9 @@ void GlanceService::workerLoop()
         }
 
         if (unseen)
-            markUnseen(job);
+            guard.run("标记未看", [&] { markUnseen(job); });
         else
-            process(job);
+            guard.run("瞥视图片", [&] { process(job); });
     }
 }
 

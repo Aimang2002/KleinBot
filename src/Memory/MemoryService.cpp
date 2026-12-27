@@ -1,6 +1,7 @@
 #include "MemoryService.h"
 #include "PersonCard.h"
 #include "../Log/Log.h"
+#include "../utils/StepGuard.h"
 #include "../../Library/nlohmann/json.hpp"
 #include "MemoryQueryPlanner.h"
 #include <algorithm>
@@ -313,6 +314,7 @@ void MemoryService::shutdown()
 
 void MemoryService::workerLoop()
 {
+    StepGuard guard("长期记忆线程"); // 一批出异常只跳过这一批
     std::chrono::steady_clock::time_point lastUpkeep{};
     while (true)
     {
@@ -345,7 +347,8 @@ void MemoryService::workerLoop()
 
         if (selectedUser != 0 && !selectedBatch.turns.empty())
         {
-            processBatch(selectedUser, std::move(selectedBatch), options->model);
+            guard.run("提取用户 " + std::to_string(selectedUser) + " 的记忆",
+                      [&] { processBatch(selectedUser, std::move(selectedBatch), options->model); });
             continue;
         }
         // 学习积压（ADR-037）：每 30 秒看一次——丢掉存满 7 天的，到点的原样重发一条；补上了下一轮接着补
@@ -353,9 +356,11 @@ void MemoryService::workerLoop()
         if (backlog == nullptr || now - lastUpkeep < std::chrono::seconds(30))
             continue;
         lastUpkeep = now;
-        backlog->expire();
-        if (replayDue(options->model))
-            lastUpkeep = {};
+        guard.run("补学习积压", [&] {
+            backlog->expire();
+            if (replayDue(options->model))
+                lastUpkeep = {};
+        });
     }
 }
 

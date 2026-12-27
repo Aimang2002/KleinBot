@@ -103,6 +103,7 @@
 #include "Memory/GroupCard.h"
 #include "Memory/PersonCard.h"
 #include "utils/KeyedTaskScheduler.h"
+#include "utils/StepGuard.h"
 #include "Bootstrap/ConfigReferenceHealth.h"
 #include "Bootstrap/HealthAlertPump.h"
 #include "Event/DailyGreeting.h"
@@ -178,22 +179,26 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 				   uint64_t managerId, const AlertsWiring &alerts,
 				   const std::atomic<bool> &running)
 {
+	// 每个独立步骤各包一层：一步出异常只跳过这一步，后面的照常跑
+	StepGuard guard("定时线程");
 	// 启动后立刻查第一次，之后每 kConfigReferenceCheckSeconds 一次
 	std::int64_t nextConfigCheck = 0;
 	while (running.load())
 	{
 		std::time_t now = std::time(nullptr);
 		// 能力探测：未就绪时尝试（失败 60s 冷却），就绪后此处是无害的快速返回
-		capabilities.poll(static_cast<std::int64_t>(now));
+		guard.run("能力探测", [&] { capabilities.poll(static_cast<std::int64_t>(now)); });
 		std::tm *local_time = std::localtime(&now);
 		if (managerId != 0 && local_time->tm_hour == 8 && local_time->tm_min == 0 && local_time->tm_sec < 4)
 		{
 			// 投到出口，由出口在 flush 时用她的口吻渲染（Persona）。触发窗口有 3 秒、轮询每 3 秒
 			// 一轮，可能命中两次；出口对该主题的 1 小时冷却保证一天只发一条。
 			// 生成失败时出口记一条 WARNING 并跳过（不发空消息，也不把错误文案发给管理员）
-			LOG_INFO("每日早安即将发送，亲爱的管理员，早上好。");
-			alerts.outbox.post(OutreachNotice{daily_greeting::kOutreachSourceId,
-										   daily_greeting::kTopic, daily_greeting::kPrompt, {}});
+			guard.run("每日早安", [&] {
+				LOG_INFO("每日早安即将发送，亲爱的管理员，早上好。");
+				alerts.outbox.post(OutreachNotice{daily_greeting::kOutreachSourceId,
+											   daily_greeting::kTopic, daily_greeting::kPrompt, {}});
+			});
 		}
 
 		// 配置引用自检（ADR-043）：每 5 分钟一次、启动后立刻一次。修好之后同一批键会上报 ok，
@@ -202,53 +207,62 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 		if (loopNow >= nextConfigCheck)
 		{
 			nextConfigCheck = loopNow + kConfigReferenceCheckSeconds;
-			const std::shared_ptr<const ConfigSnapshot> configSnapshot = alerts.configStore.current();
-			alerts.configHealth.poll(*configSnapshot->schema, alerts.models.modelNames());
+			guard.run("配置引用自检", [&] {
+				const std::shared_ptr<const ConfigSnapshot> configSnapshot = alerts.configStore.current();
+				alerts.configHealth.poll(*configSnapshot->schema, alerts.models.modelNames());
+			});
 		}
 
-		// 到期提醒：逐条经模型以人格口吻渲染后私聊送达，模型失败时兜底直发原文
-		for (const DueEvent &due : reminders.popDue(nowSeconds()))
+		// 到期提醒：逐条经模型以人格口吻渲染后私聊送达，模型失败时兜底直发原文。
+		// 每条各自是一步：一条出异常不耽误其它几条
+		std::vector<DueEvent> dueReminders;
+		guard.run("取出到期提醒", [&] { dueReminders = reminders.popDue(nowSeconds()); });
+		for (const DueEvent &due : dueReminders)
 		{
-			std::string prompt = "现在是" + formatLocal(nowSeconds()) +
-								 "。你之前收到用户的委托：" + due.content +
-								 "。请把这个提醒转达给用户，简短自然。";
-			if (due.late)
-				prompt += "该提醒已错过原定触发时间（" + formatLocal(due.scheduled_at) +
-						  "），请向用户说明这一点并致歉。";
-			LOG_INFO("提醒到期：id=" + std::to_string(due.id) + "，user_id=" +
-					 std::to_string(due.user_id));
-			std::string response = chatService.replyInCharacter(due.user_id, prompt);
-			if (response.empty())
-			{
-				LOG_WARNING("提醒渲染失败，兜底直发原文：id=" + std::to_string(due.id));
-				response = "提醒（原定 " + formatLocal(due.scheduled_at) + "）：" + due.content;
-			}
-			sender.deliver(OutboundDelivery{
-				DirectMessageTarget{std::to_string(due.user_id)}, TextMessage{response}});
+			guard.run("送达提醒 id=" + std::to_string(due.id), [&] {
+				std::string prompt = "现在是" + formatLocal(nowSeconds()) +
+									 "。你之前收到用户的委托：" + due.content +
+									 "。请把这个提醒转达给用户，简短自然。";
+				if (due.late)
+					prompt += "该提醒已错过原定触发时间（" + formatLocal(due.scheduled_at) +
+							  "），请向用户说明这一点并致歉。";
+				LOG_INFO("提醒到期：id=" + std::to_string(due.id) + "，user_id=" +
+						 std::to_string(due.user_id));
+				std::string response = chatService.replyInCharacter(due.user_id, prompt);
+				if (response.empty())
+				{
+					LOG_WARNING("提醒渲染失败，兜底直发原文：id=" + std::to_string(due.id));
+					response = "提醒（原定 " + formatLocal(due.scheduled_at) + "）：" + due.content;
+				}
+				sender.deliver(OutboundDelivery{
+					DirectMessageTarget{std::to_string(due.user_id)}, TextMessage{response}});
+			});
 		}
 
 		// 观察通道亲密度落库（T7）：内部节流，30s 间隔或累计 delta≥100 才真正写
-		perception.flushDue(nowSeconds());
+		guard.run("观察通道落库", [&] { perception.flushDue(nowSeconds()); });
 		// 群内容库 TTL 清理（T7b）：删除 24h 前的消息行（镜像+磁盘）；关闭时无库
 		if (groupContext != nullptr)
-			groupContext->prune(nowSeconds());
+			guard.run("群内容库清理", [&] { groupContext->prune(nowSeconds()); });
 		// 群资产库清理（ADR-019）：与群内容缓冲同规则——24h TTL + 每群 300 张，文件一并删
-		groupAssets.prune(nowSeconds(), 24 * 60 * 60, 300);
+		guard.run("群资产库清理", [&] { groupAssets.prune(nowSeconds(), 24 * 60 * 60, 300); });
 		// 群列表刷新（T7c）：OneBot 就绪后拉取，失败冷却重试；关闭时无服务
 		if (groupList != nullptr)
-			groupList->poll(static_cast<std::int64_t>(now));
+			guard.run("群列表刷新", [&] { groupList->poll(static_cast<std::int64_t>(now)); });
 		// 话题会话 pump（意志层 v2）：硬后盖 + 保留期清扫 + lull 轮次触发
-		engagement.pump(nowSeconds());
+		guard.run("话题会话检查", [&] { engagement.pump(nowSeconds()); });
 		// 回想（经历层 E3）：60s 节流，到期的群入队，模型调用在回想服务自己的线程上
-		reflection.pump(nowSeconds());
+		guard.run("回想到期检查", [&] { reflection.pump(nowSeconds()); });
 
 		// 自检产出（ADR-043）：汇总器只产出事件，由这个边缘小函数变成出口的消息。
 		// alerts.enabled 关着时它不 collect——汇总器只累积样本，不推进报警/恢复状态，
 		// 重新打开后按窗口照常判定（该报的补报）
-		health_alert_pump::pumpHealthAlerts(alerts.health, alerts.outbox,
-											*alerts.enabled.get(), loopNow);
+		guard.run("自检产出", [&] {
+			health_alert_pump::pumpHealthAlerts(alerts.health, alerts.outbox,
+												*alerts.enabled.get(), loopNow);
+		});
 		// 出口统一发送：每轮一轮，不新开线程（去重、限额、合并、Persona 渲染都在这里）
-		alerts.outbox.flush(loopNow);
+		guard.run("主动消息发送", [&] { alerts.outbox.flush(loopNow); });
 
 		sleepWhileRunning(running, std::chrono::seconds(3));
 	}

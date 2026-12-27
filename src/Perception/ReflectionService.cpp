@@ -12,6 +12,7 @@
 #include "../Memory/GroupCard.h"
 #include "../Port/RecallTrace.h"
 #include "../utils/LocalDate.h"
+#include "../utils/StepGuard.h"
 #include "../utils/UniqueId.h"
 
 #include <algorithm>
@@ -167,6 +168,7 @@ void ReflectionService::shutdown()
 
 void ReflectionService::workerLoop()
 {
+    StepGuard guard("回想线程"); // 一个任务出异常只跳过这一个，之后的收尾照做
     for (;;)
     {
         Job job;
@@ -180,14 +182,7 @@ void ReflectionService::workerLoop()
         }
         if (job.consolidate)
         {
-            try
-            {
-                proposeNow();
-            }
-            catch (const std::exception &exception)
-            {
-                LOG_WARNING(std::string("整理：异常：") + exception.what());
-            }
+            guard.run("整理", [&] { proposeNow(); });
             std::lock_guard<std::mutex> lock(queueMutex);
             consolidateQueued = false;
             continue;
@@ -196,15 +191,10 @@ void ReflectionService::workerLoop()
         {
             // 补一条学习积压（ADR-037）；补上了且还有到点的，接着排下一条
             bool more = false;
-            try
-            {
+            guard.run("补学习积压", [&] {
                 const ReflectionReport report = replayDue();
                 more = report.ran && report.skipped.empty() && backlog != nullptr && backlog->hasDue(kBacklogKind);
-            }
-            catch (const std::exception &exception)
-            {
-                LOG_WARNING(std::string("回想：补积压异常：") + exception.what());
-            }
+            });
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
                 replayQueued = false;
@@ -213,14 +203,7 @@ void ReflectionService::workerLoop()
                 enqueueReplay();
             continue;
         }
-        try
-        {
-            runNow(job.groupId, job.manual);
-        }
-        catch (const std::exception &exception)
-        {
-            LOG_WARNING("回想：群 " + std::to_string(job.groupId) + " 异常：" + exception.what());
-        }
+        guard.run("回想群 " + std::to_string(job.groupId), [&] { runNow(job.groupId, job.manual); });
         std::lock_guard<std::mutex> lock(queueMutex);
         queued.erase(job.groupId);
     }

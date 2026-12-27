@@ -1851,6 +1851,96 @@ TEST(ReflectionTest, ManualRequestRunsOnTheWorkerThread)
     EXPECT_EQ(harness.users.size(), 1u);
 }
 
+// 工作线程上的任务抛异常（非标准异常以前接不住）：线程不退出，“正在进行”的标记照常清掉，之后还能再排、再跑。
+// 三种任务各一项：回想、整理、补学习积压。抛的是 int，因为模型调用处自己接住了 std::exception
+TEST(ReflectionTest, ThrowingReflectionKeepsTheWorkerAndCanBeRequestedAgain)
+{
+    Harness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply = okOutput(id);
+    std::atomic<int> calls{0};
+    harness.duringCall = [&calls]
+    {
+        if (++calls == 1)
+            throw 42;
+    };
+    harness.service.start();
+    ASSERT_EQ(harness.service.requestNow(kGroup).scheduled, 1u);
+    // 标记清掉之后才能再排上一次
+    bool again = false;
+    for (int tries = 0; tries < 200 && !again; ++tries)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        again = harness.service.requestNow(kGroup).scheduled == 1u;
+    }
+    ASSERT_TRUE(again);
+    for (int tries = 0; tries < 200 && harness.ledger.query({}).empty(); ++tries)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    harness.service.shutdown();
+    EXPECT_EQ(harness.ledger.query({}).size(), 1u);
+    EXPECT_EQ(calls.load(), 2);
+}
+
+TEST(ConsolidationTest, ThrowingProposalKeepsTheWorkerAndCanBeRequestedAgain)
+{
+    Harness harness;
+    const std::int64_t a = harness.learn("当别人说加班累时，我先接一句体谅");
+    const std::int64_t b = harness.learn("当有人喊累时，我先体谅一句");
+    harness.reply = nlohmann::json{
+        {"merges", {{{"from", {a, b}}, {"text", "当有人喊累时，我先接一句体谅"}, {"search_text", "累 加班 体谅"}}}}}
+        .dump();
+    std::atomic<int> calls{0};
+    harness.duringCall = [&calls]
+    {
+        if (++calls == 1)
+            throw 42;
+    };
+    harness.service.start();
+    ASSERT_TRUE(harness.service.requestConsolidation().scheduled);
+    bool again = false;
+    for (int tries = 0; tries < 200 && !again; ++tries)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        again = harness.service.requestConsolidation().scheduled;
+    }
+    ASSERT_TRUE(again);
+    for (int tries = 0; tries < 200 && harness.service.showProposal(0).state != affect::ProposalView::State::Ready; ++tries)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(harness.service.showProposal(0).state, affect::ProposalView::State::Ready);
+    harness.service.shutdown();
+    EXPECT_EQ(calls.load(), 2);
+}
+
+TEST(ReflectionTest, ThrowingReplayKeepsTheWorkerAndIsScheduledAgain)
+{
+    Harness harness;
+    LearningBacklog backlog(harness.directory.path() + "/backlog.db", [&harness] { return harness.now; });
+    harness.service.setBacklog(&backlog);
+    const std::string id = harness.typicalExperience();
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    harness.reply = okOutput(id);
+    std::atomic<int> calls{0};
+    harness.duringCall = [&calls]
+    {
+        if (++calls == 1)
+            throw 42;
+    };
+    harness.service.start();
+    // pump 内部 60 秒节流：每次往后推一分钟；补积压的标记没清掉就排不上第二次
+    std::int64_t at = harness.now;
+    for (int tries = 0; tries < 200 && !backlog.list(affect::ReflectionService::kBacklogKind).empty(); ++tries)
+    {
+        harness.service.pump(at);
+        at += kMinute;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    harness.service.shutdown();
+    EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).empty());
+    EXPECT_EQ(calls.load(), 2);
+}
+
 TEST(ReflectionTest, ReflectNowToolSchedulesOnlyInManagerPrivateAndReportsCount)
 {
     Harness harness;

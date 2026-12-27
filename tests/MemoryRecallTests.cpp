@@ -20,6 +20,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -636,4 +637,78 @@ TEST(MemoryServiceLiveConfigTest, EnabledSwitchGatesNewTurnsAndDrainsQueuedBatch
     service.enqueueTurn(12, "明天去爬山", "注意安全", 5, 6);
     EXPECT_EQ(log.waitFor(2), (std::vector<std::string>{"model-a", "model-a"}));
     service.shutdown();
+}
+
+namespace
+{
+// 前几次提取请求抛异常，之后照常回应；每次请求都先记进 log
+class ThrowingExtractionPort final : public LLMPort
+{
+public:
+    ThrowingExtractionPort(ExtractionLog *log, int throws) : log(log), throwsLeft(throws) {}
+    ChatResponse request_chat(const ChatModel &, const std::string &modelName, const ChatRequest &) override
+    {
+        const bool fail = throwsLeft > 0;
+        if (fail)
+            --throwsLeft;
+        log->record(modelName);
+        if (fail)
+            throw std::runtime_error("提取模型坏了");
+        ChatResponse response;
+        response.code = 200;
+        response.content = R"({"memories":[]})";
+        response.finish_reason = "stop";
+        return response;
+    }
+    VisionResponse request_vision(const ChatModel &, const std::string &, const std::string &,
+                                  const std::string &) override
+    {
+        return {};
+    }
+    ImageResponse request_image(const ChatModel &, const std::string &, const std::string &) override
+    {
+        return {};
+    }
+
+private:
+    ExtractionLog *log;
+    int throwsLeft; // 只在长期记忆线程上读写
+};
+}
+
+// 补学习积压与提取一批对话时抛异常都只跳过那一步：长期记忆线程不退出，后面的批次照常提取
+TEST(MemoryServiceWorkerTest, ThrowingExtractionSkipsThatStepAndKeepsTheWorkerAlive)
+{
+    RecallTemporaryDirectory temporaryDirectory;
+    const auto databasePath = temporaryDirectory.path() + "/memory.db";
+    const auto modelPath = temporaryDirectory.path() + "/models.json";
+    std::ofstream(modelPath) << R"({"Models":[{"ModelName":["model-a"],"api_key":"k",)"
+                                R"("api_endpoint":"https://example.test/chat","APIStandard":"Fake"}]})";
+    ConversationStore conversations(databasePath);
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    Dock dock(network, &running);
+    ExtractionLog log;
+    dock.registerStandard("Fake", std::make_unique<ThrowingExtractionPort>(&log, 2));
+    ModelRegistry models(modelPath);
+    // 积压里放一条已经到点的：线程起来后第一次空闲就会重发它
+    std::atomic<std::int64_t> now{1000};
+    LearningBacklog backlog(databasePath, [&now] { return now.load(); });
+    ASSERT_NE(backlog.store(MemoryService::kBacklogKind, 10, "系统", "用户", "{}"), 0);
+    now += LearningBacklogRules::kRetryIntervalSeconds;
+    MemoryOptions initial;
+    initial.enabled = true;
+    initial.model = "model-a";
+    initial.batchTurns = 1;
+    initial.idleMinutes = 60;
+    Live<MemoryOptions> options(initial);
+    MemoryService service(databasePath, conversations, dock, models, options, {}, &backlog);
+
+    ASSERT_EQ(log.waitFor(1).size(), 1U) << "重发积压：抛异常";
+    service.enqueueTurn(11, "我养了一只猫", "真好", 1, 2);
+    ASSERT_EQ(log.waitFor(2).size(), 2U) << "补积压出过异常，线程还在；这一批也抛异常";
+    service.enqueueTurn(12, "明天去爬山", "注意安全", 3, 4);
+    EXPECT_EQ(log.waitFor(3).size(), 3U) << "一批出过异常，下一批照常提取";
+    service.shutdown();
+    EXPECT_EQ(backlog.list(MemoryService::kBacklogKind).size(), 1U) << "没补成的积压还在";
 }
