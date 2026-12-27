@@ -385,6 +385,8 @@ flowchart TB
 
 更一般的约束是下层模块不得包含上层模块，同层可以互相包含，同样由 `ArchitectureDependencyPython` 机检（ADR-045）。模块属于哪一层，以 `tests/architecture_dependency_test.py` 里的 `LAYERS` 为准，新增模块必须登记；暂时没理顺的反向包含逐条登记在同一文件的 `KNOWN_UPWARD_INCLUDES`，现有一条：`Persistence/ConversationStore.cpp` 包含 `Memory/TextRecall.h`。
 
+取本地时间统一走 `utils/LocalDate.h` 的 `localTimeOf`（线程安全）。`src/` 里直接调用 `localtime`、`gmtime`、`ctime`、`asctime` 会被同一项检查拒绝：它们返回进程内共享的静态缓冲，多线程同时调用是数据竞争（#44）。
+
 依赖方向规则的目的不是追求图形上的“纯洁”，而是控制变化的爆炸半径：
 
 - OneBot 协议变化只应影响入站 OneBot 解析和 `Protocol/OneBot`；Milky、Satori 等协议应新增边缘适配器，不修改语义队列；

@@ -68,7 +68,8 @@ std::string toBase64(const std::string &bytes)
     static const char *alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string result;
-    int value = 0;
+    // 只用得到低位，高位随左移丢弃；有符号数这样溢出是未定义行为，所以用无符号
+    unsigned int value = 0;
     int bits = -6;
     for (const unsigned char character : bytes)
     {

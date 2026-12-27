@@ -2,6 +2,7 @@
 #define GET_TIME_TOOL_H
 
 #include "Tool.h"
+#include "../utils/LocalDate.h"
 #include <ctime>
 
 // 最小工具：返回当前时间，无参数、无副作用、瞬时可验证
@@ -23,10 +24,9 @@ public:
 
     ToolResult execute(const std::string & /*args*/, const ToolContext & /*ctx*/) override
     {
-        std::time_t now = std::time(nullptr);
-        std::tm *local = std::localtime(&now);
+        const std::tm local = localTimeOf(std::time(nullptr));
         char buf[32];
-        std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", local);
+        std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &local);
         return {std::string(buf), {}, {}};
     }
 };

@@ -337,7 +337,8 @@ TEST(ChatServiceDigestTest, EvictedLinesAreMergedStoredAndInjected)
     EXPECT_EQ(fixture.session.getContextDigest(10), "摘要：聊过天气");
 
     ASSERT_EQ(fixture.captured.size(), 1U);
-    const ChatRequest &firstRequest = fixture.captured[0];
+    // 留一份副本：第二次回复会往 captured 里追加，扩容后指向旧元素的引用就失效了
+    const ChatRequest firstRequest = fixture.captured[0];
     EXPECT_EQ(firstRequest.history.front().role, "user");
     const std::string &lastUser = firstRequest.history.back().content;
     EXPECT_TRUE(startsWith(lastUser, kDigestHeader)) << lastUser;

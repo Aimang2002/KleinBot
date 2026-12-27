@@ -1,4 +1,5 @@
 #include "Log.h"
+#include "../utils/LocalDate.h"
 
 #include <condition_variable>
 #include <cstring>
@@ -27,7 +28,7 @@ namespace
 std::string getCurrentTime(std::string ch = "h", std::string split = ":")
 {
     time_t now = time(nullptr);
-    tm *t = localtime(&now);
+    const std::tm t = localTimeOf(now);
     std::stringstream sstring;
 
     auto pad = [](int i)
@@ -42,16 +43,16 @@ std::string getCurrentTime(std::string ch = "h", std::string split = ":")
 
     if (ch == "y")
     {
-        sstring << (1900 + t->tm_year) << split << pad(t->tm_mon + 1) << split << pad(t->tm_mday);
+        sstring << (1900 + t.tm_year) << split << pad(t.tm_mon + 1) << split << pad(t.tm_mday);
     }
     else if (ch == "y+h")
     {
-        sstring << (1900 + t->tm_year) << split << pad(t->tm_mon + 1) << split << pad(t->tm_mday) << " "
-                << pad(t->tm_hour) << split << pad(t->tm_min) << split << pad(t->tm_sec);
+        sstring << (1900 + t.tm_year) << split << pad(t.tm_mon + 1) << split << pad(t.tm_mday) << " "
+                << pad(t.tm_hour) << split << pad(t.tm_min) << split << pad(t.tm_sec);
     }
     else if (ch == "h")
     {
-        sstring << pad(t->tm_hour) << split << pad(t->tm_min) << split << pad(t->tm_sec);
+        sstring << pad(t.tm_hour) << split << pad(t.tm_min) << split << pad(t.tm_sec);
     }
     return sstring.str();
 }

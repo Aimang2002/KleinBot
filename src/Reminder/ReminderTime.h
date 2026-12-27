@@ -1,6 +1,7 @@
 #ifndef REMINDER_TIME_H
 #define REMINDER_TIME_H
 
+#include "../utils/LocalDate.h"
 #include <cstdint>
 #include <ctime>
 #include <optional>
@@ -45,7 +46,7 @@ inline std::optional<int64_t> parseIsoLocal(const std::string &value)
     const std::time_t seconds = std::mktime(&parsed);
     if (seconds == static_cast<std::time_t>(-1))
         return std::nullopt;
-    std::tm roundTrip = *std::localtime(&seconds);
+    const std::tm roundTrip = localTimeOf(seconds);
     if (roundTrip.tm_year != original.tm_year || roundTrip.tm_mon != original.tm_mon ||
         roundTrip.tm_mday != original.tm_mday || roundTrip.tm_hour != original.tm_hour ||
         roundTrip.tm_min != original.tm_min)
@@ -57,9 +58,9 @@ inline std::optional<int64_t> parseIsoLocal(const std::string &value)
 inline std::string formatLocal(int64_t epochSeconds)
 {
     const std::time_t seconds = static_cast<std::time_t>(epochSeconds);
-    std::tm *local = std::localtime(&seconds);
+    const std::tm local = localTimeOf(seconds);
     char buffer[24];
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", local);
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local);
     return buffer;
 }
 

@@ -16,10 +16,13 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <regex>
 #include <sqlite3.h>
 #include <string>
+
+using namespace std::string_literals;
 
 namespace
 {
@@ -866,6 +869,40 @@ TEST(ImageAssetStoreIntegrationTest, SavesFindsAndClearsAssetsWithFiles)
     store.clearUser(10);
     EXPECT_FALSE(store.find(10, asset->asset_id).has_value());
     EXPECT_FALSE(std::filesystem::exists(asset->local_path));
+}
+
+// 长输入逐字节解码正确：累加值早已超出 int 的位数。字母表当成 base64 读，恰好覆盖全部 64 个
+// 字符，解出来是固定的 48 字节；每段后面的换行要跳过，遇到 = 就停
+TEST(ImageAssetStoreIntegrationTest, DecodesLongBase64ByteForByte)
+{
+    const std::string encodedBlock =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const std::string decodedBlock =
+        "\x00\x10\x83\x10\x51\x87\x20\x92\x8B\x30\xD3\x8F\x41\x14\x93\x51"
+        "\x55\x97\x61\x96\x9B\x71\xD7\x9F\x82\x18\xA3\x92\x59\xA7\xA2\x9A"
+        "\xAB\xB2\xDB\xAF\xC3\x1C\xB3\xD3\x5D\xB7\xE3\x9E\xBB\xF3\xDF\xBF"s;
+    ASSERT_EQ(decodedBlock.size(), 48U);
+    std::string encoded;
+    std::string expected;
+    for (int block = 0; block < 16; ++block)
+    {
+        encoded += encodedBlock + "\n";
+        expected += decodedBlock;
+    }
+    encoded += "aGVsbG8=AAAA";
+    expected += "hello";
+
+    TemporaryDirectory temporaryDirectory;
+    ASSERT_FALSE(temporaryDirectory.path().empty());
+    ImageAssetStore store(temporaryDirectory.path() + "/assets.db",
+                          temporaryDirectory.path() + "/images");
+    const auto asset = store.saveBase64(10, encoded, "generated", "", 1);
+    ASSERT_TRUE(asset.has_value());
+
+    std::ifstream file(asset->local_path, std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    const std::string saved((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(saved, expected);
 }
 
 TEST(ImageAssetStoreIntegrationTest, RemovesOnlyAssetsAfterConversationBoundary)

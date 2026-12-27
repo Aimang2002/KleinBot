@@ -28,7 +28,8 @@ std::string base64Decode(std::string input)
     const std::string alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string output;
-    int value = 0;
+    // 只用得到低位，高位随左移丢弃；有符号数这样溢出是未定义行为，所以用无符号
+    unsigned int value = 0;
     int bits = -8;
     for (unsigned char character : input)
     {
@@ -37,7 +38,7 @@ std::string base64Decode(std::string input)
         const auto position = alphabet.find(character);
         if (position == std::string::npos)
             continue;
-        value = (value << 6) + static_cast<int>(position);
+        value = (value << 6) + static_cast<unsigned int>(position);
         bits += 6;
         if (bits >= 0)
         {
@@ -446,7 +447,7 @@ std::string ImageAssetStore::readBase64(const ImageAsset &asset) const
     const std::string alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string result;
-    int value = 0;
+    unsigned int value = 0;
     int bits = -6;
     for (unsigned char character : bytes)
     {

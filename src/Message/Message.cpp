@@ -572,7 +572,7 @@ std::string Message::dataToBase64(const std::string &input)
 		"0123456789+/";
 
 	std::string encoded;
-	int val = 0;
+	unsigned int val = 0;
 	int bits = -6;
 	const unsigned int mask = 0x3F; // 0b00111111
 

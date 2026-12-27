@@ -103,6 +103,7 @@
 #include "Memory/GroupCard.h"
 #include "Memory/PersonCard.h"
 #include "utils/KeyedTaskScheduler.h"
+#include "utils/LocalDate.h"
 #include "utils/StepGuard.h"
 #include "Bootstrap/ConfigReferenceHealth.h"
 #include "Bootstrap/HealthAlertPump.h"
@@ -188,8 +189,8 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 		std::time_t now = std::time(nullptr);
 		// 能力探测：未就绪时尝试（失败 60s 冷却），就绪后此处是无害的快速返回
 		guard.run("能力探测", [&] { capabilities.poll(static_cast<std::int64_t>(now)); });
-		std::tm *local_time = std::localtime(&now);
-		if (managerId != 0 && local_time->tm_hour == 8 && local_time->tm_min == 0 && local_time->tm_sec < 4)
+		const std::tm local_time = localTimeOf(now);
+		if (managerId != 0 && local_time.tm_hour == 8 && local_time.tm_min == 0 && local_time.tm_sec < 4)
 		{
 			// 投到出口，由出口在 flush 时用她的口吻渲染（Persona）。触发窗口有 3 秒、轮询每 3 秒
 			// 一轮，可能命中两次；出口对该主题的 1 小时冷却保证一天只发一条。

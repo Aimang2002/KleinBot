@@ -77,6 +77,12 @@ KNOWN_UPWARD_INCLUDES = {
 }
 
 
+# 这几个函数返回进程内共享的静态缓冲，多线程同时调用是数据竞争。取本地时间统一走
+# utils/LocalDate 的 localTimeOf；带 _r / _s 后缀的版本由调用方给缓冲，不在此列
+STATIC_BUFFER_TIME_CALL = re.compile(r"\b(localtime|gmtime|ctime|asctime)\s*\(")
+STATIC_BUFFER_TIME_ALLOWED = Path("utils/LocalDate.cpp")
+
+
 def included_module(include: str):
     parts = [part for part in include.replace("\\", "/").split("/") if part not in {"", ".", ".."}]
     if "src" in parts:
@@ -110,6 +116,22 @@ def scan(source_root: Path):
                 violations.append(
                     f"{relative}:{line_number}: module {owner} must not include Bootstrap "
                     "(only main.cpp, Bootstrap and WebUI may)"
+                )
+    return violations
+
+
+def scan_time_calls(source_root: Path):
+    violations = []
+    for path in sorted(source_root.rglob("*")):
+        relative = path.relative_to(source_root)
+        if path.suffix not in SOURCE_SUFFIXES or relative == STATIC_BUFFER_TIME_ALLOWED:
+            continue
+        for line_number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            # 行注释里提到函数名不算调用
+            for name in STATIC_BUFFER_TIME_CALL.findall(line.partition("//")[0]):
+                violations.append(
+                    f"{relative}:{line_number}: {name} returns a shared static buffer and is not "
+                    "thread-safe: use localTimeOf from utils/LocalDate.h"
                 )
     return violations
 
@@ -179,17 +201,20 @@ def scan_layers(source_root: Path, layers, known_upward_includes):
 
 
 def self_test():
-    """不依赖真实源码树：在临时目录里造几个小模块，核对层次规则放行与报错的各种情形。"""
+    """不依赖真实源码树：在临时目录里造几个小模块，核对各条规则放行与报错的各种情形。"""
     layers = (("Low",), ("High",))
 
-    def run(files, known=None):
+    def check(files, rule):
         with tempfile.TemporaryDirectory() as directory:
             source_root = Path(directory).resolve() / "src"
             for name, text in files.items():
                 path = source_root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
-            return scan_layers(source_root, layers, known or {})
+            return rule(source_root)
+
+    def run(files, known=None):
+        return check(files, lambda source_root: scan_layers(source_root, layers, known or {}))
 
     def expect(violations, *fragments):
         assert len(violations) == len(fragments), violations
@@ -211,6 +236,17 @@ def self_test():
     expect(run(headers, {("Low/Low.cpp", "High/High.h"): "self-test"}), "stale known exception")
     expect(run({**headers, "New/New.h": "\n"}), "module New is not in the layer table")
 
+    # 返回静态缓冲的取时间函数：带不带 std:: 都要报出来
+    for call in ("std::localtime(&now)", "localtime (&now)", "gmtime(&now)", "ctime(&now)", "asctime(tm)"):
+        expect(
+            check({"Low/Low.cpp": f"#include <ctime>\nauto value = {call};\n"}, scan_time_calls),
+            "Low/Low.cpp:2: ",
+        )
+    # 不误报：线程安全的版本、头文件名、注释里提到，以及唯一放行的 utils/LocalDate.cpp
+    harmless = "#include <ctime>\nlocaltime_r(&now, &out); // 不用 localtime()\nlocaltime_s(&out, &now);\n"
+    expect(check({"Low/Low.cpp": harmless}, scan_time_calls))
+    expect(check({"utils/LocalDate.cpp": "std::localtime(&now);\n"}, scan_time_calls))
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -224,7 +260,11 @@ def main():
         return 0
 
     source_root = args.source_root.resolve()
-    violations = scan(source_root) + scan_layers(source_root, LAYERS, KNOWN_UPWARD_INCLUDES)
+    violations = (
+        scan(source_root)
+        + scan_layers(source_root, LAYERS, KNOWN_UPWARD_INCLUDES)
+        + scan_time_calls(source_root)
+    )
     if violations:
         print("Architecture dependency violations:")
         for violation in violations:

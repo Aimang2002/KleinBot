@@ -116,7 +116,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 ### 6.1 GetTimeTool `get_time`
 
-无参（`{"type":"object","properties":{}}`）；`strftime("%Y-%m-%d %H:%M:%S")` 本地时间。`localtime` 非线程安全（已知边界，时间格式化竞态无害）。
+无参（`{"type":"object","properties":{}}`）；`strftime("%Y-%m-%d %H:%M:%S")` 本地时间，经线程安全的 `localTimeOf`（`utils/LocalDate.h`）取得。
 
 ### 6.2 GetCurrentModelAction `get_current_model`
 

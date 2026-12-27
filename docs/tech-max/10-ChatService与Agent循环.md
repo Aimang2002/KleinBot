@@ -177,7 +177,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 | `src/Application/ToolLoop.h/.cpp` | 工具循环唯一实现（对话 + 会话轮共用，ADR-022） |
 | `src/Application/ToolGuidance.h/.cpp` | composeToolGuidance：按固定顺序组装工具自带的使用规则 |
 | `src/Port/ToolNames.h` | 全部工具名常量（唯一定义处，2026-11-01） |
-| `src/utils/LocalDate.h/.cpp` | currentLocalDateIso（系统提示与工具说明的日期锚点）；`localTimeOf`（线程安全的本地时间，事实卡与群聊材料时刻共用，ADR-026） |
+| `src/utils/LocalDate.h/.cpp` | currentLocalDateIso（系统提示与工具说明的日期锚点）；`localTimeOf`（线程安全的本地时间，全仓取本地时间的唯一入口，ADR-026、#44） |
 | `src/Port/BotIdentity.h` / `src/utils/MessageExecutionOptions.h` | 身份与调度参数结构 |
 
 ## 附：R1 决策层对 ChatService 的接口（2026-11-01，分支 `feat/v2.4.2-r1-judge`）
