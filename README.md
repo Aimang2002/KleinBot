@@ -75,6 +75,20 @@ Linux 预设默认 4 路并行编译；装了 ccache 时 configure 会自动启�
 
 产物：`build/linux-release/KleinBot`（文件名不含版本号，版本与构建信息用 `--version` 查看）
 
+不用预设时，手动执行 `cmake` 和 `make`（不带 `-DDEBUG=OFF` 编的是 Debug 版）：
+
+```bash
+mkdir -p build && cd build
+cmake -DDEBUG=OFF ..
+make -j4
+```
+
+产物：`build/KleinBot`
+
+发布版默认不编译测试和评测工具。想要测试，加 `-DBUILD_TESTING=ON`，或改用 `linux-debug` 预设。
+
+> **已有的构建目录**记着上次配置的值，不会自动换成新的默认值。以前用 `cmake -DDEBUG=OFF ..` 配置过的目录，需要执行一次 `cmake -DBUILD_TESTING=OFF ..`（或删掉 `CMakeCache.txt` 重新配置，原来的配置参数要重新带上），之后才不再编译测试。
+
 ### Windows
 
 ```bash

@@ -2084,6 +2084,8 @@ cmake --build --preset windows-mingw-release
 
 当前 CMake 将生产源码构建为 `kleinbot_core`，主程序和 `kleinbot_tests` 分别链接该核心库。GoogleTest 不存在时跳过测试目标，不影响主程序构建。
 
+测试与评测工具（`tests/`、`tools/replay`）由 `BUILD_TESTING` 控制，默认值跟着 `DEBUG` 走：Debug 默认编译，发布版默认不编译，不走预设、手动 `cmake -DDEBUG=OFF ..` 时也一样。命令行或预设里明确给了值的，以给的为准：想在发布版里编测试就加 `-DBUILD_TESTING=ON`，或改用 debug 预设。默认值只在第一次配置时起作用，已有的构建目录缓存着旧值，重新 `cmake ..` 或只改 `DEBUG` 都不会变；要换成不编译，执行一次 `cmake -DBUILD_TESTING=OFF ..`，或清掉缓存重新配置。
+
 离线评测留在生产边缘：`tools/replay` 经真实会话轮导出第一份模型请求，默认不接注册表工具；`--web-tools` 只接联网搜索、抓取的真实定义与群会话轮使用说明，执行端用离线假件。`scripts/affect_eval/probe.py` 复用回放脚本做多次采样，只记录第一步动作、不执行工具；在库外 `replay.sqlite` 的 `probes` 表逐条提交，按场景、变体与模型补足样本并输出计数汇总，不写生产库。对应 C++ 回归与 `AffectEvalProbePython` 的覆盖见 tech-max 卷21。
 
 行为变更至少应验证：

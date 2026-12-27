@@ -194,6 +194,9 @@ add_custom_target(panel_page_sync ALL
 )
 add_dependencies(KleinBot panel_page_sync)
 
+# include(CTest) 自带的 BUILD_TESTING 默认总是开，手动 cmake -DDEBUG=OFF 出发布版时会连测试和
+# 评测工具一起编。抢在它之前声明，让默认值跟着 DEBUG 走；命令行、预设或缓存里已有的值优先
+option(BUILD_TESTING "Build the tests and evaluation tools" ${DEBUG})
 include(CTest)
 if(BUILD_TESTING)
     kleinbot_configure_test_dependencies()
