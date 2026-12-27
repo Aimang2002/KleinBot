@@ -1,6 +1,7 @@
 #include "OneBotEventDecoder.h"
 
 #include "../../Log/Log.h"
+#include "../../utils/JsonRead.h"
 #include "../../utils/Utils.hpp"
 #include "../../../Library/nlohmann/json.hpp"
 
@@ -8,16 +9,11 @@ namespace
 {
 // OneBot 实现端（LLOneBot/NapCat 等 JS 系实现）会把数字字段字符串化（JS number
 // 精度/序列化差异），标量字段统一宽容提取：期望形态直接取，字符串形态解析，
-// 解析不了回退默认值——类型差异绝不允许丢整条事件/响应
-const nlohmann::json *fieldOf(const nlohmann::json &document, const char *key)
-{
-    const auto iterator = document.find(key);
-    return iterator != document.end() ? &*iterator : nullptr;
-}
-
+// 解析不了回退默认值——类型差异绝不允许丢整条事件/响应。
+// 数字字符串只有 OneBot 这一侧要认，所以整数的提取留在这里，其余用 json_read
 std::uint64_t uint64Field(const nlohmann::json &document, const char *key, std::uint64_t fallback)
 {
-    const nlohmann::json *value = fieldOf(document, key);
+    const nlohmann::json *value = json_read::member(document, key);
     if (value == nullptr)
         return fallback;
     if (value->is_number_unsigned())
@@ -49,16 +45,8 @@ std::uint64_t uint64Field(const nlohmann::json &document, const char *key, std::
 
 std::int64_t int64Field(const nlohmann::json &document, const char *key, std::int64_t fallback)
 {
-    const nlohmann::json *value = fieldOf(document, key);
-    if (value == nullptr)
-        return fallback;
-    if (value->is_number_integer())
-        return value->get<std::int64_t>();
-    if (value->is_number_unsigned())
-        return static_cast<std::int64_t>(value->get<std::uint64_t>());
-    if (value->is_number_float())
-        return static_cast<std::int64_t>(value->get<double>());
-    if (value->is_string())
+    const nlohmann::json *value = json_read::member(document, key);
+    if (value != nullptr && value->is_string())
     {
         std::string text = value->get<std::string>();
         if (!text.empty() && text.find_first_not_of("-0123456789") == std::string::npos &&
@@ -74,13 +62,7 @@ std::int64_t int64Field(const nlohmann::json &document, const char *key, std::in
             }
         }
     }
-    return fallback;
-}
-
-std::string stringField(const nlohmann::json &document, const char *key, const char *fallback)
-{
-    const nlohmann::json *value = fieldOf(document, key);
-    return value != nullptr && value->is_string() ? value->get<std::string>() : fallback;
+    return json_read::valueOr(document, key, fallback);
 }
 }
 
@@ -92,7 +74,7 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
         return std::nullopt;
     }
 
-    const std::string postType = stringField(document, "post_type", "");
+    const std::string postType = json_read::valueOr(document, "post_type", "");
     if (postType.empty() || postType == "meta_event")
     {
         return std::nullopt;
@@ -104,20 +86,20 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
     if (document.contains("sender") && document["sender"].is_object())
     {
         const auto &sender = document["sender"];
-        message.nickname = stringField(sender, "nickname", "");
-        message.card = stringField(sender, "card", "");
+        message.nickname = json_read::valueOr(sender, "nickname", "");
+        message.card = json_read::valueOr(sender, "card", "");
     }
 
     message.group_id = uint64Field(document, "group_id", 0);
-    message.message_type = stringField(document, "message_type", "");
+    message.message_type = json_read::valueOr(document, "message_type", "");
     message.post_type = postType;
-    message.raw_message = stringField(document, "raw_message", "");
+    message.raw_message = json_read::valueOr(document, "raw_message", "");
 
     // notice/request 事件：通用字段之上补齐事件专属字段后直接返回
     if (postType == "notice")
     {
-        message.notice_type = stringField(document, "notice_type", "");
-        message.sub_type = stringField(document, "sub_type", "");
+        message.notice_type = json_read::valueOr(document, "notice_type", "");
+        message.sub_type = json_read::valueOr(document, "sub_type", "");
         message.target_id = uint64Field(document, "target_id", 0);
         message.operator_id = uint64Field(document, "operator_id", 0);
         message.message_timestamp = int64Field(document, "time", 0);
@@ -125,9 +107,9 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
     }
     if (postType == "request")
     {
-        message.request_type = stringField(document, "request_type", "");
-        message.comment = stringField(document, "comment", "");
-        message.flag = stringField(document, "flag", "");
+        message.request_type = json_read::valueOr(document, "request_type", "");
+        message.comment = json_read::valueOr(document, "comment", "");
+        message.flag = json_read::valueOr(document, "flag", "");
         message.message_timestamp = int64Field(document, "time", 0);
         return message;
     }
@@ -136,7 +118,7 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
     {
         for (const auto &segment : document["message"])
         {
-            const std::string type = stringField(segment, "type", "");
+            const std::string type = json_read::valueOr(segment, "type", "");
             if (!segment.contains("data") || !segment["data"].is_object())
             {
                 continue;
@@ -144,11 +126,11 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
 
             if (type == "text")
             {
-                message.plain_text += stringField(segment["data"], "text", "");
+                message.plain_text += json_read::valueOr(segment["data"], "text", "");
             }
             else if (type == "image")
             {
-                message.message_data_url = stringField(segment["data"], "url", "");
+                message.message_data_url = json_read::valueOr(segment["data"], "url", "");
                 if (message.message_data_url.empty())
                 {
                     // 真机观察 2026-10-29：部分图片段不带 url，整条只能退化成 "[图片]"，
@@ -163,7 +145,7 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
                 // NapCat 发 sub_type + summary。两种键名都认，数字或字符串都认。值是 QQ NT 的
                 // picSubType 原样透传：0 普通图/截图，1 表情包，7 贴图（联想表情），13 热搜图，
                 // 11 未见文档——非零一律视为"以表情包形式发送"
-                message.image_summary = stringField(segment["data"], "summary", "");
+                message.image_summary = json_read::valueOr(segment["data"], "summary", "");
                 const std::int64_t subType = int64Field(segment["data"], "subType",
                                                         int64Field(segment["data"], "sub_type", 0));
                 message.image_is_sticker = subType != 0 || !message.image_summary.empty();
@@ -179,20 +161,20 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
             else if (type == "file")
             {
                 // 大图常以文件形式发（真机见过 38MB 的 png）：留文件名让她知道那是什么
-                const std::string name = stringField(segment["data"], "file", "");
+                const std::string name = json_read::valueOr(segment["data"], "file", "");
                 message.attachment_labels.push_back(name.empty() ? "[文件]" : "[文件 " + name + "]");
             }
             else if (type == "json")
             {
                 // 分享卡片/小程序：data.data 是一段 JSON 字符串，prompt 是卡片的一句话标题
                 std::string label = "[卡片]";
-                const std::string inner = stringField(segment["data"], "data", "");
+                const std::string inner = json_read::valueOr(segment["data"], "data", "");
                 if (!inner.empty())
                 {
                     const nlohmann::json card = nlohmann::json::parse(inner, nullptr, false);
                     if (card.is_object())
                     {
-                        const std::string prompt = stringField(card, "prompt", "");
+                        const std::string prompt = json_read::valueOr(card, "prompt", "");
                         if (!prompt.empty())
                             label = "[卡片 " + prompt + "]";
                     }
@@ -210,13 +192,13 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
             else if (type == "mface")
             {
                 // 商城表情：只取文字摘要（如 "[狗头]"），不下载；没有名字的也要留个标签
-                const std::string summary = stringField(segment["data"], "summary", "");
+                const std::string summary = json_read::valueOr(segment["data"], "summary", "");
                 message.face_summaries.push_back(summary.empty() ? "[商城表情]" : summary);
             }
             else if (type == "face")
             {
                 // 系统小黄脸：id 数字或字符串
-                const nlohmann::json *id = fieldOf(segment["data"], "id");
+                const nlohmann::json *id = json_read::member(segment["data"], "id");
                 if (id != nullptr && id->is_string() && !id->get<std::string>().empty())
                     message.face_summaries.push_back("face:" + id->get<std::string>());
                 else if (id != nullptr && id->is_number_integer())
@@ -301,7 +283,7 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
         std::string shape;
         for (const auto &segment : document["message"])
         {
-            const std::string type = stringField(segment, "type", "?");
+            const std::string type = json_read::valueOr(segment, "type", "?");
             if (type == "at" || type == "reply")
                 continue;
             std::string keys;
@@ -327,7 +309,7 @@ std::optional<OneBotApiResult> OneBotEventDecoder::decodeResponse(const std::str
     OneBotApiResult result;
     // echo 实现端可能回传字符串形态（JS number 精度保护），解析回数字才能兑现调用方
     result.echo = int64Field(document, "echo", 0);
-    result.status = stringField(document, "status", "");
+    result.status = json_read::valueOr(document, "status", "");
     result.retcode = int64Field(document, "retcode", 0);
     if (document.contains("data"))
     {

@@ -1,6 +1,7 @@
 #include "ModelRegistry.h"
 #include "../JsonParse/JsonParse.h"
 #include "../Log/Log.h"
+#include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
 #include <exception>
@@ -18,19 +19,48 @@
 namespace
 {
 // 注册表条目的取名规则（唯一实现，见头文件说明）：有 ModelName 数组就只读它，
-// 否则读 name 数组。非字符串条目跳过——格式问题由面板的 validateModelRegistry 报出
-void appendModelNames(const nlohmann::json &provider,
-                      std::unordered_set<std::string> &names)
+// 否则读 name 数组；都没有返回空指针
+const nlohmann::json *modelNameArray(const nlohmann::json &provider)
 {
     for (const char *key : {"ModelName", "name"})
     {
-        if (!provider.contains(key) || !provider[key].is_array())
-            continue;
-        for (const nlohmann::json &entry : provider[key])
+        const nlohmann::json *names = json_read::member(provider, key);
+        if (names != nullptr && names->is_array())
+            return names;
+    }
+    return nullptr;
+}
+
+// 非字符串条目跳过——格式问题由面板的 validateModelRegistry 报出
+void appendModelNames(const nlohmann::json &provider,
+                      std::unordered_set<std::string> &names)
+{
+    if (const nlohmann::json *entries = modelNameArray(provider))
+        for (const nlohmann::json &entry : *entries)
             if (entry.is_string())
                 names.insert(entry.get<std::string>());
-        return; // 有 ModelName 数组时不再看 name
-    }
+}
+
+// 日志里指认是哪一项：序号加写在最前面的模型名
+std::string entryLabel(const nlohmann::json &provider, std::size_t index)
+{
+    const std::string ordinal = "模型注册表第 " + std::to_string(index + 1) + " 项";
+    if (const nlohmann::json *entries = modelNameArray(provider))
+        for (const nlohmann::json &entry : *entries)
+            if (entry.is_string())
+                return ordinal + "（" + entry.get<std::string>() + "）";
+    return ordinal;
+}
+
+// 读一个文本字段：没写按空处理；写了却是 null 或别的类型也按空处理，并记下是哪一项的哪个字段。
+// 日志只写字段名和类型，不写值——api_key 也走这里
+std::string textField(const nlohmann::json &provider, std::size_t index, const char *key)
+{
+    const auto found = provider.find(key);
+    if (found != provider.end() && !found->is_string())
+        LOG_ERROR(entryLabel(provider, index) + "的 " + key + " 应为字符串，实际是 " + found->type_name() +
+                  "，按空处理；这一项的模型会用不了，请修正");
+    return json_read::valueOr(provider, key, "");
 }
 }
 
@@ -171,14 +201,16 @@ bool ModelRegistry::reload()
     for (int i = 0; i < models.size(); i++)
     {
         const nlohmann::json &model = models[i];
+        if (!model.is_object())
+            LOG_ERROR(entryLabel(model, i) + "应为对象，实际是 " + model.type_name() + "，按空项处理");
         ChatModel cm;
         // 提取 ModelName 或 name 字段（规则与 registryModelNames 共用）
         appendModelNames(model, cm.modelList);
 
         // 提取其余字段
-        cm.api_key = model.value("api_key", "");
-        cm.endpoint = model.value("api_endpoint", "");
-        cm.api_standard = model.value("APIStandard", "");
+        cm.api_key = textField(model, i, "api_key");
+        cm.endpoint = textField(model, i, "api_endpoint");
+        cm.api_standard = textField(model, i, "APIStandard");
         // 能力标注双形态：布尔=旧版整组继承，展开成全组名单；数组=按模型正向名单。
         // 其它类型宽容忽略——绝不因能力字段抛异常导致整份注册表加载失败
         const nlohmann::json *capabilities = nullptr;

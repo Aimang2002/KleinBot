@@ -1,5 +1,6 @@
 #include "CapabilityBroker.h"
 #include "../Log/Log.h"
+#include "../utils/JsonRead.h"
 
 #include <algorithm>
 #include <cctype>
@@ -43,7 +44,7 @@ std::optional<std::string> appNameFromInfo(const OneBotApiResult &result)
     {
         return std::nullopt;
     }
-    const std::string appName = result.data.value("app_name", "");
+    const std::string appName = json_read::valueOr(result.data, "app_name", "");
     if (appName.empty())
     {
         return std::nullopt;

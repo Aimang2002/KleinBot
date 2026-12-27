@@ -219,6 +219,8 @@ void OneBotHttpTransport::runApiSender(
             if (!responseBody.empty())
             {
                 const nlohmann::json response = nlohmann::json::parse(responseBody);
+                // 默认值等于“成功”的字段，写了却读不出，不能落到默认值上：这里有意用会抛的 value()，
+                // 抛了就由 ReceiptOnce 兜底回 unknown（可能已送达，不能说成 sent 或 failed）
                 const std::string status = response.value("status", "ok");
                 const std::int64_t retcode = response.value("retcode", 0);
                 if ((status != "ok" && status != "async") || retcode != 0)

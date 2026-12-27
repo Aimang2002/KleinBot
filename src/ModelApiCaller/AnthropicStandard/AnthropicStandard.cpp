@@ -1,7 +1,9 @@
 #include "AnthropicStandard.h"
 #include "../ChatPayloadBuilder.h"
+#include "../ResponseBody.h"
 #include "../Log/Log.h"
 #include "../../utils/CurlRequestControl.h"
+#include "../../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <chrono>
 #include <thread>
@@ -36,7 +38,7 @@ ChatResponse AnthropicStandard::request_chat(const ChatModel &model, const std::
     LOG_DEBUG("返回的原始消息：" + p.first);
 
     deserialize_result = this->chat_json_parse(p.first);
-    deserialize_result.code = p.second;
+    response_body::applyHttpStatus(deserialize_result, p.second);
     deserialize_result.multimodal_unsupported = multimodalRequest &&
         ChatPayloadBuilder::explicitlyRejectsMultimodal(p.second, p.first);
     return deserialize_result;
@@ -79,7 +81,7 @@ VisionResponse AnthropicStandard::request_vision(const ChatModel &model, const s
     LOG_DEBUG("返回的原始消息：" + p.first);
 
     VisionResponse deserialize_result = this->vision_json_parse(p.first);
-    deserialize_result.code = p.second;
+    response_body::applyHttpStatus(deserialize_result, p.second);
     return deserialize_result;
 }
 
@@ -192,35 +194,38 @@ ChatResponse AnthropicStandard::chat_json_parse(const std::string &response)
     }
     try
     {
-        nlohmann::json json_data = nlohmann::json::parse(response);
+        const nlohmann::json json_data = response_body::parseObject(response);
         ChatResponse responseFormat;
 
         // Anthropic 错误：{"type":"error","error":{"type":"...","message":"..."}}
-        if (json_data.contains("error") && json_data["error"].is_object())
+        const nlohmann::json *error = json_read::member(json_data, "error");
+        if (error != nullptr && error->is_object())
         {
-            responseFormat.error_message = json_data["error"].value("message", "");
+            responseFormat.error_message = json_read::valueOr(*error, "message", "");
             return responseFormat;
         }
 
         // content 是 block 数组：[{type:"text", text:"..."}, {type:"tool_use", ...}]
-        if (json_data.contains("content") && json_data["content"].is_array())
+        const nlohmann::json *content = json_read::member(json_data, "content");
+        if (content != nullptr && content->is_array())
         {
             std::string text;
-            for (auto &block : json_data["content"])
+            for (const auto &block : *content)
             {
                 if (!block.is_object())
                     continue;
-                const std::string type = block.value("type", "");
+                const std::string type = json_read::valueOr(block, "type", "");
                 if (type == "text")
                 {
-                    text += block.value("text", "");
+                    text += json_read::valueOr(block, "text", "");
                 }
                 else if (type == "tool_use")
                 {
                     ResponseToolCall call;
-                    call.id = block.value("id", "");
-                    call.name = block.value("name", "");
-                    call.arguments = block.value("input", nlohmann::json::object()).dump();
+                    call.id = json_read::valueOr(block, "id", "");
+                    call.name = json_read::valueOr(block, "name", "");
+                    const nlohmann::json *input = json_read::member(block, "input");
+                    call.arguments = input != nullptr ? input->dump() : "{}";
                     responseFormat.tool_calls.push_back(std::move(call));
                 }
             }
@@ -239,15 +244,14 @@ ChatResponse AnthropicStandard::chat_json_parse(const std::string &response)
 
         // 字段名是 stop_reason（end_turn / max_tokens / stop_sequence / tool_use）；
         // tool_use 映射为 ChatService 工具循环使用的 tool_calls
-        responseFormat.finish_reason = json_data.value("stop_reason", "");
+        responseFormat.finish_reason = json_read::valueOr(json_data, "stop_reason", "");
         if (responseFormat.finish_reason == "tool_use")
             responseFormat.finish_reason = "tool_calls";
 
-        if (json_data.contains("usage") && json_data["usage"].is_object())
+        if (const nlohmann::json *usage = json_read::member(json_data, "usage"))
         {
-            auto &usage = json_data["usage"];
-            responseFormat.input_tokens = usage.value("input_tokens", 0);
-            responseFormat.output_tokens = usage.value("output_tokens", 0);
+            responseFormat.input_tokens = json_read::valueOr(*usage, "input_tokens", 0);
+            responseFormat.output_tokens = json_read::valueOr(*usage, "output_tokens", 0);
             // Anthropic 不返回 total，自己加
             responseFormat.total_tokens = responseFormat.input_tokens + responseFormat.output_tokens;
         }
@@ -257,7 +261,7 @@ ChatResponse AnthropicStandard::chat_json_parse(const std::string &response)
     catch (const std::exception &e)
     {
         LOG_ERROR("JSON解析错误，错误内容：" + std::string(e.what()));
-        return {};
+        return response_body::malformed<ChatResponse>();
     }
 }
 
@@ -270,41 +274,42 @@ VisionResponse AnthropicStandard::vision_json_parse(const std::string &response)
     }
     try
     {
-        nlohmann::json json_data = nlohmann::json::parse(response);
+        const nlohmann::json json_data = response_body::parseObject(response);
 
-        if (json_data.contains("error") && json_data["error"].is_object())
+        const nlohmann::json *error = json_read::member(json_data, "error");
+        if (error != nullptr && error->is_object())
         {
-            responseFormat.error_message = json_data["error"].value("message", "");
+            responseFormat.error_message = json_read::valueOr(*error, "message", "");
             return responseFormat;
         }
 
-        if (json_data.contains("content") && json_data["content"].is_array())
+        const nlohmann::json *content = json_read::member(json_data, "content");
+        if (content != nullptr && content->is_array())
         {
             std::string text;
-            for (auto &block : json_data["content"])
+            for (const auto &block : *content)
             {
-                if (block.is_object() && block.value("type", "") == "text")
+                if (block.is_object() && json_read::valueOr(block, "type", "") == "text")
                 {
-                    text += block.value("text", "");
+                    text += json_read::valueOr(block, "text", "");
                 }
             }
             responseFormat.content = text;
         }
 
-        responseFormat.finish_reason = json_data.value("stop_reason", "");
+        responseFormat.finish_reason = json_read::valueOr(json_data, "stop_reason", "");
 
-        if (json_data.contains("usage") && json_data["usage"].is_object())
+        if (const nlohmann::json *usage = json_read::member(json_data, "usage"))
         {
-            auto &usage = json_data["usage"];
-            responseFormat.input_tokens = usage.value("input_tokens", 0);
-            responseFormat.output_tokens = usage.value("output_tokens", 0);
+            responseFormat.input_tokens = json_read::valueOr(*usage, "input_tokens", 0);
+            responseFormat.output_tokens = json_read::valueOr(*usage, "output_tokens", 0);
             responseFormat.total_tokens = responseFormat.input_tokens + responseFormat.output_tokens;
         }
     }
     catch (const std::exception &e)
     {
         LOG_ERROR("返回的内容不是有效的Json对象。详细：" + std::string(e.what()));
-        responseFormat.content = "系统提示：非法的Json";
+        return response_body::malformed<VisionResponse>();
     }
     return responseFormat;
 }

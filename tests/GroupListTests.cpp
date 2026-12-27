@@ -283,3 +283,31 @@ TEST(GroupListServiceTest, FeatureSwitchPersistedAsBoolean)
         EXPECT_EQ(readMeta(dbPath, "feature_enabled"), "0");
     }
 }
+
+// Issue #21：一个群的字段是 null 或类型不符，不影响这个群的其余字段，更不影响别的群
+TEST(GroupListServiceTest, NullOrWrongTypedFieldsDoNotDropTheList)
+{
+    TemporaryDirectory temporaryDirectory;
+    FakeApiChannel api;
+    api.result.retcode = 0;
+    api.result.data = nlohmann::json::array({
+        {{"group_id", 8823}, {"group_name", nullptr}, {"member_count", 420}},
+        {{"group_id", 9001}, {"group_name", "闲聊群"}, {"member_count", "很多"}},
+        {{"group_id", "不是数字"}, {"group_name", "认不出的群"}, {"member_count", 5}},
+        {{"group_id", nullptr}},
+        nullptr,
+    });
+    GroupListService service(temporaryDirectory.path() + "/conversation.db", api);
+    service.poll(1000);
+
+    const auto entries = service.snapshot();
+    ASSERT_EQ(entries.size(), 2U);
+    const GroupListEntry *unnamed = findEntry(entries, 8823);
+    ASSERT_NE(unnamed, nullptr) << "群名为 null：群还在";
+    EXPECT_TRUE(unnamed->name.empty());
+    EXPECT_EQ(unnamed->memberCount, 420);
+    const GroupListEntry *uncounted = findEntry(entries, 9001);
+    ASSERT_NE(uncounted, nullptr);
+    EXPECT_EQ(uncounted->name, "闲聊群");
+    EXPECT_EQ(uncounted->memberCount, 0);
+}

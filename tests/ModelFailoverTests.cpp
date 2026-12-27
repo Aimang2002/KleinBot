@@ -185,6 +185,44 @@ TEST(ModelFailoverTest, MemoryExtractionMovesToTheNextModelWhenThePreferredOneFa
     EXPECT_EQ(cancelled.extract(10, {turn}, chain).status, ExtractionOutcome::Status::Cancelled);
 }
 
+// Issue #21：几条里坏一条只丢那一条；整份读不出时这批不记，仍算有结果、不重试
+TEST(ModelFailoverTest, MemoryExtractionDropsOnlyTheBadEntryAndRecordsNothingFromUnreadableReplies)
+{
+    EmptyRegistry file;
+    ModelRegistry registry(file.string());
+    MemoryTurn turn;
+    turn.user_text = "我养了一只猫，最近搬家了";
+    turn.assistant_text = "记住了";
+    const auto extract = [&](const std::string &reply)
+    {
+        MemoryExtractor extractor([&reply](const ModelEndpointOptions &, const ChatRequest &) { return answered(reply); },
+                                  registry);
+        return extractor.extract(10, {turn}, EndpointChain{target("only")});
+    };
+
+    const ExtractionOutcome partial = extract(R"({"memories":[
+        {"memory_key":"pet.cat","canonical_text":"用户养了一只猫","search_text":null,"importance":null,"confidence":"高"},
+        {"memory_key":null,"canonical_text":"没有 key 的一条"},
+        {"memory_key":"event.move","canonical_text":"用户最近搬家了","action":null,"subject_key":null,"importance":0.8}]})");
+    EXPECT_EQ(partial.status, ExtractionOutcome::Status::Done);
+    ASSERT_EQ(partial.mutations.size(), 2u);
+    EXPECT_EQ(partial.mutations[0].item.memory_key, "pet.cat");
+    EXPECT_EQ(partial.mutations[0].item.search_text, "用户养了一只猫") << "没有检索词时沿用正文";
+    EXPECT_DOUBLE_EQ(partial.mutations[0].item.importance, 0.5);
+    EXPECT_DOUBLE_EQ(partial.mutations[0].item.confidence, 0.5);
+    EXPECT_EQ(partial.mutations[1].item.memory_key, "event.move");
+    EXPECT_EQ(partial.mutations[1].action, "upsert");
+    EXPECT_DOUBLE_EQ(partial.mutations[1].item.importance, 0.8);
+
+    // 被截断、或能解析但没给 memories 数组：都算有结果、没有改动
+    for (const char *nothing : {R"({"memories":[{"memory_key":"pet.cat"},{"memory_key":"ev)", "{}", R"({"memories":null})"})
+    {
+        const ExtractionOutcome outcome = extract(nothing);
+        EXPECT_EQ(outcome.status, ExtractionOutcome::Status::Done) << nothing;
+        EXPECT_TRUE(outcome.mutations.empty()) << nothing;
+    }
+}
+
 // 存进学习积压的就是发给模型的那一份（ADR-037）：按存下的提示词原样重发，模型收到的一字不差，结果照常解析
 TEST(ModelFailoverTest, MemoryExtractionRequestCanBeStoredAndSentAgainVerbatim)
 {

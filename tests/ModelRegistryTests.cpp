@@ -120,3 +120,44 @@ TEST(ModelRegistryNameRuleTest, ReloadUsesTheSameRuleAsRegistryModelNames)
     std::error_code ignoredError;
     std::filesystem::remove(path, ignoredError);
 }
+
+// Issue #21：手改注册表留下 null 或写错类型时照常加载，那一项按空处理并记 ERROR 指明是哪一项的哪个字段；
+// 日志里不能出现字段的值
+TEST(ModelRegistryTolerantLoadTest, WrongTypedFieldsAreBlankAndReportedWithoutTheirValues)
+{
+    const auto path = writeRegistryFile("kleinbot-registry-null-field.json", R"({
+        "Models": [
+            {"ModelName": ["good"], "api_key": "k", "api_endpoint": "https://a.example.test", "APIStandard": "OpenAI"},
+            {"ModelName": [null, "null-key", "second"], "api_key": null,
+             "api_endpoint": "https://b.example.test", "APIStandard": "OpenAI"},
+            {"ModelName": ["wrong-type"], "api_key": ["fake-secret-value"], "api_endpoint": 5, "APIStandard": null},
+            {"ModelName": ["missing-fields"]},
+            null
+        ]
+    })");
+    testing::internal::CaptureStderr();
+    ModelRegistry registry(path.string());
+    const std::string log = testing::internal::GetCapturedStderr();
+
+    ASSERT_EQ(registry.all().size(), 5u);
+    EXPECT_EQ(registry.find("good")->api_key, "k");
+    ASSERT_TRUE(registry.find("null-key").has_value());
+    EXPECT_TRUE(registry.find("null-key")->api_key.empty());
+    EXPECT_EQ(registry.find("null-key")->endpoint, "https://b.example.test");
+    ASSERT_TRUE(registry.find("wrong-type").has_value());
+    EXPECT_TRUE(registry.find("wrong-type")->api_key.empty());
+    EXPECT_TRUE(registry.find("wrong-type")->endpoint.empty());
+    EXPECT_TRUE(registry.find("wrong-type")->api_standard.empty());
+
+    EXPECT_NE(log.find("第 2 项（null-key）的 api_key"), std::string::npos) << log;
+    EXPECT_NE(log.find("第 3 项（wrong-type）的 api_key"), std::string::npos) << log;
+    EXPECT_NE(log.find("第 3 项（wrong-type）的 api_endpoint"), std::string::npos) << log;
+    EXPECT_NE(log.find("第 3 项（wrong-type）的 APIStandard"), std::string::npos) << log;
+    EXPECT_NE(log.find("第 5 项"), std::string::npos) << log;
+    EXPECT_EQ(log.find("fake-secret-value"), std::string::npos);
+    EXPECT_EQ(log.find("第 1 项"), std::string::npos);
+    EXPECT_EQ(log.find("第 4 项"), std::string::npos) << "字段没写不算写错";
+
+    std::error_code ignoredError;
+    std::filesystem::remove(path, ignoredError);
+}

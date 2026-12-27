@@ -457,9 +457,9 @@ flowchart TB
 | `ActionTool` | 模型参数、`ToolContext` | `ToolResult` | 只委托 Action | JSON 解析失败转换为工具错误文本 |
 | `ChatService` | user ID、文本、是否使用上下文 | `ChatReply`（文本 + 图片等出站消息） | 通过 USS 写 history；通过 MemoryService 入队 | 模型错误转换为系统提示 |
 | `UserSessionService` | 用户操作 | 快照、请求 bundle 或结果 | 用户 map、history、会话设置 | 模型未注册返回 nullopt；Store 失败由 Store 降级 |
-| `ModelRegistry` | 模型 JSON | `ChatModel` 查找结果（按值） | 模型注册 vector（互斥锁保护） | 文件或 JSON 错误记录日志且保留旧表；reload 在锁外构建新 vector、锁内整体交换，不产生半解析对象 |
+| `ModelRegistry` | 模型 JSON | `ChatModel` 查找结果（按值） | 模型注册 vector（互斥锁保护） | 文件或 JSON 错误记录日志且保留旧表；某一项的文本字段为 null 或类型不符时按空处理并记 ERROR 指明哪一项的哪个字段（不写值）；reload 在锁外构建新 vector、锁内整体交换，不产生半解析对象 |
 | `Dock` | 统一 request + `ChatModel` | 统一 response | 适配器注册表只在构造时建立 | 未知 standard 返回 code=-1 |
-| `LLMPort` 适配器 | 统一 DTO | 统一 DTO | 无用户状态 | 网络/供应商错误保留 code 和 error_message |
+| `LLMPort` 适配器 | 统一 DTO | 统一 DTO | 无用户状态 | 网络/供应商错误保留 code 和 error_message；响应里单个字段缺失、为 null 或类型不符按默认值；整份不是 JSON 对象时 `error_message` 写明原因，HTTP 200 也换成本地的 502 |
 | `ToolRegistry` | 工具名/schema | Tool 指针或 schema 集合 | 注册期工具集合；对外的工具名与 schema 只给当前可用的（`available()`，2026-11-15 L2.a） | 未知工具与注册了但当前不可用的工具，由工具循环转换为“未知工具”错误文本 |
 | 联网搜索 | query、结果上限、Tavily 配置 | 带 source_id、URL、正文片段和可选时间/分数的 JSON | 无持久化副作用 | HTTP、鉴权、响应结构或大小异常转换为工具错误 JSON |
 | 图片工具 | JSON 参数、`ToolContext`、`ImageAssetStore` | `ToolResult`（模型文本、出站消息、上下文占位符） | 图片文件和图片元数据 | 找不到资源或视觉/生图失败时返回工具错误文本 |
@@ -1637,6 +1637,7 @@ lock → 判断 empty → move front → pop → unlock
 - 有停止标志或关闭接口；
 - 析构或主退出路径能够 join；
 - 异常不会穿出线程函数导致 `std::terminate`：由 `utils/StepGuard` 保证，长驻线程的每个独立步骤（一项周期检查、一条提醒、队列里的一个任务）都要经过它的 `run`。任何类型的异常只跳过这一步，记一条带“哪条线程的哪一步”的 ERROR，同一步骤 5 分钟内的后续失败只计数；失败过的步骤跑成功、且 5 分钟没再失败时记一条 WARNING 说明已恢复。每条线程自己持有一份，不做成单例。目前定时、瞥视、长期记忆、回想四条线程在用；它只兜住意料之外的异常，不重试，可预期的失败仍由各步骤自己处理；
+- 外部 JSON（模型、协议端、第三方接口、手写的注册表）的标量字段经 `utils/JsonRead` 读：键不存在、值是 null、类型不符、父节点不是对象都给默认值，不抛异常；读得出时与 nlohmann 的 `value()` 结果相同。例外是默认值等于“成功”的字段（协议端 HTTP 响应的 `retcode`、投递回执的 `status`）：写了却读不出按失败或 `unknown`，不用默认值；
 - 队列和资源在停止顺序上有文档；
 - 不捕获生命周期不确定的裸引用。
 

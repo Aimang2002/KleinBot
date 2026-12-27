@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "Action/AdminControlAction.h"
 #include "Action/GetCurrentModelAction.h"
 #include "Tool/ActionTool.h"
 #include "Tool/ToolArgumentParser.h"
@@ -147,4 +148,16 @@ TEST(ToolRegistryTest, ListsRegisteredToolNames)
     registry.registerTool(std::make_unique<ActionTool>(action));
 
     EXPECT_EQ(registry.names(), std::vector<std::string>{"record_action"});
+}
+
+// Issue #21：action 是 null 或类型不对时，回给模型的是动作自己的提示，不是 JSON 库的报错
+TEST(AdminControlActionTest, WrongTypedActionCountsAsUnknownOperation)
+{
+    ComputerStatus computerStatus;
+    Live<bool> globalVoice{true};
+    AdminControlAction action(computerStatus, globalVoice, [] { return std::string("不该刷新"); });
+    ActionTool tool(action);
+    for (const char *arguments : {R"({"action":null})", R"({"action":1})", "[]"})
+        EXPECT_EQ(tool.execute(arguments, ToolContext{}).model_content, "错误：未知的管理员操作。") << arguments;
+    EXPECT_TRUE(*globalVoice.get());
 }

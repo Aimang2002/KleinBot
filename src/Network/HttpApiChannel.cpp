@@ -1,5 +1,6 @@
 #include "HttpApiChannel.h"
 #include "../utils/CurlRequestControl.h"
+#include "../utils/JsonRead.h"
 #include "../Log/Log.h"
 
 #include <curl/curl.h>
@@ -114,12 +115,13 @@ OneBotApiResult HttpApiChannel::call(const std::string &action, nlohmann::json p
     try
     {
         const nlohmann::json document = nlohmann::json::parse(responseBody);
-        result.status = document.value("status", "");
+        result.status = json_read::valueOr(document, "status", "");
+        // 默认值等于“成功”的字段，写了却读不出，不能落到默认值上：这里有意用会抛的 value()，
+        // 与整份不是对象一样走下面的失败
         result.retcode = document.value("retcode", 0LL);
         if (document.contains("data"))
             result.data = document["data"];
-        if (document.contains("echo"))
-            result.echo = document.value("echo", result.echo);
+        result.echo = json_read::valueOr(document, "echo", result.echo);
     }
     catch (const std::exception &error)
     {

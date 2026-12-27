@@ -1,6 +1,7 @@
 #include "MemoryExtractor.h"
 #include "../Log/Log.h"
 #include "../ModelApiCaller/ModelFailover.h"
+#include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
 #include <utility>
@@ -142,17 +143,17 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
             if (!entry.is_object())
                 continue;
             MemoryMutation mutation;
-            mutation.action = entry.value("action", "upsert");
+            mutation.action = json_read::valueOr(entry, "action", "upsert");
             mutation.item.user_id = user_id;
-            mutation.item.memory_key = entry.value("memory_key", "");
-            mutation.item.memory_type = entry.value("memory_type", "event");
-            mutation.item.canonical_text = entry.value("canonical_text", "");
-            mutation.item.search_text = entry.value("search_text", mutation.item.canonical_text);
-            mutation.item.subject_key = entry.value("subject_key", "");
-            mutation.item.subject_type = entry.value("subject_type", "");
-            mutation.item.subject_name = entry.value("subject_name", "");
-            mutation.item.predicate = entry.value("predicate", "");
-            mutation.item.value_text = entry.value("value_text", "");
+            mutation.item.memory_key = json_read::valueOr(entry, "memory_key", "");
+            mutation.item.memory_type = json_read::valueOr(entry, "memory_type", "event");
+            mutation.item.canonical_text = json_read::valueOr(entry, "canonical_text", "");
+            mutation.item.search_text = json_read::valueOr(entry, "search_text", mutation.item.canonical_text);
+            mutation.item.subject_key = json_read::valueOr(entry, "subject_key", "");
+            mutation.item.subject_type = json_read::valueOr(entry, "subject_type", "");
+            mutation.item.subject_name = json_read::valueOr(entry, "subject_name", "");
+            mutation.item.predicate = json_read::valueOr(entry, "predicate", "");
+            mutation.item.value_text = json_read::valueOr(entry, "value_text", "");
             if (entry.contains("subject_aliases") && entry["subject_aliases"].is_array())
             {
                 for (const auto &alias : entry["subject_aliases"])
@@ -161,8 +162,8 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
                         mutation.item.subject_aliases.push_back(alias.get<std::string>());
                 }
             }
-            mutation.item.importance = clampScore(entry.value("importance", 0.5));
-            mutation.item.confidence = clampScore(entry.value("confidence", 0.5));
+            mutation.item.importance = clampScore(json_read::valueOr(entry, "importance", 0.5));
+            mutation.item.confidence = clampScore(json_read::valueOr(entry, "confidence", 0.5));
             mutation.item.source_start_id = sourceStartId;
             mutation.item.source_end_id = sourceEndId;
 
@@ -192,6 +193,8 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
     }
     catch (const std::exception &error)
     {
+        // 整份读不出（如回复被截断）这批就不记，也不算没成：同样的输入重发多半还是读不出，
+        // 而学习积压在模型恢复时把次数清零，进去了总重试次数没有上限
         LOG_ERROR("长期记忆 JSON 解析失败：" + std::string(error.what()));
     }
     return {ExtractionOutcome::Status::Done, std::move(mutations)};

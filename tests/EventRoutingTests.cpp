@@ -384,6 +384,20 @@ TEST(FriendRequestNotifierTest, NicknameAppendedOnlyWhenStrangerInfoSucceeds)
     EXPECT_NE(text.find("30001"), std::string::npos);
 }
 
+// Issue #21：昵称是 null 时只省略昵称，申请照常通报
+TEST(FriendRequestNotifierTest, NullNicknameIsOmittedAndTheRequestIsStillReported)
+{
+    RequestHarness harness;
+    harness.api.result.retcode = 0;
+    harness.api.result.data = nlohmann::json({{"nickname", nullptr}});
+    FriendRequestNotifier notifier(harness.api, harness.notify(), 99999);
+
+    notifier.handle(friendRequestEvent("FLAG_A"));
+    harness.flush();
+    ASSERT_EQ(harness.sender.delivered.size(), 1u);
+    EXPECT_NE(harness.sender.textAt(0)->find("QQ 30001，验证语"), std::string::npos) << "号码后面没有昵称括号";
+}
+
 TEST(FriendRequestNotifierTest, WithoutManagerConfiguredStaysSilent)
 {
     RequestHarness harness;

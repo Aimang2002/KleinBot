@@ -3,6 +3,7 @@
 
 #include "ToolContext.h"
 #include "../Asset/ImageAssetStore.h"
+#include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <optional>
@@ -36,8 +37,8 @@ inline std::optional<ImageAsset> resolveImageAssetIn(const ImageAssetStore &stor
                                                      const nlohmann::json &arguments,
                                                      std::string *note = nullptr)
 {
-    const std::string assetId = arguments.value("asset_id", "");
-    const std::string source = arguments.value("source", "");
+    const std::string assetId = json_read::valueOr(arguments, "asset_id", "");
+    const std::string source = json_read::valueOr(arguments, "source", "");
     for (int level = 1; level <= 3; ++level)
     {
         if (auto asset = image_tool_detail::stage(store, owner, level, assetId, source))
@@ -67,8 +68,8 @@ inline std::optional<ImageAsset> resolveImageAsset(const ImageAssetStore &person
                                                    const nlohmann::json &arguments,
                                                    std::string *note = nullptr)
 {
-    const std::string assetId = arguments.value("asset_id", "");
-    const std::string source = arguments.value("source", "");
+    const std::string assetId = json_read::valueOr(arguments, "asset_id", "");
+    const std::string source = json_read::valueOr(arguments, "source", "");
     const bool groupScope = ctx.shared_scope_id != 0 && shared != nullptr;
     for (int level = 1; level <= 3; ++level)
     {

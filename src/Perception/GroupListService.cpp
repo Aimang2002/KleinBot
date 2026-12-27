@@ -1,6 +1,7 @@
 #include "GroupListService.h"
 #include "../Log/Log.h"
 #include "../utils/FsUtil.h"
+#include "../utils/JsonRead.h"
 
 #include <algorithm>
 #include <sqlite3.h>
@@ -280,14 +281,12 @@ void GroupListService::poll(std::int64_t now)
     std::vector<GroupListEntry> fetched;
     for (const auto &item : result.data)
     {
-        if (!item.is_object() || !item.contains("group_id"))
-            continue;
         GroupListEntry entry;
-        entry.groupId = item.value("group_id", 0ULL);
+        entry.groupId = json_read::valueOr(item, "group_id", 0ULL);
         if (entry.groupId == 0)
-            continue;
-        entry.name = item.value("group_name", "");
-        entry.memberCount = item.value("member_count", 0L);
+            continue; // 没有群号或群号不是数字：认不出是哪个群
+        entry.name = json_read::valueOr(item, "group_name", "");
+        entry.memberCount = json_read::valueOr(item, "member_count", 0L);
         entry.avatarUrl = avatarUrlFor(entry.groupId);
         entry.refreshedTs = now;
         fetched.push_back(std::move(entry));

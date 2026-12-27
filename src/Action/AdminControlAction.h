@@ -4,6 +4,7 @@
 #include "Action.h"
 #include "../Port/ToolNames.h"
 #include "../ComputerStatus/ComputerStatus.h"
+#include "../utils/JsonRead.h"
 #include "../utils/Live.h"
 #include <functional>
 
@@ -39,7 +40,7 @@ public:
 
     ActionResult execute(const nlohmann::json &arguments, const ActionContext &) override
     {
-        const std::string action = arguments.value("action", "");
+        const std::string action = json_read::valueOr(arguments, "action", "");
         if (action == "refresh_config")
             return {refresh(), {}, {}, true};
         if (action == "activate_global_voice")

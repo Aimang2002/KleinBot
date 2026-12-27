@@ -161,7 +161,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 ### 6.7 RecallConversationTool `recall_conversation`
 
-参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。解析失败/queries 空 → 错误文本。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回memoryservicecpp99219)），返回的事实、记忆与原始对话编号同时放进 `ToolResult::recalled`（ADR-039）。
+参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。解析失败/queries 空 → 错误文本；其余参数为 null 或类型不对当作没传（图片工具与 `admin_control` 同样处理，走各自的缺参数提示）。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回memoryservicecpp99219)），返回的事实、记忆与原始对话编号同时放进 `ToolResult::recalled`（ADR-039）。
 
 ### 6.8 GenerateImageTool `generate_image`
 

@@ -414,6 +414,55 @@ TEST(AnthropicStandardTest, ParsesPlainTextResponseWithoutToolCalls)
     EXPECT_TRUE(response.tool_calls.empty());
 }
 
+// Issue #21：一个块里的 null 只影响那个字段，别的块与工具调用照收
+TEST(AnthropicStandardTest, NullFieldsDoNotDiscardTheRest)
+{
+    Live<DockOptions> network{DockOptions{}};
+    AnthropicStandard standard(network);
+
+    const ChatResponse response = standard.chat_json_parse(R"({
+        "error": null,
+        "content": [
+            {"type": "text", "text": null},
+            null,
+            {"type": "text", "text": "我来看一下"},
+            {"type": "tool_use", "id": "toolu_1", "name": "get_time", "input": null}
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 4, "output_tokens": null}
+    })");
+    EXPECT_EQ(response.code, 0);
+    EXPECT_EQ(response.content, "我来看一下");
+    EXPECT_EQ(response.finish_reason, "tool_calls");
+    ASSERT_EQ(response.tool_calls.size(), 1U);
+    EXPECT_EQ(response.tool_calls[0].name, "get_time");
+    EXPECT_EQ(response.tool_calls[0].arguments, "{}");
+    EXPECT_EQ(response.total_tokens, 4);
+
+    const VisionResponse vision = standard.vision_json_parse(
+        R"({"content":[{"type":"text","text":null},{"type":"text","text":"一只猫"}],"stop_reason":null})");
+    EXPECT_EQ(vision.content, "一只猫");
+    EXPECT_TRUE(vision.finish_reason.empty());
+}
+
+TEST(AnthropicStandardTest, NonObjectBodiesAreExplicitFailures)
+{
+    Live<DockOptions> network{DockOptions{}};
+    AnthropicStandard standard(network);
+    for (const char *body : {"<html>502</html>", R"({"content":[{"ty)", "[]", "null"})
+    {
+        const ChatResponse chat = standard.chat_json_parse(body);
+        EXPECT_EQ(chat.code, 502) << body;
+        EXPECT_FALSE(chat.error_message.empty()) << body;
+        EXPECT_TRUE(chat.content.empty()) << body;
+
+        const VisionResponse vision = standard.vision_json_parse(body);
+        EXPECT_EQ(vision.code, 502) << body;
+        EXPECT_FALSE(vision.error_message.empty()) << body;
+        EXPECT_TRUE(vision.content.empty()) << body;
+    }
+}
+
 TEST(ModelRegistryTest, ReadsVisionCapabilityInLegacyAndPerModelForms)
 {
     const std::filesystem::path path =

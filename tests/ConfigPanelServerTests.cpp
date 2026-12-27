@@ -1518,6 +1518,16 @@ TEST_F(PanelServerFixture, GetBotInfoReturnsVersionAndLoginInfo)
     EXPECT_TRUE(body["uptime_seconds"].is_number());
     // 实现端未返回签名字段 → 省略该键（"签名如果有的话"）
     EXPECT_FALSE(body.contains("signature"));
+
+    // Issue #21：昵称是 null 时留空，其余照常
+    api.result.data["nickname"] = nullptr;
+    const auto unnamed = client.Get("/api/botinfo", authHeaders());
+    ASSERT_TRUE(unnamed != nullptr);
+    ASSERT_EQ(unnamed->status, 200);
+    const json unnamedBody = json::parse(unnamed->body);
+    EXPECT_EQ(unnamedBody["connected"], true);
+    EXPECT_EQ(unnamedBody["user_id"], 123456);
+    EXPECT_EQ(unnamedBody["nickname"], "");
 }
 
 // 未注入通道（或协议端离线）：降级为 connected=false，版本信息仍然可用

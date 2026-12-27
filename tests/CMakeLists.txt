@@ -32,6 +32,7 @@ add_executable(kleinbot_tests
     HealthTests.cpp
     ImagePlaceholderTests.cpp
     InboundCoalescerTests.cpp
+    JsonReadTests.cpp
     KnowledgeLedgerTests.cpp
     KnowledgeRecallTests.cpp
     LiveTests.cpp

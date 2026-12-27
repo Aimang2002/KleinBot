@@ -2,6 +2,7 @@
 
 #include "../Log/Log.h"
 #include "../Network/OneBotApiChannel.h"
+#include "../utils/JsonRead.h"
 
 #include <utility>
 
@@ -28,8 +29,8 @@ void FriendRequestNotifier::handle(const InboundMessage &event)
     probe["user_id"] = event.user_id;
     const OneBotApiResult info = api_.call("get_stranger_info", std::move(probe),
                                            std::chrono::seconds(3));
-    if (!info.networkError && info.retcode == 0 && info.data.contains("nickname"))
-        nickname = info.data.value("nickname", "");
+    if (!info.networkError && info.retcode == 0)
+        nickname = json_read::valueOr(info.data, "nickname", "");
 
     std::string text = "收到好友申请：QQ " + std::to_string(event.user_id) +
                        (nickname.empty() ? "" : "（" + nickname + "）") +

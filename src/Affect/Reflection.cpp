@@ -3,6 +3,7 @@
 #include "KnowledgeGuard.h"
 #include "../Memory/GroupCardShape.h"
 #include "../utils/Hash.h"
+#include "../utils/JsonRead.h"
 
 #include <algorithm>
 
@@ -92,14 +93,6 @@ std::string jsonPayload(const std::string &content)
     if (start == std::string::npos || end == std::string::npos || end < start)
         return {};
     return content.substr(start, end - start + 1);
-}
-
-std::string stringOf(const nlohmann::json &object, const char *field)
-{
-    const auto it = object.find(field);
-    if (it == object.end() || !it->is_string())
-        return {};
-    return it->get<std::string>();
 }
 
 std::uint64_t unsignedOf(const nlohmann::json &object, const char *field)
@@ -298,9 +291,9 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
             if (output.readings.size() >= ReflectionRules::kMaxReadings)
                 break;
             ReflectionReading reading;
-            reading.decisionId = stringOf(item, "decision_id");
-            reading.reading = stringOf(item, "reading");
-            reading.polarity = stringOf(item, "polarity");
+            reading.decisionId = json_read::valueOr(item, "decision_id", "");
+            reading.reading = json_read::valueOr(item, "reading", "");
+            reading.polarity = json_read::valueOr(item, "polarity", "");
             const auto confidence = item.find("confidence");
             if (confidence != item.end() && confidence->is_number())
                 reading.confidence = std::max(0.0, std::min(1.0, confidence->get<double>()));
@@ -315,7 +308,8 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
                 continue;
             if (output.checks.size() >= ReflectionRules::kMaxChecks)
                 break;
-            output.checks.push_back({signedOf(item, "id"), stringOf(item, "decision_id"), stringOf(item, "result")});
+            output.checks.push_back({signedOf(item, "id"), json_read::valueOr(item, "decision_id", ""),
+                                     json_read::valueOr(item, "result", "")});
         }
     }
     if (const auto changes = root.find("changes"); changes != root.end() && changes->is_array())
@@ -327,21 +321,21 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
             if (output.changes.size() >= KnowledgeRules::kMaxChangesPerRun)
                 break;
             KnowledgeChange change;
-            change.op = stringOf(item, "op");
+            change.op = json_read::valueOr(item, "op", "");
             // 她的“撤回”就是放下（ADR-040）：withdrawn 只留给部署者。旧提示词（学习积压里原样重发的）还会写 withdraw
             if (change.op == "withdraw")
                 change.op = "retire";
-            change.kind = stringOf(item, "kind");
+            change.kind = json_read::valueOr(item, "kind", "");
             // 新写的一律是全局习惯或说话方式（ADR-035 / ADR-044）：kind 为空时按 habit；
             // kind=style 原样带出，写了别的由账本挡下并说明
             if (change.kind.empty() && change.op == "add")
                 change.kind = "habit";
             change.scopeGroup = unsignedOf(item, "scope_group");
             change.scopeUser = unsignedOf(item, "scope_user");
-            change.key = stringOf(item, "key");
-            change.text = stringOf(item, "text");
-            change.searchText = stringOf(item, "search_text");
-            change.why = stringOf(item, "why");
+            change.key = json_read::valueOr(item, "key", "");
+            change.text = json_read::valueOr(item, "text", "");
+            change.searchText = json_read::valueOr(item, "search_text", "");
+            change.why = json_read::valueOr(item, "why", "");
             change.targetId = change.op == "add" ? 0 : signedOf(item, "id");
             if (const auto evidence = item.find("evidence"); evidence != item.end() && evidence->is_array())
             {
@@ -363,7 +357,8 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
         {
             if (!item.is_object())
                 continue;
-            ReflectionGroupFact fact{stringOf(item, "attribute"), stringOf(item, "value")};
+            ReflectionGroupFact fact{json_read::valueOr(item, "attribute", ""),
+                                     json_read::valueOr(item, "value", "")};
             // 说话形态（ADR-044）：值为空的不收——这次现场里没看到某个场合，不等于它不成立；
             // 项数与事实各算各的：事实至多 kMaxGroupCardWrites 项，说话形态至多 kMaxSpeechShapeItems 种场合
             const bool shape = isSpeechShapeAttribute(fact.attribute);

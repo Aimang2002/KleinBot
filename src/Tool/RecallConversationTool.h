@@ -5,6 +5,7 @@
 #include "../Port/ToolNames.h"
 #include "ToolArgumentParser.h"
 #include "../Memory/MemoryService.h"
+#include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <string>
 #include <vector>
@@ -75,16 +76,16 @@ public:
                     if (!fact.is_object())
                         continue;
                     StructuredFactQuery query;
-                    query.subject = fact.value("subject", "");
-                    query.predicate = fact.value("predicate", "");
-                    query.temporal = fact.value("temporal", "current");
+                    query.subject = json_read::valueOr(fact, "subject", "");
+                    query.predicate = json_read::valueOr(fact, "predicate", "");
+                    query.temporal = json_read::valueOr(fact, "temporal", "current");
                     if (!query.subject.empty() && !query.predicate.empty())
                         factQueries.push_back(std::move(query));
                     if (factQueries.size() >= 5)
                         break;
                 }
             }
-            const int requestedLimit = j.value("limit", 8);
+            const int requestedLimit = json_read::valueOr(j, "limit", 8);
             if (requestedLimit > 0)
                 limit = static_cast<std::size_t>(requestedLimit);
         }

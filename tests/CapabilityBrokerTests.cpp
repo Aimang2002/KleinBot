@@ -61,6 +61,11 @@ TEST(AppNameFromInfoTest, RejectsFailedOrMalformedResponses)
     emptyName.retcode = 0;
     emptyName.data = nlohmann::json({{"app_name", ""}});
     EXPECT_FALSE(appNameFromInfo(emptyName).has_value());
+
+    OneBotApiResult nullName; // Issue #21：null 与没给一样
+    nullName.retcode = 0;
+    nullName.data = nlohmann::json({{"app_name", nullptr}});
+    EXPECT_FALSE(appNameFromInfo(nullName).has_value());
 }
 
 namespace

@@ -395,6 +395,13 @@ TEST(MemoryServiceRecallTest, MixesLongTermMemoryWithIndependentRawHistory)
     EXPECT_NE(result.find("database = SQLite"), std::string::npos);
     EXPECT_NE(result.find("[原始对话/user] 项目部署还使用 Docker Compose"),
               std::string::npos);
+
+    // Issue #21：可选参数是 null 或类型不对当作没传，queries 照常检索
+    const std::string tolerant = tool.execute(
+        R"({"queries":["项目部署 Docker Compose"],"fact_queries":[{"subject":null,"predicate":3}],"limit":null})",
+        ToolContext{10, 0}).model_content;
+    EXPECT_NE(tolerant.find("[原始对话/user] 项目部署还使用 Docker Compose"), std::string::npos);
+    EXPECT_EQ(tool.execute("null", ToolContext{10, 0}).model_content, "错误：queries 不能为空。");
     service.shutdown();
 }
 
@@ -471,13 +478,14 @@ private:
 class ExtractionRecordingPort final : public LLMPort
 {
 public:
-    explicit ExtractionRecordingPort(ExtractionLog *log) : log(log) {}
+    explicit ExtractionRecordingPort(ExtractionLog *log, std::string reply = R"({"memories":[]})")
+        : log(log), reply(std::move(reply)) {}
     ChatResponse request_chat(const ChatModel &, const std::string &modelName, const ChatRequest &) override
     {
         log->record(modelName);
         ChatResponse response;
         response.code = 200;
-        response.content = R"({"memories":[]})";
+        response.content = reply;
         response.finish_reason = "stop";
         return response;
     }
@@ -493,6 +501,7 @@ public:
 
 private:
     ExtractionLog *log;
+    const std::string reply;
 };
 
 std::size_t recallEntries(const std::string &text)
@@ -711,4 +720,37 @@ TEST(MemoryServiceWorkerTest, ThrowingExtractionSkipsThatStepAndKeepsTheWorkerAl
     EXPECT_EQ(log.waitFor(3).size(), 3U) << "一批出过异常，下一批照常提取";
     service.shutdown();
     EXPECT_EQ(backlog.list(MemoryService::kBacklogKind).size(), 1U) << "没补成的积压还在";
+}
+
+// 模型答了但整份读不出（如 JSON 被截断）：这批丢掉、不进学习积压（积压的总重试次数没有上限），后面的批次照常提取
+TEST(MemoryServiceWorkerTest, UnreadableExtractionReplyIsDroppedWithoutEnteringTheBacklog)
+{
+    RecallTemporaryDirectory temporaryDirectory;
+    const auto databasePath = temporaryDirectory.path() + "/memory.db";
+    const auto modelPath = temporaryDirectory.path() + "/models.json";
+    std::ofstream(modelPath) << R"({"Models":[{"ModelName":["model-a"],"api_key":"k",)"
+                                R"("api_endpoint":"https://example.test/chat","APIStandard":"Fake"}]})";
+    ConversationStore conversations(databasePath);
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    Dock dock(network, &running);
+    ExtractionLog log;
+    dock.registerStandard("Fake", std::make_unique<ExtractionRecordingPort>(&log, R"({"memories":[{"memory_key":"pet)"));
+    ModelRegistry models(modelPath);
+    LearningBacklog backlog(databasePath, [] { return std::int64_t{1000}; });
+    MemoryOptions initial;
+    initial.enabled = true;
+    initial.model = "model-a";
+    initial.batchTurns = 1;
+    initial.idleMinutes = 60;
+    Live<MemoryOptions> options(initial);
+    MemoryService service(databasePath, conversations, dock, models, options, {}, &backlog);
+
+    service.enqueueTurn(11, "我养了一只猫", "真好", 1, 2);
+    ASSERT_EQ(log.waitFor(1).size(), 1U);
+    service.enqueueTurn(12, "明天去爬山", "注意安全", 3, 4);
+    EXPECT_EQ(log.waitFor(2).size(), 2U) << "上一批读不出，下一批照常提取";
+    service.shutdown(); // 等手上这一批处理完
+    ASSERT_TRUE(backlog.open());
+    EXPECT_TRUE(backlog.list(MemoryService::kBacklogKind).empty());
 }

@@ -24,16 +24,16 @@ public:
     VisionResponse request_vision(const ChatModel &model, const std::string &model_name, const std::string &prompt, const std::string &base64) override;
     ImageResponse request_image(const ChatModel &model, const std::string &model_name, const std::string &prompt) override;
 
-    // 公开供单元测试直接验证响应解析；生产路径仍由 request_chat 内部调用
+    // 公开供单元测试直接验证响应解析；生产路径仍由 request_chat / request_vision 内部调用。
+    // 整份不是 JSON 对象时返回码为本地的 502，见 ModelApiCaller/ResponseBody.h
     ChatResponse chat_json_parse(const std::string &response);
+    VisionResponse vision_json_parse(const std::string &response);
 
 private:
     // proxy：本次请求开头取到的代理（空 = 直连）；timeoutMs：0 = CurlRequestControl 默认超时
     std::pair<std::string, long> http_post(const std::string &proxy, const std::string &url,
                                            const std::string &api_key, const std::string &payload,
                                            long timeoutMs = 0);
-
-    VisionResponse vision_json_parse(const std::string &response);
 
     static size_t write_callback_chat(char *ptr, size_t size, size_t nmemb, void *userdata);
 

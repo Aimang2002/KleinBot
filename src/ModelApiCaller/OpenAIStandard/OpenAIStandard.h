@@ -28,7 +28,10 @@ public:
 
     ImageResponse request_image(const ChatModel &model, const std::string &model_name, const std::string &prompt) override;
 
-    // 生图响应解析（公开便于单测）：data[0].b64_json 优先，只有 url 时记到 image_url
+    // 响应解析（公开便于单测）。整份不是 JSON 对象时返回码为本地的 502，见 ModelApiCaller/ResponseBody.h
+    ChatResponse chat_json_parse(const std::string &response);
+    VisionResponse vision_json_parse(const std::string &response);
+    // 生图：data[0].b64_json 优先，只有 url 时记到 image_url
     ImageResponse draw_json_parse(const std::string &response);
 
 private:
@@ -36,10 +39,6 @@ private:
     std::pair<std::string, long> http_post(const std::string &proxy, const std::string &url,
                                            const std::string &api_key, const std::string &payload,
                                            long timeoutMs = 0);
-
-    ChatResponse chat_json_parse(const std::string &response);
-
-    VisionResponse vision_json_parse(const std::string &response);
 
     // 回调函数
     static size_t write_callback_chat(char *ptr, size_t size, size_t nmemb, void *userdata);

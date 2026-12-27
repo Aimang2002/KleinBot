@@ -1,13 +1,28 @@
 #include "OpenAIStandard.h"
 #include "../ChatPayloadBuilder.h"
+#include "../ResponseBody.h"
 #include "../Log/Log.h"
 #include "../../utils/CurlRequestControl.h"
+#include "../../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <chrono>
 #include <thread>
 #include <vector>
 #include <unistd.h>
 #include <string>
+
+namespace
+{
+// 工具参数按约定是一段 JSON 文本，有的网关直接给对象或数组：写成文本，真实参数不丢。
+// null 或别的类型按空参数，不给空串——空串不是合法 JSON，下游解析时会抛；没写这个键仍是空串
+std::string argumentsText(const nlohmann::json &function)
+{
+    if (!function.contains("arguments"))
+        return {};
+    const nlohmann::json &arguments = function["arguments"];
+    return arguments.is_structured() ? arguments.dump() : json_read::valueOr(function, "arguments", "{}");
+}
+}
 
 ChatResponse OpenAIStandard::request_chat(const ChatModel &model, const std::string &model_name, const ChatRequest &request)
 {
@@ -64,7 +79,7 @@ ChatResponse OpenAIStandard::request_chat(const ChatModel &model, const std::str
 
     LOG_DEBUG("返回的原始消息：" + p.first);
     deserialize_result = this->chat_json_parse(p.first);
-    deserialize_result.code = p.second;
+    response_body::applyHttpStatus(deserialize_result, p.second);
     deserialize_result.multimodal_unsupported = multimodalRequest &&
         ChatPayloadBuilder::explicitlyRejectsMultimodal(p.second, p.first);
 
@@ -102,7 +117,7 @@ VisionResponse OpenAIStandard::request_vision(const ChatModel &model, const std:
     }
     LOG_DEBUG("返回的原始消息：" + p.first);
     VisionResponse deserialize_result = this->vision_json_parse(p.first);
-    deserialize_result.code = p.second;
+    response_body::applyHttpStatus(deserialize_result, p.second);
     return deserialize_result;
 }
 
@@ -136,7 +151,7 @@ ImageResponse OpenAIStandard::request_image(const ChatModel &model, const std::s
         return response;
     }
     ImageResponse deserialize_result = this->draw_json_parse(p.first);
-    deserialize_result.code = p.second;
+    response_body::applyHttpStatus(deserialize_result, p.second);
     return deserialize_result;
 }
 
@@ -230,25 +245,25 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
     }
     try
     {
-        nlohmann::json json_data = nlohmann::json::parse(response);
+        const nlohmann::json json_data = response_body::parseObject(response);
         ChatResponse responseFormat;
 
-        // 获取错误信息
-        if (json_data.contains("error") && json_data.is_object())
+        // 获取错误信息（有的网关成功时也带 "error": null，不算错误）
+        if (const nlohmann::json *error = json_read::member(json_data, "error"))
         {
-            auto error = json_data["error"];
-            responseFormat.error_message = error.value("message", "");
+            responseFormat.error_message = json_read::valueOr(*error, "message", "");
             return responseFormat;
         }
 
-        if (json_data["choices"].is_array() && json_data["choices"].size() > 0)
+        const nlohmann::json *choices = json_read::member(json_data, "choices");
+        if (choices != nullptr && choices->is_array() && !choices->empty())
         {
-            for (auto &choice : json_data["choices"])
+            for (const auto &choice : *choices)
             {
-                if (choice["message"].is_object())
+                const nlohmann::json *msg = json_read::member(choice, "message");
+                if (msg != nullptr && msg->is_object())
                 {
-                    auto &msg = choice["message"];
-                    responseFormat.content = msg.value("content", "");
+                    responseFormat.content = json_read::valueOr(*msg, "content", "");
                     // 过滤 <think> 内容
                     std::string &s = responseFormat.content;
                     if (s.find("<think>") == 0)
@@ -266,22 +281,25 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
                     }
 
                     // 解析模型的工具调用请求
-                    if (msg.contains("tool_calls") && msg["tool_calls"].is_array())
+                    const nlohmann::json *toolCalls = json_read::member(*msg, "tool_calls");
+                    if (toolCalls != nullptr && toolCalls->is_array())
                     {
-                        for (auto &tc : msg["tool_calls"])
+                        for (const auto &tc : *toolCalls)
                         {
+                            if (!tc.is_object())
+                                continue;
                             ResponseToolCall call;
-                            call.id = tc.value("id", "");
-                            if (tc.contains("function") && tc["function"].is_object())
+                            call.id = json_read::valueOr(tc, "id", "");
+                            if (const nlohmann::json *function = json_read::member(tc, "function"))
                             {
-                                call.name = tc["function"].value("name", "");
-                                call.arguments = tc["function"].value("arguments", "");
+                                call.name = json_read::valueOr(*function, "name", "");
+                                call.arguments = argumentsText(*function);
                             }
                             responseFormat.tool_calls.push_back(call);
                         }
                     }
                 }
-                responseFormat.finish_reason = choice.value("finish_reason", "");
+                responseFormat.finish_reason = json_read::valueOr(choice, "finish_reason", "");
             }
         }
         else
@@ -289,12 +307,11 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
             responseFormat.content = "没有choices字段";
         }
 
-        if (json_data.contains("usage") && json_data["usage"].is_object())
+        if (const nlohmann::json *usage = json_read::member(json_data, "usage"))
         {
-            auto &usage = json_data["usage"];
-            responseFormat.input_tokens = usage.value("prompt_tokens", 0);
-            responseFormat.output_tokens = usage.value("completion_tokens", 0);
-            responseFormat.total_tokens = usage.value("total_tokens", 0);
+            responseFormat.input_tokens = json_read::valueOr(*usage, "prompt_tokens", 0);
+            responseFormat.output_tokens = json_read::valueOr(*usage, "completion_tokens", 0);
+            responseFormat.total_tokens = json_read::valueOr(*usage, "total_tokens", 0);
         }
 
         return responseFormat;
@@ -302,7 +319,7 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
     catch (const std::exception &e)
     {
         LOG_ERROR("JSON解析错误，错误内容：" + std::string(e.what()));
-        return {};
+        return response_body::malformed<ChatResponse>();
     }
 }
 
@@ -316,20 +333,20 @@ ImageResponse OpenAIStandard::draw_json_parse(const std::string &response)
     try
     {
         ImageResponse responseFormat;
-        nlohmann::json doc = nlohmann::json::parse(response);
+        const nlohmann::json doc = response_body::parseObject(response);
 
         // 获取错误信息
-        if (doc.contains("error") && doc.is_object())
+        if (const nlohmann::json *error = json_read::member(doc, "error"))
         {
-            auto error = doc["error"];
-            responseFormat.error_message = error.value("message", "");
+            responseFormat.error_message = json_read::valueOr(*error, "message", "");
             return responseFormat;
         }
 
-        if (doc.contains("data") && doc["data"].is_array() && !doc["data"].empty())
+        const nlohmann::json *data = json_read::member(doc, "data");
+        if (data != nullptr && data->is_array() && !data->empty())
         {
-            responseFormat.image_base64 = doc["data"][0].value("b64_json", "");
-            responseFormat.image_url = doc["data"][0].value("url", "");
+            responseFormat.image_base64 = json_read::valueOr(data->front(), "b64_json", "");
+            responseFormat.image_url = json_read::valueOr(data->front(), "url", "");
             std::string prefix = responseFormat.image_base64.substr(0, 22);
             if (prefix.find("data:image/png;base64,") != std::string::npos)
             {
@@ -337,12 +354,11 @@ ImageResponse OpenAIStandard::draw_json_parse(const std::string &response)
             }
         }
 
-        if (doc.contains("usage") && doc["usage"].is_object())
+        if (const nlohmann::json *usage = json_read::member(doc, "usage"))
         {
-            const auto &data = doc["usage"];
-            responseFormat.input_tokens = data.value("input_tokens", 0);
-            responseFormat.output_tokens = data.value("output_tokens", 0);
-            responseFormat.total_tokens = data.value("total_tokens", 0);
+            responseFormat.input_tokens = json_read::valueOr(*usage, "input_tokens", 0);
+            responseFormat.output_tokens = json_read::valueOr(*usage, "output_tokens", 0);
+            responseFormat.total_tokens = json_read::valueOr(*usage, "total_tokens", 0);
         }
         return responseFormat;
     }
@@ -350,8 +366,8 @@ ImageResponse OpenAIStandard::draw_json_parse(const std::string &response)
     {
         LOG_ERROR("Json解析失败。error：" + std::string(e.what()));
         std::cerr << e.what() << '\n';
+        return response_body::malformed<ImageResponse>();
     }
-    return {};
 }
 
 VisionResponse OpenAIStandard::vision_json_parse(const std::string &response)
@@ -359,41 +375,40 @@ VisionResponse OpenAIStandard::vision_json_parse(const std::string &response)
     VisionResponse responseFormat;
     try
     {
-        nlohmann::json doc = nlohmann::json::parse(response);
+        const nlohmann::json doc = response_body::parseObject(response);
 
         // 获取错误信息
-        if (doc.contains("error") && doc.is_object())
+        if (const nlohmann::json *error = json_read::member(doc, "error"))
         {
-            auto error = doc["error"];
-            responseFormat.error_message = error.value("message", "");
+            responseFormat.error_message = json_read::valueOr(*error, "message", "");
             return responseFormat;
         }
 
         // 获取 choices 中的内容
-        if (doc["choices"].is_array() && !doc["choices"].empty() && doc["choices"][0].is_object())
+        const nlohmann::json *choices = json_read::member(doc, "choices");
+        if (choices != nullptr && choices->is_array() && !choices->empty())
         {
-            nlohmann::json choices = doc["choices"][0];
-            responseFormat.finish_reason = choices.value("finish_reason", "");
-            if (choices["message"].is_object())
+            const nlohmann::json &choice = choices->front();
+            responseFormat.finish_reason = json_read::valueOr(choice, "finish_reason", "");
+            if (const nlohmann::json *message = json_read::member(choice, "message"))
             {
-                responseFormat.content = choices["message"].value("content", "");
-                responseFormat.refusal = choices["message"].value("refusal", "");
+                responseFormat.content = json_read::valueOr(*message, "content", "");
+                responseFormat.refusal = json_read::valueOr(*message, "refusal", "");
             }
         }
 
         // 获取 usage 中的内容
-        if (doc["usage"].is_object())
+        if (const nlohmann::json *usage = json_read::member(doc, "usage"))
         {
-            nlohmann::json usage = doc["usage"];
-            responseFormat.output_tokens = usage.value("completion_tokens", 0);
-            responseFormat.input_tokens = usage.value("prompt_tokens", 0);
-            responseFormat.total_tokens = usage.value("total_tokens", 0);
+            responseFormat.output_tokens = json_read::valueOr(*usage, "completion_tokens", 0);
+            responseFormat.input_tokens = json_read::valueOr(*usage, "prompt_tokens", 0);
+            responseFormat.total_tokens = json_read::valueOr(*usage, "total_tokens", 0);
         }
     }
     catch (const std::exception &e)
     {
         LOG_ERROR("返回的内容不是有效的Json对象。详细：" + std::string(e.what()));
-        responseFormat.content = "系统提示：非法的Json";
+        return response_body::malformed<VisionResponse>();
     }
     return responseFormat;
 }

@@ -121,3 +121,22 @@ TEST(InspectImageToolReadinessTest, ExplainsWhenVisionModelUnconfigured)
     EXPECT_TRUE(result.outbound_messages.empty());
     EXPECT_FALSE(result.terminal);
 }
+
+// Issue #21：参数是 null 或类型不对当作没传，模型看到的是工具自己的“缺什么”，不是 JSON 库的报错
+TEST(ImageToolArgumentTest, WrongTypedArgumentsCountAsMissing)
+{
+    TemporaryDirectory temporaryDirectory;
+    ASSERT_FALSE(temporaryDirectory.path().empty());
+    Live<DockOptions> network{DockOptions{}};
+    Dock dock(network);
+    ImageAssetStore store(temporaryDirectory.path() + "/assets.db",
+                          temporaryDirectory.path() + "/images");
+
+    GenerateImageTool generate(dock, store, readyEndpoint());
+    for (const char *arguments : {R"({"prompt":null})", R"({"prompt":["一只猫"]})", "null", "[]"})
+        EXPECT_EQ(generate.execute(arguments, ToolContext{}).model_content, "错误：图片提示词不能为空。") << arguments;
+
+    InspectImageTool inspect(dock, store, readyEndpoint());
+    EXPECT_EQ(inspect.execute(R"({"question":null,"asset_id":5,"source":null})", ToolContext{10, 0}).model_content,
+              "错误：没有找到可查看的历史图片。");
+}

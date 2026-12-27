@@ -11,6 +11,7 @@
 #include "../Network/TransportConfig.h"
 #include "../Perception/GroupListService.h"
 #include "../Version/VersionInfo.h"
+#include "../utils/JsonRead.h"
 #include "../../Library/httplib/httplib.h"
 
 #include <algorithm>
@@ -313,10 +314,10 @@ json queryBotInfo(OneBotApiChannel *apiChannel)
         return info;
 
     info["connected"] = true;
-    info["user_id"] = login.data.value("user_id", 0ULL);
-    info["nickname"] = login.data.value("nickname", "");
+    info["user_id"] = json_read::valueOr(login.data, "user_id", 0ULL);
+    info["nickname"] = json_read::valueOr(login.data, "nickname", "");
 
-    const long long selfId = login.data.value("user_id", 0LL);
+    const long long selfId = json_read::valueOr(login.data, "user_id", 0LL);
     if (selfId != 0)
     {
         const OneBotApiResult stranger = apiChannel->call(
@@ -349,7 +350,7 @@ json buildBotInfoResponse(const ConfigSnapshotStore &store, OneBotApiChannel *ap
         {"connected", false}
     };
     const json botInfo = queryBotInfo(apiChannel);
-    response["connected"] = botInfo.value("connected", false);
+    response["connected"] = json_read::valueOr(botInfo, "connected", false);
     if (botInfo.contains("user_id"))
         response["user_id"] = botInfo["user_id"];
     if (botInfo.contains("nickname"))

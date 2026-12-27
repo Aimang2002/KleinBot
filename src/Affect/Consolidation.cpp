@@ -1,5 +1,6 @@
 #include "Consolidation.h"
 
+#include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
@@ -41,14 +42,6 @@ std::string jsonPayload(const std::string &content)
     if (start == std::string::npos || end == std::string::npos || end < start)
         return {};
     return content.substr(start, end - start + 1);
-}
-
-std::string stringOf(const nlohmann::json &object, const char *field)
-{
-    const auto it = object.find(field);
-    if (it == object.end() || !it->is_string())
-        return {};
-    return it->get<std::string>();
 }
 
 // 编号：正整数，或只含数字的字符串；别的算 0
@@ -164,9 +157,9 @@ std::optional<ConsolidationOutput> parseConsolidation(const std::string &raw, st
                 for (const nlohmann::json &id : *from)
                     if (const std::int64_t value = idOf(id); value > 0)
                         merge.from.push_back(value);
-            merge.text = stringOf(item, "text");
-            merge.searchText = stringOf(item, "search_text");
-            merge.why = stringOf(item, "why");
+            merge.text = json_read::valueOr(item, "text", "");
+            merge.searchText = json_read::valueOr(item, "search_text", "");
+            merge.why = json_read::valueOr(item, "why", "");
             output.merges.push_back(std::move(merge));
         }
     }
@@ -182,7 +175,7 @@ std::optional<ConsolidationOutput> parseConsolidation(const std::string &raw, st
             const std::int64_t value = id != item.end() ? idOf(*id) : 0;
             if (value <= 0)
                 continue;
-            output.retires.push_back({value, stringOf(item, "why")});
+            output.retires.push_back({value, json_read::valueOr(item, "why", "")});
         }
     }
     return output;

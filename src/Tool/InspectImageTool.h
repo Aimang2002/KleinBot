@@ -8,6 +8,7 @@
 #include "ToolArgumentParser.h"
 #include "../ModelApiCaller/ModelEndpointOptions.h"
 #include "../ModelApiCaller/Dock.hpp"
+#include "../utils/JsonRead.h"
 
 class InspectImageTool : public Tool
 {
@@ -51,7 +52,7 @@ public:
                 return {readiness, {}, {}};
 
             const auto arguments = parseToolArguments(args);
-            const std::string question = arguments.value("question", "请详细分析这张图片");
+            const std::string question = json_read::valueOr(arguments, "question", "请详细分析这张图片");
             std::string resolveNote;
             const auto asset = resolveImageAsset(assetStore, sharedAssets, ctx, arguments, &resolveNote);
             if (!asset)

@@ -9,6 +9,7 @@
 #include "../Asset/ImagePlaceholder.h"
 #include "../ModelApiCaller/ModelEndpointOptions.h"
 #include "../ModelApiCaller/Dock.hpp"
+#include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 
 class GenerateImageTool : public Tool
@@ -53,7 +54,7 @@ public:
                 return {readiness, {}, {}};
 
             const auto arguments = parseToolArguments(args);
-            const std::string prompt = arguments.value("prompt", "");
+            const std::string prompt = json_read::valueOr(arguments, "prompt", "");
             if (prompt.empty())
                 return {"错误：图片提示词不能为空。", {}, {}};
 

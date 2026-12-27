@@ -2,6 +2,7 @@
 
 #include "utils/CurlRequestControl.h"
 #include "Network/HttpApiChannel.h"
+#include "Network/OneBotHttpTransport.h"
 #include "../Library/httplib/httplib.h"
 #include "Action/WebFetchAction.h"
 #include "ModelApiCaller/AnthropicStandard/AnthropicStandard.h"
@@ -438,4 +439,142 @@ TEST(OneBotChannelProxyTest, PlainCurlWouldFollowTheDeadProxy)
     // libcurl 认得 127.0.0.0/8 的版本会直连成功，那时这条对照不成立，不算失败
     if (plain != CURLE_OK)
         EXPECT_EQ(hitsAfterPlain, 0);
+}
+
+namespace
+{
+// 本机假服务：任何 POST 都回同一个状态码与响应体
+struct FixedReplyServer
+{
+    httplib::Server server;
+    std::thread thread;
+    int port = 0;
+
+    FixedReplyServer(int status, const std::string &body)
+    {
+        server.Post(".*", [status, body](const httplib::Request &, httplib::Response &response)
+                    {
+                        response.status = status;
+                        response.set_content(body, "text/html");
+                    });
+        port = server.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+    }
+    ~FixedReplyServer()
+    {
+        server.stop();
+        if (thread.joinable())
+            thread.join();
+    }
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+};
+}
+
+// Issue #21：HTTP 200 但响应体不是 JSON（网关的登录页、错误页）是失败，调用方只认返回码，所以要换成 502；
+// 供应商自己给的失败码更具体，不盖掉
+TEST(ModelFailureTest, MalformedBodyIsAFailureButKeepsTheProvidersOwnErrorCode)
+{
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    OpenAIStandard openAI(network, &running);
+    AnthropicStandard anthropic(network, &running);
+    ChatRequest request;
+    request.history.push_back({"user", "hi"});
+    ChatModel model;
+    model.api_key = "k";
+
+    for (const auto &[status, expected] : {std::pair<int, int>{200, 502}, std::pair<int, int>{404, 404}})
+    {
+        FixedReplyServer server(status, "<html>网关页面</html>");
+        ASSERT_GT(server.port, 0);
+        model.endpoint = server.url() + "/v1/chat";
+        for (LLMPort *port : {static_cast<LLMPort *>(&openAI), static_cast<LLMPort *>(&anthropic)})
+        {
+            const ChatResponse chat = port->request_chat(model, "model", request);
+            EXPECT_EQ(chat.code, expected);
+            EXPECT_FALSE(chat.error_message.empty());
+            const VisionResponse vision = port->request_vision(model, "model", "question", "aGVsbG8=");
+            EXPECT_EQ(vision.code, expected);
+            EXPECT_FALSE(vision.error_message.empty());
+        }
+        EXPECT_EQ(openAI.request_image(model, "model", "prompt").code, expected);
+    }
+
+    FixedReplyServer healthy(200, R"({"choices":[{"finish_reason":"stop","message":{"content":"你好"}}]})");
+    model.endpoint = healthy.url() + "/v1/chat";
+    const ChatResponse ok = openAI.request_chat(model, "model", request);
+    EXPECT_EQ(ok.code, 200);
+    EXPECT_EQ(ok.content, "你好");
+}
+
+// 协议端响应里的 null 按默认值；retcode 例外：它的默认值等于成功，写了却读不出、或整份不是对象，都算没调通
+TEST(OneBotHttpApiParseTest, NullFieldsFallBackButNonObjectBodyIsAFailure)
+{
+    const auto call = [](const std::string &body)
+    {
+        FixedReplyServer server(200, body);
+        HttpApiChannel channel(server.url(), "", 2000, 2000);
+        return channel.call("get_group_list", nlohmann::json::object(), std::chrono::milliseconds(2000));
+    };
+    const OneBotApiResult tolerant = call(R"({"status":null,"retcode":0,"data":[{"group_id":1}],"echo":null})");
+    EXPECT_FALSE(tolerant.networkError);
+    EXPECT_TRUE(tolerant.status.empty());
+    EXPECT_EQ(tolerant.retcode, 0);
+    EXPECT_EQ(tolerant.data.size(), 1u);
+    EXPECT_NE(tolerant.echo, 0) << "沿用请求自己的 echo";
+
+    const OneBotApiResult omitted = call(R"({"status":"ok"})");
+    EXPECT_FALSE(omitted.networkError) << "没写 retcode：照旧按 0";
+    EXPECT_EQ(omitted.retcode, 0);
+    EXPECT_TRUE(call(R"({"status":"ok","retcode":null})").networkError);
+    EXPECT_TRUE(call(R"({"status":"failed","retcode":"1404"})").networkError);
+
+    EXPECT_TRUE(call("[]").networkError);
+    EXPECT_TRUE(call("null").networkError);
+    EXPECT_TRUE(call("<html></html>").networkError);
+}
+
+namespace
+{
+// 收一条回执；传输线程写、测试线程等
+class SingleReceiptSink final : public DeliveryReceiptSink
+{
+public:
+    void onReceipt(DeliveryReceipt receipt) override { received.set_value(std::move(receipt)); }
+    std::promise<DeliveryReceipt> received;
+};
+}
+
+// HTTP 投递的回执：status、retcode 的默认值等于“已受理”，写了却读不出时只能说不知道，
+// 说成 sent 是伪造，说成 failed 可能引来重发
+TEST(OneBotHttpReceiptTest, UnreadableStatusOrRetcodeIsUnknownNotSent)
+{
+    const auto receiptFor = [](const std::string &body)
+    {
+        FixedReplyServer server(200, body);
+        TransportConfig config;
+        config.http.apiBaseUrl = server.url();
+        InboundMessageQueue inbound;
+        OutboundMessageQueue outbound;
+        const OneBotEventDecoder decoder;
+        const OneBotMessageEncoder encoder;
+        SingleReceiptSink sink;
+        std::future<DeliveryReceipt> receipt = sink.received.get_future();
+        outbound.push({DirectMessageTarget{"10001"}, TextMessage{"你好"}, std::nullopt, "delivery-1"});
+        std::atomic<bool> running{true};
+        std::thread transport([&]
+                              { OneBotHttpTransport::run(config, inbound, outbound, decoder, encoder, &sink, running); });
+        const bool ready = receipt.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        running.store(false);
+        transport.join();
+        return ready ? receipt.get().status : std::string("没有回执");
+    };
+
+    EXPECT_EQ(receiptFor(R"({"status":"ok","retcode":0,"data":{"message_id":7}})"), "sent");
+    EXPECT_EQ(receiptFor("{}"), "sent") << "两个键都没写：照旧算已受理";
+    EXPECT_EQ(receiptFor(R"({"status":"failed","retcode":1404})"), "failed");
+    for (const char *unreadable : {R"({"status":"ok","retcode":null})", R"({"status":"ok","retcode":"1404"})",
+                                   R"({"status":null,"retcode":0})", R"({"status":1,"retcode":0})", "[]", "null"})
+        EXPECT_EQ(receiptFor(unreadable), "unknown") << unreadable;
 }

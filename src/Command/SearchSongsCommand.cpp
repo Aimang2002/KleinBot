@@ -1,5 +1,6 @@
 #include "SearchSongsCommand.h"
 #include "../submodules/CloudMusicID/CloudMusicID.h"
+#include "../utils/JsonRead.h"
 #include "../utils/Utils.hpp"
 #include "../../Library/nlohmann/json.hpp"
 
@@ -32,7 +33,7 @@ CommandResult SearchSongsCommand::execute(const CommandContext &ctx)
         auto r = response["result"];
         if (r.contains("songs") && r["songs"].is_array() && !r["songs"].empty() && r["songs"][0].is_object())
         {
-            songID = r["songs"][0].value("id", (long long)0);
+            songID = json_read::valueOr(r["songs"][0], "id", 0LL);
         }
     }
 
