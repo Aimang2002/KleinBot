@@ -38,7 +38,7 @@ SOURCE_SUFFIXES = {".h", ".hpp", ".cpp"}
 # 模块名是 src 下的一级目录名；src 顶层的源文件用不带后缀的文件名（main.cpp → main）。
 # 新增模块必须在这里登记，没登记的会报错
 LAYERS = (
-    ("Log", "utils", "JsonParse", "Version"),
+    ("Log", "utils", "Version"),
     ("Port", "ModelRegistry"),
     (
         "Configuration",

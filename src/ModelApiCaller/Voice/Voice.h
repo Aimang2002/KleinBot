@@ -34,14 +34,6 @@ public:
      * 只做一次 TCP 连接（1 秒超时），不合成。合成失败会立即把它置为不可用。
      */
     bool reachable();
-    /**
-     * @brief 获取base64编码
-     *
-     * @param input 	源数据
-     *
-     *@return   正常返回base64编码，错误则返回空字符串
-     */
-    std::string dataToBase64(const std::string &input);
     ~Voice();
 
 private:

@@ -1,5 +1,4 @@
 #include "UserSessionService.h"
-#include "../JsonParse/JsonParse.h"
 #include "../Log/Log.h"
 #include "../Persistence/ConversationStore.h"
 #include "../Memory/MemoryService.h"
@@ -254,22 +253,6 @@ std::string UserSessionService::removePreviousContext(const uint64_t user_id)
         }
     }
     return "没有上下文！";
-}
-
-std::vector<TimestampedMessage> UserSessionService::getChatHistory(const uint64_t user_id)
-{
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
-    std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
-    return this->user_messages->find(user_id)->second.user_chatHistory;
-}
-
-void UserSessionService::updateChatHistory(const uint64_t user_id, const std::vector<TimestampedMessage> &history)
-{
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
-    std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
-    this->user_messages->find(user_id)->second.user_chatHistory = history;
 }
 
 int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::string &role, const std::string &content)

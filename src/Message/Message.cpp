@@ -1,4 +1,3 @@
-#include "../ModelApiCaller/Dock.hpp"
 #include "../submodules/CloudMusicID/CloudMusicID.h"
 #include "../utils/Utils.hpp"
 #include "../utils/TextSplit.h"
@@ -28,17 +27,13 @@
 #include "../Port/RecallTrace.h"
 #include <algorithm>
 #include <ctime>
-#include <iomanip>
-#include <sstream>
 #include <thread>
 #include <chrono>
 
-std::mt19937 mt_rand(1000);
-
-Message::Message(Dock &dock, UserSessionService &userSession, ChatService &chatService,
+Message::Message(UserSessionService &userSession, ChatService &chatService,
                  MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
                  CommandRegistry &registry, const Live<MessageOptions> &options,
-                 EndpointProvider visionModel, const Live<AffectOptions> &affectOptions,
+                 const Live<AffectOptions> &affectOptions,
                  TypingIndicator *typingIndicator, PerceptionChannel *perception,
                  GroupContextService *groupContext,
                  affect::DecisionRecorder *decisionRecorder,
@@ -46,9 +41,9 @@ Message::Message(Dock &dock, UserSessionService &userSession, ChatService &chatS
                  affect::DecisionPolicy *decisionPolicy,
                  const affect::DeployerFacts *deployerFacts,
                  affect::KnowledgeLedger *knowledgeLedger)
-    : dock(dock), userSession(userSession), chatService(chatService), sender(sender),
+    : userSession(userSession), chatService(chatService), sender(sender),
       imageAssetStore(imageAssetStore), registry(registry),
-      options(options), visionModel(std::move(visionModel)),
+      options(options),
       typingIndicator(typingIndicator), perception(perception),
       groupContext(groupContext), decisionRecorder(decisionRecorder), sharedAssets(sharedAssets),
       decisionPolicy(decisionPolicy), affectOptions(affectOptions), deployerFacts(deployerFacts),
@@ -554,148 +549,6 @@ bool Message::messageFilter(const InboundMessage &data)
 	}
 	// 私聊直接放行
 	return true;
-}
-
-// 回调函数用于写入数据到文件
-size_t write_data(void *ptr, size_t size, size_t nmemb, std::string *data)
-{
-	data->append(reinterpret_cast<const char *>(ptr), size * nmemb);
-	return size * nmemb;
-}
-
-// 数据流转为base64编码
-std::string Message::dataToBase64(const std::string &input)
-{
-	const std::string base64_chars =
-		"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-		"abcdefghijklmnopqrstuvwxyz"
-		"0123456789+/";
-
-	std::string encoded;
-	unsigned int val = 0;
-	int bits = -6;
-	const unsigned int mask = 0x3F; // 0b00111111
-
-	for (unsigned char c : input)
-	{
-		val = (val << 8) + c;
-		bits += 8;
-		while (bits >= 0)
-		{
-			encoded.push_back(base64_chars[(val >> bits) & mask]);
-			bits -= 6;
-		}
-	}
-
-	if (bits > -6)
-	{
-		encoded.push_back(base64_chars[((val << 8) >> (bits + 8)) & mask]);
-	}
-
-	while (encoded.size() % 4 != 0)
-	{
-		encoded.push_back('=');
-	}
-
-	return encoded;
-}
-
-std::string Message::encodeToURL(const std::string &input)
-{
-	std::ostringstream escaped;
-	escaped.fill('0');
-	escaped << std::hex;
-
-	for (char c : input)
-	{
-		// 保持字母数字和其他可接受的字符不变
-		if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
-		{
-			escaped << c;
-		}
-		else if (c == ' ')
-		{
-			escaped << '+';
-		}
-		else
-		{
-			escaped << std::uppercase;
-			escaped << '%' << std::setw(2) << int((unsigned char)c);
-			escaped << std::nouppercase;
-		}
-	}
-	return escaped.str();
-}
-
-std::string Message::provideImageRecognition(const uint64_t user_id, const std::string &message, const std::string &message_data_url)
-{
-	std::string conversation = message; // plain_text 已去 CQ 码，无需再切割
-
-	// 若不存在prompt，则设置默认prompt
-	if (conversation.size() < 6)
-	{
-		conversation = "Please analyze this picture in all aspects and answer it in Chinese";
-	}
-
-	// 初始化
-	CURL *curl_handle = curl_easy_init();
-	if (!curl_handle)
-	{
-		LOG_ERROR("curl 无法初始化。");
-		return {};
-	}
-	CURLcode res;
-	std::string input;
-
-	// 开始执行下载操作
-	if (curl_handle)
-	{
-		curl_easy_setopt(curl_handle, CURLOPT_URL, message_data_url.c_str());
-		curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, write_data);
-		curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, &input);
-
-		res = curl_easy_perform(curl_handle);
-		if (res != CURLE_OK)
-		{
-			LOG_ERROR("Failed to download image: " + std::string(curl_easy_strerror(res)));
-			curl_easy_cleanup(curl_handle);
-			return {};
-		}
-	}
-	else
-	{
-		LOG_ERROR("Failed to initialize curl handle.");
-		return {};
-	}
-	curl_easy_cleanup(curl_handle);
-	LOG_INFO("图片下载完成，大小为：" + std::to_string(input.size() / 1024.0 / 1024.0) + "MB");
-
-	// 下载完成，将数据转为base64编码
-	std::string base64 = this->dataToBase64(input);
-
-
-	auto response = this->dock.RequestVision(currentEndpoint(visionModel), conversation, base64);
-	std::string answer = response.content;
-	std::cout << "OpenAI response: " << answer << std::endl;
-	if (response.code != 200)
-	{
-		LOG_ERROR("OpenAI response: " + response.content);
-		answer = "系统提示：分析超时，请重试。";
-	}
-	else
-	{
-		if (response.finish_reason == "length")
-		{
-			answer += "回复过长，可能是程序bug，请联系管理员上报bug";
-		}
-		else if (response.finish_reason == "content_filter")
-		{
-			answer = response.refusal;
-		}
-		return answer;
-	}
-
-	return {};
 }
 
 Message::~Message()

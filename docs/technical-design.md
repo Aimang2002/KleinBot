@@ -186,7 +186,7 @@ flowchart TD
     MessageSenderPort -.实现.-> QueuedMessageSender
 ```
 
-这张图只描述核心对象的依赖方向。配置文件读取被限制在组合根和 `src/Configuration/`；`src/Bootstrap/` 是唯一同时认识 Schema DTO 与运行时模块 Options 的映射边界，业务模块只接收自己拥有的配置类型。该规则由 `ArchitectureDependencyPython` 自动检查。部分通用 `JsonParse` 调用仍是已知基础设施穿刺。
+这张图只描述核心对象的依赖方向。配置文件读取被限制在组合根和 `src/Configuration/`；`src/Bootstrap/` 是唯一同时认识 Schema DTO 与运行时模块 Options 的映射边界，业务模块只接收自己拥有的配置类型。该规则由 `ArchitectureDependencyPython` 自动检查。
 
 #### 3.3.3 上下文、原始历史和长期记忆
 
@@ -353,7 +353,7 @@ flowchart TB
 - `QueuedMessageSender` 通过 `MessageSenderPort` 接收语义消息，出站队列不包含 OneBot、Milky 或 Satori 报文；
 - `OneBotMessageEncoder` 位于协议边缘，当前客户端模式 WebSocket 在出队后才构造 OneBot action；
 - Voice 能力尚未全部通过专门端口隔离；
-- `InboundMessageQueue` 和 `OutboundMessageQueue` 都由组合根持有并通过引用注入；配置也由组合根加载后按领域切片注入，部分通用 `JsonParse` 调用仍是已知基础设施穿刺。
+- `InboundMessageQueue` 和 `OutboundMessageQueue` 都由组合根持有并通过引用注入；配置也由组合根加载后按领域切片注入。
 
 </details>
 
@@ -366,7 +366,7 @@ flowchart TB
 | `MyWebSocket` / `MyReverseWebSocket` | 入站队列、出站投递队列、协议编码器和 `TransportConfig` | `Configuration`、`UserSessionService`、模型供应商 SDK、SQLite 表细节 |
 | `Configuration` | JSON、Schema DTO、诊断 | `Network`、业务服务、模块 Options |
 | `Bootstrap` | Schema DTO、模块 Options、适配器配置、`utils/Live.h`（活值，ADR-023） | 业务规则和运行期业务状态 |
-| `Message` | `CommandRegistry`、`ChatService`、`MessageSenderPort`、视觉/TTS 临时适配器 | SQL、OpenAI/Anthropic 请求 JSON、OneBot socket 写操作 |
+| `Message` | `CommandRegistry`、`ChatService`、`MessageSenderPort` | SQL、OpenAI/Anthropic 请求 JSON、OneBot socket 写操作 |
 | `Command` | 命令文本、`CommandContext`、注入的 `Action` | 直接实现已迁移 Action 的业务逻辑、拼 OneBot/CQ 协议字符串 |
 | `Action` | 结构化参数、`ActionContext` | 对应业务操作的 `ActionResult` | QQ 命令语法、模型 tool_call 协议、OneBot 消息格式 |
 | `ActionTool` | `ActionDescriptor`、Tool 参数 | `ToolResult` | 重复实现 Action 业务规则 |
@@ -406,7 +406,7 @@ flowchart TB
 | `ModelRegistry` | `main` 栈对象 | 多处持引用 | 必须晚于所有引用者析构 |
 | `ConversationStore` | `main` 栈对象 | USS 和记忆服务持引用 | 必须早于 USS 创建、晚于 USS 析构 |
 | `UserSessionService` | `main` 栈对象 | ChatService、Message、Command 持引用 | 消息任务退出前不可析构 |
-| `Dock` | `main` 栈对象 | ChatService、Message、MemoryExtractor 持引用 | 模型调用和记忆线程退出前不可析构 |
+| `Dock` | `main` 栈对象 | ChatService、MemoryExtractor、图片工具与 `#生成图片` 持引用 | 模型调用和记忆线程退出前不可析构 |
 | `MemoryService` | `main` 栈对象 | ChatService、USS、Recall tool 使用 | 消息线程完成后再 shutdown |
 | `PersonCards`（人物卡，ADR-032） | `main` 栈对象，紧随 `MemoryService` | `Message`、`EngagementService` 持指针，`UpdatePersonCardAction` 持引用 | 先于工具注册表构造、后于它析构 |
 | `GroupCards`（群卡，ADR-036） | `main` 栈对象，紧随 `PersonCards` | `Message`、`EngagementService`、`ReflectionService` 持指针；写群卡工具与 `ForgetGuidanceAction` 的删除回调是捕获它引用的 lambda | 先于工具注册表构造、后于它析构 |
@@ -438,7 +438,7 @@ flowchart TB
 2. **命令分发留在适配层**：命令前缀和部分命令行为与聊天入口及 QQ 交互方式相关。`ChatService` 只负责模型对话，不负责决定一段文本是不是 `#命令`。
 3. **暂不抽通用 HttpClient**：OpenAI 和 Anthropic 存在重复 libcurl 代码，但只有两个适配器。等第三个真实适配器出现并确认重复形态后再提取，遵循“三次重复再抽象”。
 4. **暂不抽 ConversationStorePort**：当前只有 SQLite 实现。USS 已经隔离“何时存”，Store 隔离“怎么存”；第二个真实存储后端出现前，额外接口收益有限。
-5. **不为形式纯度一次性移除全部单例**：配置单例和 `TimingTast` 单例均已移除；`JsonParse` 仍是已知刺穿点。入站、出站消息队列、提醒队列和配置快照均由组合根持有；其他单例仍应在有具体收益和测试保护时逐步收敛。
+5. **不为形式纯度一次性移除全部单例**：配置单例、`TimingTast` 单例和 `JsonParse` 单例均已移除。入站、出站消息队列、提醒队列和配置快照均由组合根持有；其他单例仍应在有具体收益和测试保护时逐步收敛。
 
 这些是“决策延迟”，不是忘记实现。后续修改如果要推翻，应先记录新需求、替代方案、迁移范围和验证结果。
 
@@ -708,7 +708,6 @@ InboundMessage
 ### 5.8 异常边界
 
 - 工作任务外层捕获 `std::exception`，避免单条消息使工作线程退出；
-- `JsonParse::jsonReader` 的 parse error 会被工作任务捕获并记录；
 - `Message::handleMessage` 自身也捕获业务路径异常，但目前只写 `stderr`，不一定给用户错误回复；
 - Tool 执行异常在 ChatService 内被转为 tool 结果；
 - HTTP adapter 不应抛出跨越 Dock 的异常，应尽量返回统一错误 DTO；
@@ -1537,7 +1536,7 @@ Command 和聊天编排不得直接拼 CQ 码、OneBot envelope 或 WebSocket pa
 
 普通对话、工具循环、回复写回和长期记忆入队应由 `ChatService` 协调。命令、定时任务或新入口不得复制一套“构造 history → 调 Dock → 解析错误 → 写回会话”的流程。
 
-例外是明确的无状态能力，例如视觉识别目前仍在 `Message`，但它不应偷偷修改聊天 history。未来若视觉进入多轮上下文，应先设计应用层多模态消息模型，而不是在 `Message` 中直接 append 文本占位。
+例外是明确的无状态能力，例如看图工具与群聊瞥视直接调 `Dock` 的视觉接口，但它们不应偷偷修改聊天 history。未来若视觉进入多轮上下文，应先设计应用层多模态消息模型，而不是在 `Message` 中直接 append 文本占位。
 
 ### 19.6 用户会话只能由 `UserSessionService` 修改
 
@@ -1581,7 +1580,7 @@ getChatHistory() → 复制整个 vector → push_back → updateChatHistory() �
 - 很难精确映射 SQLite 自增 ID；
 - 写回点分散，不利于维持内存/数据库一致性。
 
-当前 `getChatHistory` 和 `updateChatHistory` 已基本没有主路径调用者。新代码不得因为接口存在而重新使用整段覆盖语义。
+`getChatHistory` 和 `updateChatHistory` 两个接口已删除（#57），不要为了整段覆盖把它们加回来。
 
 ### 19.9 持久化失败不得拖垮主聊天
 

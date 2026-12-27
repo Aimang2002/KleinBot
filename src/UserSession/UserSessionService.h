@@ -72,8 +72,6 @@ public:
     void resetPersonality(const uint64_t user_id);
     void switchModel(const uint64_t user_id, const std::string &modelName);
     std::string removePreviousContext(const uint64_t user_id);
-    std::vector<TimestampedMessage> getChatHistory(const uint64_t user_id);
-    void updateChatHistory(const uint64_t user_id, const std::vector<TimestampedMessage> &history);
     int64_t appendMessage(const uint64_t user_id, const std::string &role, const std::string &content);
     Person getUserConfig(const uint64_t user_id);
     // 私聊上下文 token 水位（2026-11-08，取代 40/20 条）：窗口（含滚动摘要）累计超过

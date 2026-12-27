@@ -326,8 +326,8 @@ struct PrivateMessageFixture
           assets(directory.path() + "/assets.db", directory.path() + "/assets"),
           commands(1),
           liveMessage(messageOptions()),
-          message(dock, session, chat, sender, assets, commands, liveMessage,
-                  [] { return ModelEndpointOptions{}; }, liveAffect, nullptr, nullptr,
+          message(session, chat, sender, assets, commands, liveMessage,
+                  liveAffect, nullptr, nullptr,
                   nullptr, recorder, nullptr, policy, facts, ledger)
     {
         dock.registerStandard("Fake", std::make_unique<CountingChatPort>(&captured, &script));

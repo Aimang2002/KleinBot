@@ -115,17 +115,13 @@ list(REMOVE_ITEM CORE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
 
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/Library/rapidjson
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Command
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ComputerStatus
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/ConfigManager
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Persistence
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/JsonParse
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Log
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Message
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Network
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/TimingTast
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MessageQueue
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ModelApiCaller
     ${CMAKE_CURRENT_SOURCE_DIR}/src/submodules/CloudMusicID

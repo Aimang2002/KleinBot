@@ -46,7 +46,6 @@ constexpr int kRecallBudget = 1;                  // 上下文召回：每会话
 constexpr std::size_t kRecallTopK = 8;            // 召回返回条数上限
 constexpr int kTurnToolRounds = 3;                // 会话轮工具轮上限（召回 + 注册表工具；搜索→抓取→定案够用）
 constexpr double kRecallFloor = 4.0;              // 召回相关性门槛（复用 TextRecall）
-constexpr int kMaxTurnsPerSession = 20;           // 单会话轮次统计（不再作硬帽，日志观测用）
 constexpr std::int64_t kMaxSessionMessages = 300; // 单会话强制收场：群消息量上限
 constexpr std::int64_t kInactiveSeconds = 10 * 60;    // 群内无新消息收场
 // 连续沉默不再收场（2026-11-21 部署者定规：跟不跟这个话题由她定）；consecutivePasses 只计数进情境卡

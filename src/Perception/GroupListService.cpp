@@ -226,11 +226,6 @@ std::vector<std::uint64_t> GroupListService::monitoredGroups() const
     return {monitored_.begin(), monitored_.end()};
 }
 
-void GroupListService::persistEnabledUnderLock()
-{
-    writeMeta(kFeatureEnabledKey, enabled_ ? "1" : "0");
-}
-
 void GroupListService::persistMonitoredUnderLock()
 {
     if (db == nullptr)

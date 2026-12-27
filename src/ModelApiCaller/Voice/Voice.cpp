@@ -188,40 +188,4 @@ bool Voice::reachable()
     return ok;
 }
 
-std::string Voice::dataToBase64(const std::string &input)
-{
-    const std::string base64_chars =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        "abcdefghijklmnopqrstuvwxyz"
-        "0123456789+/";
-
-    std::string encoded;
-    unsigned int val = 0;
-    int bits = -6;
-    const unsigned int mask = 0x3F; // 0b00111111
-
-    for (unsigned char c : input)
-    {
-        val = (val << 8) + c;
-        bits += 8;
-        while (bits >= 0)
-        {
-            encoded.push_back(base64_chars[(val >> bits) & mask]);
-            bits -= 6;
-        }
-    }
-
-    if (bits > -6)
-    {
-        encoded.push_back(base64_chars[((val << 8) >> (bits + 8)) & mask]);
-    }
-
-    while (encoded.size() % 4 != 0)
-    {
-        encoded.push_back('=');
-    }
-
-    return encoded;
-}
-
 Voice::~Voice() {}

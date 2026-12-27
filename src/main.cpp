@@ -9,7 +9,6 @@
 #include <memory>
 #include <optional>
 #include <vector>
-#include "JsonParse/JsonParse.h"
 #include "Application/EventRouter.h"
 #include "Application/InboundCoalescer.h"
 #include "Port/ToolNames.h"
@@ -665,7 +664,7 @@ int main(int argc, char **argv)
 	// 专用模型端点（ModelEndpointResolver）：每次调用时先从活值取 models.vision/drawing/
 	// worker 的配置（重载后下一次调用即用新值），再按注册表解析——只填注册名即可，
 	// 注册表热重载即时生效；全配形态原样直连。
-	// 生图/看图工具、#生成图片、Message、瞥视与话题会话杂务共用这三个来源
+	// 生图/看图工具、#生成图片、瞥视与话题会话杂务共用这三个来源
 	const EndpointProvider visionEndpoint = registryEndpoint(liveSettings.visionModel, models);
 	const EndpointProvider drawingEndpoint = registryEndpoint(liveSettings.drawingModel, models);
 	const EndpointProvider workerEndpoint = registryEndpoint(liveSettings.workerModel, models);
@@ -999,8 +998,8 @@ int main(int argc, char **argv)
 	consolidateAction.bind(&reflectionService);
 	// 群聊开关、语音总开关、affect.enforce 都持活值（ADR-023）；MessageOptions 里的 bot
 	// 身份保持运行值（决定 9）
-	Message messageClass(dock, userSession, chatService, messageSender, imageAssetStore,
-		commandRegistry, liveSettings.message, visionEndpoint,
+	Message messageClass(userSession, chatService, messageSender, imageAssetStore,
+		commandRegistry, liveSettings.message,
 		liveSettings.affect, &typingIndicator, &perceptionChannel,
 		&groupContextService, &decisionRecorder, &groupImageAssets, &decisionPolicy,
 		&deployerFacts, &knowledgeLedger);

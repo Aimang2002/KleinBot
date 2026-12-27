@@ -499,35 +499,6 @@ std::optional<ExecutionRecord> DecisionStore::findExecutionByOutboundMessageId(
     return result;
 }
 
-std::optional<ExecutionRecord> DecisionStore::latestExecution(std::uint64_t groupId,
-                                                              std::uint64_t userId,
-                                                              std::int64_t since) const
-{
-    if (!isOpen())
-        return std::nullopt;
-
-    std::lock_guard<std::mutex> lock(mutex);
-    // 群：按群匹配（@ 回复与主动轮的 user_id 不同，只看群）；私聊：group_id=0 且本人
-    const char *sql =
-        "SELECT e.execution_id, e.decision_id, e.created_at, e.status, e.actual_text,"
-        " e.outbound_message_id, e.deviation_reason, e.recall_json"
-        " FROM affect_executions e JOIN affect_decisions d ON d.decision_id=e.decision_id"
-        " WHERE e.created_at>=?3 AND e.status<>'skipped'"
-        " AND ((?1<>0 AND d.group_id=?1) OR (?1=0 AND d.group_id=0 AND d.user_id=?2))"
-        " ORDER BY e.created_at DESC, e.execution_id DESC LIMIT 1;";
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)
-        return std::nullopt;
-    sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(groupId));
-    sqlite3_bind_int64(statement, 2, static_cast<sqlite3_int64>(userId));
-    sqlite3_bind_int64(statement, 3, since);
-    std::optional<ExecutionRecord> result;
-    if (sqlite3_step(statement) == SQLITE_ROW)
-        result = readExecution(statement);
-    sqlite3_finalize(statement);
-    return result;
-}
-
 std::optional<DecisionRecord> DecisionStore::findDecision(const std::string &decisionId) const
 {
     if (!isOpen() || decisionId.empty())

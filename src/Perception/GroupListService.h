@@ -71,7 +71,6 @@ private:
     void loadStateFromDisk();
     void rebuildMirrorFromDisk();
     void applyFetchedList(const std::vector<GroupListEntry> &fetched, std::int64_t now);
-    void persistEnabledUnderLock();
     void persistMonitoredUnderLock();
     bool writeMeta(const std::string &key, const std::string &value);
     std::string readMeta(const std::string &key) const;

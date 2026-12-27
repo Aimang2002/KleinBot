@@ -1,7 +1,6 @@
 #ifndef MESSAGE_H
 #define MESSAGE_H
 
-#include "../ModelApiCaller/Dock.hpp"
 #include "../ComputerStatus/ComputerStatus.h"
 #include "../Command/CommandRegistry.h"
 #include "../UserSession/UserSessionService.h"
@@ -13,10 +12,8 @@
 #include "../Action/Action.h"
 #include "MessageOptions.h"
 #include "../Affect/AffectOptions.h"
-#include "../ModelApiCaller/ModelEndpointOptions.h"
 #include "../utils/Live.h"
 #include <iostream>
-#include <random>
 #include <memory>
 #include <unordered_set>
 
@@ -36,7 +33,6 @@ public:
     // typingIndicator 可空：注入时私聊 LLM 路径触发"正在输入"（T5），测试可传 nullptr
     // perception 可空：注入时白名单群被 @ 的回复带上话题背景注记（T7），关闭时内部 no-op
     // groupContext 可空：注入时白名单群启用内容级上下文装配与收敛契约（T7b）
-    // visionModel：视觉端点来源，每次调用时取一次（models.vision 可只填注册名）
     // options / affectOptions 都是组合根的活值（ADR-023，只读）：
     // 群聊开关在每次过滤时取，affect（策略选择与 enforce）在每次决策时取一次；
     // decisionPolicy 是组合根的策略外壳，每条消息按快照 resolve 一次。
@@ -45,10 +41,10 @@ public:
     // knowledgeLedger 可空（= 不取用，经历层取用 ADR-029）：非空且当条消息的 affect.enabled 为真时，
     // 群 @ 回复从账本取认识：judge 的 prompt 尾部一份，表达请求并入尾注（与现场事实同一处）；私聊不取。
     // 语音不在这里决定（2026-11-16）：她要用语音时调用 send_voice 工具，语音作为工具出站消息送达
-    explicit Message(Dock &dock, UserSessionService &userSession, ChatService &chatService,
+    explicit Message(UserSessionService &userSession, ChatService &chatService,
                      MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
                      CommandRegistry &registry, const Live<MessageOptions> &options,
-                     EndpointProvider visionModel, const Live<AffectOptions> &affectOptions,
+                     const Live<AffectOptions> &affectOptions,
                      class TypingIndicator *typingIndicator = nullptr,
                      class PerceptionChannel *perception = nullptr,
                      class GroupContextService *groupContext = nullptr,
@@ -71,7 +67,7 @@ public:
 	 */
 	bool messageFilter(const InboundMessage &data);
 
-	// 处理一条入站消息：分类 → 命令 / Vision / 普通对话，结果直接经由 sender 发出
+	// 处理一条入站消息：分类 → 命令 / 普通对话，结果直接经由 sender 发出
 	// burstNote（R2.2 私聊连发）：同一连发里这条之后还有哪些消息的事实性注记
 	// （burstFollowUpNote 产出），只进本轮请求尾部；空 = 与此前逐字相同。
 	// 每条消息仍各自一次回复（N 进 N 出），不改回复条数、分段与语音路径
@@ -97,39 +93,9 @@ private:
 	enum class Intent
 	{
 		Chat,
-		Command,
-		Vision,
 		SystemEvent
 	};
 	Intent classify(const InboundMessage &data);
-
-	/**
-	 * @brief 调用视觉模型对图片进行分析
-	 *
-	 * @param user_id	用户QQ
-	 * @param message 	具体消息
-	 * @param message_data_url 		图片链接
-	 *
-	 * @return 			返回处理后的内容
-	 *
-	 */
-	std::string provideImageRecognition(const uint64_t user_id, const std::string &message, const std::string &message_data_url);
-
-	/**
-	 * @brief 将传入进去的数据转为bash64编码，最后data保存base64编码
-	 *
-	 * @param input 	数据流
-	 *@return 			返回处理完毕后的base64编码
-	 */
-	std::string dataToBase64(const std::string &input);
-
-	/**
-	 * @brief 将传入进去的文本转为URL编码
-	 *
-	 * @param input 	文本数据
-	 *@return 			返回处理完毕后的URL编码
-	 */
-	std::string encodeToURL(const std::string &input);
 
 	// 把 OutboundMessage 按 message_type 路由到 send_private / send_group。
 	// withReplyContext=false 时不带引用+@（同一轮的第一条出站之后）。
@@ -148,16 +114,12 @@ private:
 	// 在下面添加新的函数用于拓展其他内容...
 
 private:
-	std::string help_message;
-
-	Dock &dock;
 	UserSessionService &userSession;
 	ChatService &chatService;
 	MessageSenderPort &sender;
 	ImageAssetStore &imageAssetStore;
 	CommandRegistry &registry;
     const Live<MessageOptions> &options;
-    EndpointProvider visionModel;
     class TypingIndicator *typingIndicator = nullptr; // 可空：未注入则无输入状态提示
     class PerceptionChannel *perception = nullptr;    // 可空：未注入则无话题注记
     class GroupContextService *groupContext = nullptr; // 可空：未注入则无内容级群上下文

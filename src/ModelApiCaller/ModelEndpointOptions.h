@@ -39,7 +39,7 @@ inline std::string modelEndpointReadinessText(const ModelEndpointOptions &endpoi
 }
 
 // 调用期端点来源（ADR-022）：组合根构造（见 ModelEndpointResolver.h 的 registryEndpoint），
-// 使用方（工具 / 命令 / Message）只依赖这个类型，不依赖注册表
+// 使用方（工具 / 命令）只依赖这个类型，不依赖注册表
 using EndpointProvider = std::function<ModelEndpointOptions()>;
 
 // 固定端点（测试与不需要注册表解析的场景）
