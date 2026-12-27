@@ -22,8 +22,6 @@
 #include <sqlite3.h>
 #include <string>
 
-using namespace std::string_literals;
-
 namespace
 {
 class TemporaryDirectory
@@ -871,23 +869,21 @@ TEST(ImageAssetStoreIntegrationTest, SavesFindsAndClearsAssetsWithFiles)
     EXPECT_FALSE(std::filesystem::exists(asset->local_path));
 }
 
-// 长输入逐字节解码正确：累加值早已超出 int 的位数。字母表当成 base64 读，恰好覆盖全部 64 个
-// 字符，解出来是固定的 48 字节；每段后面的换行要跳过，遇到 = 就停
+// 长输入逐字节解码正确：累加值早已超出 int 的位数；每段后面的换行要跳过，遇到 = 就停。
+// 两段明文的长度都是 3 的倍数，编码后没有 =，才能一段接一段；符号那段是为了用到 + 和 /。
+// 核对编码：printf '%s' '明文' | base64
 TEST(ImageAssetStoreIntegrationTest, DecodesLongBase64ByteForByte)
 {
-    const std::string encodedBlock =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const std::string decodedBlock =
-        "\x00\x10\x83\x10\x51\x87\x20\x92\x8B\x30\xD3\x8F\x41\x14\x93\x51"
-        "\x55\x97\x61\x96\x9B\x71\xD7\x9F\x82\x18\xA3\x92\x59\xA7\xA2\x9A"
-        "\xAB\xB2\xDB\xAF\xC3\x1C\xB3\xD3\x5D\xB7\xE3\x9E\xBB\xF3\xDF\xBF"s;
-    ASSERT_EQ(decodedBlock.size(), 48U);
+    const std::string sentence = "The quick brown fox jumps over the lazy dogs.";
+    const std::string sentenceBase64 = "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZ3Mu";
+    const std::string symbols = ">>>???";
+    const std::string symbolsBase64 = "Pj4+Pz8/";
     std::string encoded;
     std::string expected;
     for (int block = 0; block < 16; ++block)
     {
-        encoded += encodedBlock + "\n";
-        expected += decodedBlock;
+        encoded += sentenceBase64 + "\n" + symbolsBase64 + "\n";
+        expected += sentence + symbols;
     }
     encoded += "aGVsbG8=AAAA";
     expected += "hello";
