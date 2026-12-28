@@ -6,6 +6,7 @@
 #include "../Application/ToolGuidance.h"
 #include "../Application/ToolLoop.h"
 #include "../Application/ToolPolicyFilter.h"
+#include "../Health/HealthAggregator.h"
 #include "../utils/LocalDate.h"
 #include "../Memory/MemoryService.h"
 #include "../Tool/ToolContext.h"
@@ -14,6 +15,23 @@
 #include "../ModelApiCaller/ModelFailover.h"
 
 #include <iostream>
+
+namespace
+{
+ChatReply failedReply(ChatReply reply, ReplyFailure failure)
+{
+    reply.status = ReplyStatus::Failed;
+    reply.failure = failure;
+    return reply;
+}
+
+// 供应商写的原因只进日志。它可能带着密钥，用自检报警的同一个函数抹掉（同时压成一行、截到 200 字）
+std::string failureForLog(const ChatResponse &response)
+{
+    const std::string reason = HealthAggregator::sanitizeDetail(response.error_message);
+    return "状态码 " + std::to_string(response.code) + "，原因：" + (reason.empty() ? "（未提供）" : reason);
+}
+} // namespace
 
 ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
                              std::optional<ChatImageContent> currentImage,
@@ -34,8 +52,8 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
         user_id, true, constraints == nullptr || constraints->serviceContract);
     if (!bundleOpt)
     {
-        resultReply.text = "系统提示：当前模型未注册，请管理员检查 ModelsName.json。";
-        return resultReply;
+        LOG_ERROR("ChatService::reply 模型未注册，user_id=" + std::to_string(user_id));
+        return failedReply(std::move(resultReply), ReplyFailure::ModelNotRegistered);
     }
     auto &bundle = *bundleOpt;
 
@@ -180,8 +198,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     if (loop.stop == ToolLoopStop::RoundLimit)
     {
         LOG_WARNING("收尾请求仍然要求调用工具，强制结束");
-        resultReply.text = "系统提示：处理超时，请重试。";
-        return resultReply;
+        return failedReply(std::move(resultReply), ReplyFailure::ToolRoundsExhausted);
     }
     response = std::move(loop.response);
     const std::vector<std::string> &contextAnnotations = loop.context_annotations;
@@ -192,15 +209,16 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     // 5. 错误处理
     if (response.code != 200 && !terminalToolResult)
     {
-        LOG_ERROR("LLM response error code: " + std::to_string(response.code));
-        resultReply.text = response.error_message.empty() ? std::string("系统提示：模型无返回内容！") : "系统提示：" + response.error_message;
-        return resultReply;
+        LOG_ERROR("模型服务报错：" + failureForLog(response));
+        return failedReply(std::move(resultReply), ReplyFailure::ModelServiceError);
     }
 
     std::string LLM_content = terminalToolResult ? terminalToolContent : response.content;
     if (LLM_content.empty())
     {
-        resultReply.text = "系统提示：模型无返回内容！";
+        // HTTP 200 的返回里也可能带着错误对象（见 Port/LLMPort.h）
+        LOG_WARNING("模型没给内容：" + failureForLog(response));
+        resultReply.status = ReplyStatus::NoContent;
         return resultReply;
     }
 
@@ -229,7 +247,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
         if (!settled.deviation.empty())
             LOG_INFO("结构核对偏差：" + settled.deviation);
         if (!settled.send)
-            return resultReply; // 不发：不落 assistant 消息
+            return resultReply; // 不发（Silent）：不落 assistant 消息
         LLM_content = settled.text;
     }
 
@@ -263,7 +281,11 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     }
 
     std::cout << "\033[32m" << "Model response: " << "\033[0m" << LLM_content << std::endl;
-    resultReply.text = suppressTerminalTextReply ? std::string() : LLM_content;
+    if (!suppressTerminalTextReply)
+    {
+        resultReply.status = ReplyStatus::Spoke;
+        resultReply.text = LLM_content;
+    }
     return resultReply;
 }
 

@@ -367,6 +367,19 @@ TEST(HealthAggregatorTest, SubjectCapEvictsLeastRecentlyUpdated)
     EXPECT_EQ(aggregator.trackedSubjectCount(), HealthAggregator::kMaxTrackedSubjects);
 }
 
+// 模型服务的报错写进日志前也经这个函数（ChatService，#25）：密钥抹掉，其余的字留着供排障
+TEST(HealthAggregatorTest, SanitizeKeepsTheReasonAndHidesOnlyTheKeys)
+{
+    EXPECT_EQ(HealthAggregator::sanitizeDetail("Incorrect API key provided: sk-test0123."),
+              "Incorrect API key provided: [已隐藏].");
+    EXPECT_EQ(HealthAggregator::sanitizeDetail("header was\nauthorization: bearer abc123"),
+              "header was authorization: bearer [已隐藏]");
+    EXPECT_EQ(HealthAggregator::sanitizeDetail("token 0123456789abcdef0123456789abcdef expired"),
+              "token [已隐藏] expired");
+    EXPECT_EQ(HealthAggregator::sanitizeDetail("余额不足，请充值"), "余额不足，请充值");
+    EXPECT_EQ(HealthAggregator::sanitizeDetail(""), "");
+}
+
 TEST(HealthAggregatorTest, DetailIsSanitizedAndTruncated)
 {
     const std::string secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";

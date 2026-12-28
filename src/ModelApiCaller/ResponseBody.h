@@ -55,7 +55,7 @@ inline std::string joinedKeys(const nlohmann::json &document)
     return keys.empty() ? "（一个也没有）" : keys;
 }
 
-// error_message 会原样显示给聊天里的人，上游的文字可能带账户信息：对外只说固定的一句，
+// error_message 会进工具结果，她可能转述给聊天里的人，而上游的文字可能带账户信息：只说固定的一句，
 // 日志也只写有哪些键，不写值
 template <typename Response>
 Response missingReply(const nlohmann::json &document)

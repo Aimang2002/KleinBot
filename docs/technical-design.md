@@ -457,7 +457,7 @@ flowchart TB
 | `Command` | 调用上下文和注入依赖 | 语义化消息 | 仅通过注入服务修改领域状态 | 业务失败应返回明确消息，不伪装未匹配 |
 | `Action` | JSON 参数、`ActionContext` | `ActionResult` | 由具体 Action 修改对应业务状态 | 参数非法或业务失败返回明确结果 |
 | `ActionTool` | 模型参数、`ToolContext` | `ToolResult` | 只委托 Action | JSON 解析失败转换为工具错误文本 |
-| `ChatService` | user ID、文本、是否使用上下文 | `ChatReply`（文本 + 图片等出站消息） | 通过 USS 写 history；通过 MemoryService 入队 | 模型错误转换为系统提示 |
+| `ChatService` | user ID、文本、是否使用上下文 | `ChatReply`（状态 + 她的话 + 图片等出站消息） | 通过 USS 写 history；通过 MemoryService 入队 | 出错时 `text` 为空，状态与种类单独带出，由 `Message` 换成固定句 |
 | `UserSessionService` | 用户操作 | 快照、请求 bundle 或结果 | 用户 map、history、会话设置 | 模型未注册返回 nullopt；Store 失败由 Store 降级 |
 | `ModelRegistry` | 模型 JSON | `ChatModel` 查找结果（按值） | 模型注册 vector（互斥锁保护） | 文件或 JSON 错误记录日志且保留旧表；某一项的文本字段为 null 或类型不符时按空处理并记 ERROR 指明哪一项的哪个字段（不写值）；reload 在锁外构建新 vector、锁内整体交换，不产生半解析对象 |
 | `Dock` | 统一 request + `ChatModel` | 统一 response | 适配器注册表只在构造时建立 | 未知 standard 返回 code=-1 |
@@ -815,7 +815,14 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 
 群聊 @ 回复另带三段，都并入同一个 `tailNote`、接在现场事实之后（本轮 user 侧，不进 system）：先是本群的群卡（`memory.enabled` 为真且记忆库可用、卡上有内容时；与 `affect.enabled` 无关，ADR-036，§11.9），再是人物卡的“在场的人”（同一开关；@ 她的人当场建卡，ADR-032，§11.8），最后是“她的认识”（取用，当条消息的 `affect.enabled` 快照为真且接了账本时；现场的人 = 群背景入选的群友 + 触发句发送者，ADR-029，§10.8）；判定器经 `SituationCard` 拿到同样三段。生效期（`affect.enforce=true` 且策略非基线）判定器对 @ 可以选 `no_reply`（ADR-031）：不请求表达模型、不发任何东西，执行记录 `skipped`，这条 @ 不写进她与对方的私聊会话。私聊不取用认识，但对方的卡片作为稳定文本接在 `situationNote` 里进 system（ADR-032）。
 
-如果模型不存在、模型返回错误或内容为空，返回系统提示，不写入助手历史。
+**她的话与程序的报错分开传（#25）**：`ChatReply::status` 说明这次回复是哪一种，`text` 只放她的话。
+
+- `Spoke`：她说了话。
+- `Silent`：没有文字要发，也没有出错（程序正在停止、工具发出的图片等就是答复、结构核对不让发）。
+- `Failed`：程序出错，种类在 `failure`（模型没注册、工具轮数用完、模型服务报错）。
+- `NoContent`：模型调用成功但没给内容。
+
+后两种不写助手历史、不进长期记忆队列。`Message` 按种类发一句固定的“系统提示”，计划生效与否都一样；这句话走 `sendError`，不记进群缓冲，也不算她应答过。执行记录写 `skipped`、`actual_text` 为空，`deviation_reason` 记 `reply_check:system_text`（影子期照旧只记 `shadow`）。供应商返回的原因只进日志，写之前经 `HealthAggregator::sanitizeDetail` 抹掉疑似密钥并截短。
 
 ### 8.2 无状态聊天
 

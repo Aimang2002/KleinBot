@@ -19,9 +19,27 @@
 class MemoryService;
 struct ReplyConstraints;
 
+// 一次回复的结果（#25）。她的话和程序的状况分开给，调用方看状态，不用看文字猜
+enum class ReplyStatus
+{
+    Spoke,     // 她说了话，在 ChatReply::text 里
+    Silent,    // 没有文字要发，也没有出错：程序正在停止、工具发出的图片等就是答复、结构核对不让发
+    Failed,    // 程序出错，种类在 ChatReply::failure 里
+    NoContent, // 模型调用成功，但没给内容
+};
+
+enum class ReplyFailure
+{
+    ModelNotRegistered,  // 当前模型不在注册表里
+    ToolRoundsExhausted, // 工具轮数用完，收尾那次仍要调用工具
+    ModelServiceError,   // 模型服务报错（code != 200）；原因只进日志
+};
+
 struct ChatReply
 {
-    std::string text;
+    ReplyStatus status = ReplyStatus::Silent;
+    std::string text;                    // 只放她的话：只有 Spoke 时非空
+    std::optional<ReplyFailure> failure; // 只有 Failed 时有值；给用户看的句子由调用方按种类写
     std::vector<OutboundMessage> outbound_messages;
     int64_t user_message_id = 0;
     // 结构核对（经历层 E1，constraints->lengthTier 非空时）的偏差："reply_check:…"；空 = 无偏差。
@@ -55,7 +73,8 @@ public:
     // "[系统注]" 尾插到本轮最后一条 user 消息（请求副本，不落库）
     // 计划 v2（经历层 E1，constraints 来自 v2 计划时）：不追加服务契约；taskNote 接在 tailNote
     // 之后尾插；模型回复在落库前经 affect::checkWithRetry 结构核对，不合格重说一次，结论与偏差
-    // 见 ChatReply（不发时 text 为空）
+    // 见 ChatReply（不发时 status 为 Silent、text 为空）
+    // 出错与没给内容时：用户那句已写进会话，但不写 assistant 消息、不进长期记忆队列
     ChatReply reply(uint64_t user_id, const std::string &text,
                     std::optional<ChatImageContent> currentImage = std::nullopt,
                     const std::string &situationNote = {},

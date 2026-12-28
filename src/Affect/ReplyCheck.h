@@ -5,7 +5,8 @@
  * 结构核对（经历层 E1“后核”，ADR-027）：计划 v2 生效时，她要说出口的那句话在发出前经这里。
  * 纯函数，只看结构，不看措辞，没有词语黑名单：
  *   - 空文本                         → 不发（Drop）
- *   - 程序的错误串或系统提示的标记   → 不发（Drop）。根源是错误串与她的话分开传递，这里只是最后一道
+ *   - 模型自己写出的系统标记         → 不发（Drop）。程序的错误不经过这里：它由 ChatReply::status
+ *     与她的话分开传递（#25），这里只防模型照抄系统标记
  *   - 句数超过本档（short/one 1 句，few 3 句）           → 重说（Retry）
  *   - 码点数超过本档护栏（short 24，one 60，few 150）     → 重说（Retry）
  *   - 带 Markdown 记号                                   → 重说（Retry）
@@ -47,7 +48,8 @@ std::size_t sentenceCount(const std::string &text);
 bool hasMarkdown(const std::string &text);
 // 去掉上面这些记号（代码围栏整行去掉，链接写成“文字 链接”），其余逐字保留
 std::string stripMarkdown(const std::string &text);
-// 程序的错误串（"系统提示…" 开头）或系统提示里的段落标记（[系统注] [服务契约] [关于你的事实]）
+// 模型自己写出了系统标记：以“系统提示”开头，或带有系统提示里的段落标记
+//（[系统注] [服务契约] [关于你的事实]）。只用来核对她的话，不用来判断程序有没有出错
 bool looksLikeSystemText(const std::string &text);
 
 struct ReplyCheck

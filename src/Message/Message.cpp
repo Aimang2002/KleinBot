@@ -14,7 +14,6 @@
 #include "../Affect/FactsCard.h"
 #include "../Affect/KnowledgeRecall.h"
 #include "../Affect/PlanTask.h"
-#include "../Affect/ReplyCheck.h"
 #include "../Perception/GroupLineFormat.h"
 #include "../Application/AtReplySituation.h"
 #include "../Application/ReplyConstraints.h"
@@ -29,6 +28,28 @@
 #include <ctime>
 #include <thread>
 #include <chrono>
+
+namespace
+{
+// 程序出错或模型没给内容时给用户看的固定句，其余情况为空。只由种类决定，不带供应商返回的文字
+std::string failureText(const ChatReply &reply)
+{
+	if (reply.status == ReplyStatus::NoContent)
+		return "系统提示：模型无返回内容！";
+	if (!reply.failure)
+		return {};
+	switch (*reply.failure)
+	{
+	case ReplyFailure::ModelNotRegistered:
+		return "系统提示：当前模型未注册，请管理员检查 ModelsName.json。";
+	case ReplyFailure::ToolRoundsExhausted:
+		return "系统提示：处理超时，请重试。";
+	case ReplyFailure::ModelServiceError:
+		return "系统提示：模型服务暂时不可用，请稍后再试。";
+	}
+	return {};
+}
+} // namespace
 
 Message::Message(UserSessionService &userSession, ChatService &chatService,
                  MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
@@ -307,14 +328,13 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		std::string plannedAction;
 		// 计划 v2 生效（经历层 E1）：不追加服务契约、尾插本轮任务句、回复经结构核对（ChatService 内
 		// 重说一次）；judge 回退时是 v1 基线计划，照 R1 的生效路径
-		bool planInEffect = false;
 		if (enforcedPolicy)
 		{
 			const affect::SituationCard card = atCard();
 			const affect::Decision decision = activePolicy->decideFor(card, judgeMaterial, atCandidates);
 			plannedAction = decision.plan.action;
 			constraints = fromPlan(decision.plan);
-			planInEffect = decision.plan.isV2();
+			const bool planInEffect = decision.plan.isV2();
 			const std::string task = affect::planTaskSentence(decision.plan,
 				affect::findCandidate(atCandidates, decision.plan.replyTo));
 			if (planInEffect && !task.empty())
@@ -353,17 +373,12 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			current_data.user_id, conversationText, std::move(currentImage),
 			situationNote, requestContext, isGroup ? current_data.group_id : 0,
 			enforcedPolicy ? &constraints : nullptr, tailNote);
-		std::string llm_text = chatReply.text;
-		// 结构核对的最后一道（经历层 E1）：ChatService 的错误串（"系统提示：…"）不是她的话，计划 v2
-		// 生效时不发；她自己的回复已在 ChatService 里核对过，偏差随回复带回
-		std::string checkDeviation = chatReply.checkDeviation;
-		if (planInEffect && !llm_text.empty() && affect::looksLikeSystemText(llm_text))
-		{
-			LOG_WARNING("结构核对：@ 回复是程序提示，不发出（群 " +
-						std::to_string(current_data.group_id) + "）");
-			checkDeviation = "reply_check:system_text";
-			llm_text.clear();
-		}
+		const std::string &llm_text = chatReply.text;
+		const std::string programError = failureText(chatReply);
+		// 她自己的回复已在 ChatService 里核对过，偏差随回复带回。程序出错时她没开口，沿用
+		// system_text 这一项记下来，免得执行记录看起来像她自己选择了沉默
+		const std::string checkDeviation = programError.empty()
+			? chatReply.checkDeviation : "reply_check:system_text";
 		// 群聊收敛契约（T7b）：模型判定无增量时输出 [不回应] 标记，静默不发
 		const bool textSuppressed = current_data.message_type == "group" &&
 			!llm_text.empty() && GroupContextService::isSuppressed(llm_text);
@@ -381,7 +396,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			execution.decisionId = decisionId;
 			execution.status = (!textWillSend && chatReply.outbound_messages.empty())
 				? "skipped" : "queued";
-			execution.actualText = planInEffect ? llm_text : chatReply.text;
+			execution.actualText = llm_text;
 			// 可追溯（S3d，ADR-039）：回复前放进请求的（含自动召回）与她在工具里查到的
 			RecallTrace given = recallBefore;
 			given.merge(chatReply.recalled);
@@ -423,6 +438,12 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 				replyContextPending = false;
 				if (!textWillSend)
 					correlationPending.clear();
+			}
+
+			if (!programError.empty())
+			{
+				sendError(current_data, programError, replyContextPending);
+				return;
 			}
 
 			if (llm_text.empty())
@@ -517,10 +538,11 @@ void Message::dispatchText(const InboundMessage &data, const std::string &text,
 	}
 }
 
-void Message::sendError(const InboundMessage &current_data, const std::string &text)
+void Message::sendError(const InboundMessage &current_data, const std::string &text,
+						bool withReplyContext)
 {
 	// 系统提示不是她的群聊发言
-	dispatch(current_data, TextMessage{text}, true, {}, false);
+	dispatch(current_data, TextMessage{text}, withReplyContext, {}, false);
 }
 
 bool Message::messageFilter(const InboundMessage &data)

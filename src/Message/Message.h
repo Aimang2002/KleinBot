@@ -83,8 +83,10 @@ public:
 	// 群里 "@她 #坏" 曾被会话当成点名而多回一句）
 	bool isCommand(const InboundMessage &data) const;
 
-	// 错误消息分发：直接构造 TextMessage 发回去（替代 main.cpp 旧的 isErrorTransfer 分支）
-	void sendError(const InboundMessage &current_data, const std::string &text);
+	// 错误消息分发：直接构造 TextMessage 发回去（替代 main.cpp 旧的 isErrorTransfer 分支）。
+	// withReplyContext=false：同一轮前面已经发过别的，不再重复引用+@
+	void sendError(const InboundMessage &current_data, const std::string &text,
+				   bool withReplyContext = true);
 
 	~Message();
 

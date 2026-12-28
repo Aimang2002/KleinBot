@@ -118,18 +118,19 @@ flowchart TD
 已执行 5 轮后模型仍要工具时不是硬截断（循环调 `onRoundLimit`，至多一次）：
 
 - 第一次超限：追加一条 user 消息 `"[系统注] 工具调用轮次已达上限，不得再调用任何工具。必须基于已有证据直接回答…证据不足时说明缺了什么，不要请用户重试。"` 后**再请求一次**（wrapUpAttempted=true）。收尾指令放尾部 user 消息而不是清 tools/改 system——都在前缀最前端，动了全量缓存作废。
-- 收尾请求仍然要求调工具 → 返回"系统提示：处理超时，请重试。"。
+- 收尾请求仍然要求调工具 → `status=Failed`、`failure=ToolRoundsExhausted`。
 
 ### 6.4 终态选择（247–283 行）
 
 ```
 LLM_content = terminalToolResult ? terminalToolContent : response.content
-空 → "系统提示：模型无返回内容！"（不落助手历史）
+code != 200 → status=Failed、failure=ModelServiceError（原因抹掉疑似密钥后只进日志，不落助手历史）
+空 → status=NoContent（不落助手历史）
 appendMessage("assistant", LLM_content + 每条"\n"+annotation)
 memoryService.enqueueTurn(user, text, LLM_content, userMsgId, assistantMsgId)
 finish_reason=="length" → 内容尾加"模型已超出最大长度限制，回答可能可能不全。"
 finish_reason=="content_filter" → 尾加"模型返回内容被AI morality filter拦截..."
-最终 text = suppressTerminalTextReply ? "" : LLM_content
+suppressTerminalTextReply → status=Silent、text 为空；否则 status=Spoke、text = LLM_content
 ```
 
 注意三点：**工具轮次的所有中间消息（assistant tool_calls / tool 结果 / 收尾注记）均不落库**（ADR-007，防止协议结构撕裂）；持久化的 assistant 内容包含 context_annotations（如图片占位符）但**不区分**是否发送给用户；`enqueueTurn` 获取的是 **SQLite id 对**（user/assistant），用于记忆溯源。
@@ -147,7 +148,9 @@ finish_reason=="content_filter" → 尾加"模型返回内容被AI morality filt
 
 ```cpp
 struct ChatReply {
-    std::string text;                          // 发给用户的文本（可被 suppress 置空）
+    ReplyStatus status = ReplyStatus::Silent;  // Spoke / Silent / Failed / NoContent
+    std::string text;                          // 只放她的话：只有 Spoke 时非空
+    std::optional<ReplyFailure> failure;       // 只有 Failed 时有值：ModelNotRegistered / ToolRoundsExhausted / ModelServiceError
     std::vector<OutboundMessage> outbound_messages;  // 工具直接产生的媒体
     int64_t user_message_id = 0;               // 本轮 user 行的 SQLite id（图片关联用）
     std::string checkDeviation;                // 结构核对的偏差（经历层 E1）
@@ -155,6 +158,15 @@ struct ChatReply {
     RecallTrace toolRecalled;                  // 她在工具里查到的条目（ADR-039）
 };
 ```
+
+程序的报错不放进 `text`（#25）。`Failed` 与 `NoContent` 由 `Message` 换成固定句，供应商返回的原文不进聊天：
+
+| 情况 | 用户看到的 |
+| --- | --- |
+| `ModelNotRegistered` | 系统提示：当前模型未注册，请管理员检查 ModelsName.json。 |
+| `ToolRoundsExhausted` | 系统提示：处理超时，请重试。 |
+| `ModelServiceError` | 系统提示：模型服务暂时不可用，请稍后再试。 |
+| `NoContent` | 系统提示：模型无返回内容！ |
 
 Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage总入口逐段messagecpp35121)）：先发 outbound，再按语音/文本处理 text；`recalled` 与 `toolRecalled` 连同回复前放进请求的认识、人物卡、群卡，写进执行记录的 `recall_json`（ADR-039）。
 

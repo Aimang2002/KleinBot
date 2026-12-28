@@ -16,17 +16,22 @@
 #include "Memory/MemoryService.h"
 #include "Message/Message.h"
 #include "ModelApiCaller/Dock.hpp"
+#include "Network/OneBotApiChannel.h"
 #include "Perception/GroupContextService.h"
+#include "Perception/GroupContextStore.h"
+#include "Perception/GroupListService.h"
 #include "Persistence/ConversationStore.h"
 #include "Port/MessageSenderPort.h"
 #include "Tool/ToolRegistry.h"
 #include "UserSession/UserSessionService.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -302,19 +307,25 @@ public:
     void deliver(OutboundDelivery delivery) override
     {
         if (const auto *text = std::get_if<TextMessage>(&delivery.message))
+        {
             texts.push_back(text->content);
+            quotesTrigger.push_back(delivery.reply.has_value());
+        }
     }
     std::vector<std::string> texts;
+    std::vector<bool> quotesTrigger; // 与 texts 一一对应：这条有没有引用并 @ 发起人
 };
 
 struct PrivateMessageFixture
 {
     // recorder / policy 可空（默认）：给了就走群聊决策点（配置实时生效的 enforce 用例）；
-    // facts 可空（默认）：给了就是组合根同款的事实卡接线（经历层 E0）
+    // facts 可空（默认）：给了就是组合根同款的事实卡接线（经历层 E0）；
+    // groupContext 可空（默认）：给了就把她的群聊发言记进群缓冲
     explicit PrivateMessageFixture(affect::DecisionRecorder *recorder = nullptr,
                                    affect::DecisionPolicy *policy = nullptr,
                                    const affect::DeployerFacts *facts = nullptr,
-                                   affect::KnowledgeLedger *ledger = nullptr)
+                                   affect::KnowledgeLedger *ledger = nullptr,
+                                   GroupContextService *groupContext = nullptr)
         : store(directory.path() + "/conversation.db"),
           registry(writeRegistry()),
           dock(network),
@@ -328,7 +339,7 @@ struct PrivateMessageFixture
           liveMessage(messageOptions()),
           message(session, chat, sender, assets, commands, liveMessage,
                   liveAffect, nullptr, nullptr,
-                  nullptr, recorder, nullptr, policy, facts, ledger)
+                  groupContext, recorder, nullptr, policy, facts, ledger)
     {
         dock.registerStandard("Fake", std::make_unique<CountingChatPort>(&captured, &script));
     }
@@ -806,8 +817,8 @@ TEST(MessagePlanV2Test, MarkdownRetryThatFitsIsSentWithoutDeviation)
     EXPECT_EQ(lastExecution(plan.dbPath()), (std::vector<std::string>{"queued", "在的", ""}));
 }
 
-// 程序错误串（模型无返回时 ChatService 给的"系统提示：…"）不是她的话：计划生效时不发
-TEST(MessagePlanV2Test, ProgramErrorTextIsNotSent)
+// 模型没给内容不是她的话：计划生效时也告诉用户，执行记录里她没开口（#25）
+TEST(MessagePlanV2Test, NoContentIsToldToTheUserButNotRecordedAsHerWords)
 {
     PlannedAt plan(atPlan());
     PrivateMessageFixture planned(&plan.recorder, &plan.judge);
@@ -816,11 +827,11 @@ TEST(MessagePlanV2Test, ProgramErrorTextIsNotSent)
     planned.message.handleMessage(namedAt("在吗"));
 
     EXPECT_EQ(planned.captured.size(), 1U);
-    EXPECT_TRUE(planned.sender.texts.empty());
+    EXPECT_EQ(planned.sender.texts, std::vector<std::string>{"系统提示：模型无返回内容！"});
     EXPECT_EQ(lastExecution(plan.dbPath()),
               (std::vector<std::string>{"skipped", "", "model_override:no_reply;reply_check:system_text"}));
 
-    // 对照：今天（affect 关着）错误串照常发出
+    // 对照：affect 关着时用户看到的一样
     PrivateMessageFixture legacy;
     legacy.script = {""};
     legacy.message.handleMessage(namedAt("在吗"));
@@ -876,6 +887,242 @@ TEST(MessagePlanV2Test, ShadowAffectOffAndPrivateStayByteIdentical)
     EXPECT_EQ(privatePlan.judgeCalls, 0) << "私聊不经决策点";
     EXPECT_NE(legacyPrivate.captured[0].system_prompt.find("[服务契约]"), std::string::npos)
         << "私聊保留服务契约";
+}
+
+// ---- 她的话与程序的报错分开传（#25） ----
+namespace
+{
+// 供应商原文：虚构的账户名与密钥。它只能进日志，不能出现在聊天里
+const char *const kProviderMessage = "Account test-org is overdue, key sk-test0123456789abcdef";
+
+// 每次请求都给同一个返回
+class FixedResponseChatPort final : public LLMPort
+{
+public:
+    explicit FixedResponseChatPort(ChatResponse response) : response(std::move(response)) {}
+    ChatResponse request_chat(const ChatModel &, const std::string &, const ChatRequest &) override
+    {
+        return response;
+    }
+    VisionResponse request_vision(const ChatModel &, const std::string &, const std::string &,
+                                  const std::string &) override
+    {
+        return {};
+    }
+    ImageResponse request_image(const ChatModel &, const std::string &, const std::string &) override
+    {
+        return {};
+    }
+
+private:
+    ChatResponse response;
+};
+
+struct ProgramErrorCase
+{
+    std::string name;
+    ChatResponse response;
+    bool modelRegistered;
+    ReplyStatus status;
+    std::optional<ReplyFailure> failure;
+    std::string userSees;
+};
+
+std::vector<ProgramErrorCase> programErrorCases()
+{
+    ChatResponse normal;
+    normal.code = 200;
+    normal.content = "在的";
+    normal.finish_reason = "stop";
+
+    ChatResponse alwaysCallsTool;
+    alwaysCallsTool.code = 200;
+    alwaysCallsTool.finish_reason = "tool_calls";
+    alwaysCallsTool.tool_calls.push_back({"call-1", "no_such_tool", "{}"});
+
+    ChatResponse overdue;
+    overdue.code = 402;
+    overdue.error_message = kProviderMessage;
+
+    ChatResponse failedWithoutReason;
+    failedWithoutReason.code = 500;
+
+    ChatResponse emptyContent;
+    emptyContent.code = 200;
+    emptyContent.finish_reason = "stop";
+
+    ChatResponse errorObjectInOkResponse = emptyContent;
+    errorObjectInOkResponse.error_message = kProviderMessage;
+
+    const std::string serviceDown = "系统提示：模型服务暂时不可用，请稍后再试。";
+    const std::string noContent = "系统提示：模型无返回内容！";
+    return {
+        {"模型没注册", normal, false, ReplyStatus::Failed, ReplyFailure::ModelNotRegistered,
+         "系统提示：当前模型未注册，请管理员检查 ModelsName.json。"},
+        {"工具轮数用完", alwaysCallsTool, true, ReplyStatus::Failed, ReplyFailure::ToolRoundsExhausted,
+         "系统提示：处理超时，请重试。"},
+        {"模型服务报错", overdue, true, ReplyStatus::Failed, ReplyFailure::ModelServiceError, serviceDown},
+        {"模型服务报错但没写原因", failedWithoutReason, true, ReplyStatus::Failed,
+         ReplyFailure::ModelServiceError, serviceDown},
+        {"模型没给内容", emptyContent, true, ReplyStatus::NoContent, std::nullopt, noContent},
+        {"HTTP 200 里带着错误", errorObjectInOkResponse, true, ReplyStatus::NoContent, std::nullopt, noContent},
+    };
+}
+
+void answerWith(PrivateMessageFixture &fixture, const ChatResponse &response, bool modelRegistered = true)
+{
+    fixture.dock.registerStandard("Fake", std::make_unique<FixedResponseChatPort>(response));
+    if (modelRegistered)
+        return;
+    ChatOptions options = *fixture.liveChat.get();
+    options.defaultModel = "missing-model";
+    fixture.liveChat.set(options);
+}
+
+class SilentApiChannel final : public OneBotApiChannel
+{
+public:
+    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override
+    {
+        return {};
+    }
+};
+
+// 正在监控 groupAt 那个群的群缓冲
+struct ObservedGroup
+{
+    ObservedGroup()
+    {
+        state.setFeatureEnabled(true);
+        state.setMonitored(8823, true);
+    }
+    // 群缓冲里算作她说的话
+    std::vector<std::string> herWords()
+    {
+        std::vector<std::string> words;
+        for (const GroupMessageRecord &record : store.snapshot(8823))
+            if (record.isSelf)
+                words.push_back(record.text);
+        return words;
+    }
+
+    CoalesceTemporaryDirectory directory;
+    SilentApiChannel api;
+    GroupListService state{directory.path() + "/groups.db", api};
+    GroupContextStore store{directory.path() + "/groups.db"};
+    Live<BotIdentity> bot{BotIdentity{}};
+    GroupContextService service{&state, bot, &store};
+};
+} // namespace
+
+// ChatService：出错的种类单独带出，text 为空；会话历史里只有用户那句
+TEST(ReplyOutcomeTest, ProgramErrorIsReportedByStatusAndStaysOutOfHistory)
+{
+    for (const ProgramErrorCase &item : programErrorCases())
+    {
+        SCOPED_TRACE(item.name);
+        PrivateMessageFixture fixture;
+        answerWith(fixture, item.response, item.modelRegistered);
+
+        const ChatReply reply = fixture.chat.reply(7, "在吗");
+        EXPECT_EQ(reply.status, item.status);
+        EXPECT_EQ(reply.failure, item.failure);
+        EXPECT_TRUE(reply.text.empty()) << reply.text;
+
+        const std::vector<TimestampedMessage> history = fixture.store.loadAll(7);
+        ASSERT_EQ(history.size(), 1U);
+        EXPECT_EQ(history[0].role, "user");
+        EXPECT_EQ(history[0].content, "在吗");
+    }
+}
+
+TEST(ReplyOutcomeTest, HerWordsAreReportedAsSpoken)
+{
+    PrivateMessageFixture fixture;
+    const ChatReply reply = fixture.chat.reply(7, "在吗");
+    EXPECT_EQ(reply.status, ReplyStatus::Spoke);
+    EXPECT_EQ(reply.text, "回复1");
+    EXPECT_FALSE(reply.failure.has_value());
+}
+
+// 停机取消：没有话也没有出错，什么都不发
+TEST(ReplyOutcomeTest, CancelledRequestSendsNothing)
+{
+    ChatResponse cancelled;
+    cancelled.cancelled = true;
+    PrivateMessageFixture fixture;
+    answerWith(fixture, cancelled);
+    EXPECT_EQ(fixture.chat.reply(7, "在吗").status, ReplyStatus::Silent);
+    fixture.message.handleMessage(privateText(7, "在吗"));
+    EXPECT_TRUE(fixture.sender.texts.empty());
+}
+
+// 私聊：用户只看到固定句，执行记录里她没开口
+TEST(ReplyOutcomeTest, PrivateChatShowsFixedSentenceOnly)
+{
+    for (const ProgramErrorCase &item : programErrorCases())
+    {
+        SCOPED_TRACE(item.name);
+        CoalesceTemporaryDirectory decisions;
+        const std::string dbPath = decisions.path() + "/affect.db";
+        affect::DecisionStore store(dbPath);
+        affect::DecisionRecorder recorder(store, affectEnabled(), [] { return std::int64_t(1000); });
+        PrivateMessageFixture fixture(&recorder);
+        answerWith(fixture, item.response, item.modelRegistered);
+        fixture.message.handleMessage(privateText(7, "在吗"));
+
+        EXPECT_EQ(fixture.sender.texts, std::vector<std::string>{item.userSees});
+        EXPECT_EQ(lastExecution(dbPath), (std::vector<std::string>{"skipped", "", "reply_check:system_text"}));
+    }
+}
+
+// 群里被 @：计划生效期与影子期一样，用户看到固定句，不记进群缓冲，执行记录里没有她的话
+TEST(ReplyOutcomeTest, GroupAtShowsFixedSentenceAndNeverRecordsItAsHerWords)
+{
+    for (const ProgramErrorCase &item : programErrorCases())
+        for (const bool enforce : {true, false})
+        {
+            SCOPED_TRACE(item.name + (enforce ? "，计划生效" : "，影子期"));
+            ObservedGroup group;
+            PlannedAt plan(atPlan());
+            PrivateMessageFixture fixture(&plan.recorder, &plan.judge, nullptr, nullptr, &group.service);
+            setEnforce(fixture, enforce);
+            answerWith(fixture, item.response, item.modelRegistered);
+            fixture.message.handleMessage(namedAt("在吗"));
+
+            EXPECT_EQ(fixture.sender.texts, std::vector<std::string>{item.userSees});
+            EXPECT_EQ(fixture.sender.quotesTrigger, std::vector<bool>{true});
+            EXPECT_TRUE(group.herWords().empty());
+            EXPECT_EQ(lastExecution(plan.dbPath()),
+                      (std::vector<std::string>{"skipped", "",
+                                                enforce ? "model_override:no_reply;reply_check:system_text"
+                                                        : "shadow"}));
+        }
+}
+
+// 对照：她说的话照常发出、记进群缓冲与执行记录
+TEST(ReplyOutcomeTest, HerWordsInGroupAreStillRecorded)
+{
+    ObservedGroup group;
+    PlannedAt plan(atPlan());
+    PrivateMessageFixture fixture(&plan.recorder, &plan.judge, nullptr, nullptr, &group.service);
+    fixture.message.handleMessage(namedAt("在吗"));
+    EXPECT_EQ(fixture.sender.texts, std::vector<std::string>{"回复1"});
+    EXPECT_EQ(group.herWords(), std::vector<std::string>{"回复1"});
+    EXPECT_EQ(lastExecution(plan.dbPath()), (std::vector<std::string>{"queued", "回复1", "shadow"}));
+}
+
+// 模型自己写出系统标记：计划生效时仍由结构核对拦下，什么都不发
+TEST(ReplyOutcomeTest, SystemMarkWrittenByTheModelIsStillDroppedUnderPlan)
+{
+    PlannedAt plan(atPlan());
+    PrivateMessageFixture fixture(&plan.recorder, &plan.judge);
+    setEnforce(fixture, true);
+    fixture.script = {"系统提示：我在"};
+    fixture.message.handleMessage(namedAt("在吗"));
+    EXPECT_TRUE(fixture.sender.texts.empty());
+    EXPECT_EQ(lastExecution(plan.dbPath()),
+              (std::vector<std::string>{"skipped", "", "model_override:no_reply;reply_check:system_text"}));
 }
 
 // 会话轮的计划 seam 在组合根接 requestInCharacter(..., serviceContract=false)：只去掉服务契约
