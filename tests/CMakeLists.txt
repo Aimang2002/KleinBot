@@ -1,6 +1,7 @@
 add_executable(kleinbot_tests
     ActionTests.cpp
     AffectContractTests.cpp
+    AtReplyBaselineTests.cpp
     AtReplySituationTests.cpp
     CapabilityBrokerTests.cpp
     CommandAdapterTests.cpp
