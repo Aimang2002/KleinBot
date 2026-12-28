@@ -1,4 +1,5 @@
 #include "ReplayDump.h"
+#include "ReplayParts.h"
 
 #include "Action/WebFetchAction.h"
 #include "Action/WebSearchAction.h"
@@ -27,7 +28,6 @@
 #include "../../tests/LegacyKnowledgeSeed.h"
 
 #include <ctime>
-#include <fstream>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -38,40 +38,6 @@ namespace
 {
 using nlohmann::json;
 
-// 只记录、不发出：回一个“没有开口”的空回复，这一轮照常收尾
-class RecordingPort final : public LLMPort
-{
-public:
-    explicit RecordingPort(std::vector<ChatRequest> *captured) : captured(captured) {}
-
-    ChatResponse request_chat(const ChatModel &, const std::string &, const ChatRequest &request) override
-    {
-        captured->push_back(request);
-        ChatResponse response;
-        response.code = 200;
-        response.finish_reason = "stop";
-        return response;
-    }
-    VisionResponse request_vision(const ChatModel &, const std::string &, const std::string &,
-                                  const std::string &) override
-    {
-        return {};
-    }
-    ImageResponse request_image(const ChatModel &, const std::string &, const std::string &) override
-    {
-        return {};
-    }
-
-private:
-    std::vector<ChatRequest> *captured;
-};
-
-class NullSender final : public MessageSenderPort
-{
-public:
-    void deliver(OutboundDelivery) override {}
-};
-
 // 只让真实 Action 提供定义与使用说明；误走到执行端也不能访问网络。
 class OfflineSearchProvider final : public SearchProvider
 {
@@ -81,43 +47,6 @@ public:
         throw DumpError("离线导出不执行联网搜索");
     }
 };
-
-std::string textOf(const json &object, const char *key, const std::string &fallback = {})
-{
-    const auto found = object.find(key);
-    if (found == object.end() || found->is_null())
-        return fallback;
-    if (!found->is_string())
-        throw DumpError(std::string("字段 ") + key + " 要是字符串");
-    return found->get<std::string>();
-}
-
-std::uint64_t userOf(const json &object)
-{
-    const auto found = object.find("user");
-    if (found == object.end() || !found->is_number_integer() || found->get<std::int64_t>() <= 0)
-        throw DumpError("每一行、每个人都要有 user（正整数，虚构的）");
-    return static_cast<std::uint64_t>(found->get<std::int64_t>());
-}
-
-void writeFile(const std::string &path, const std::string &text)
-{
-    std::ofstream out(path, std::ios::binary);
-    out << text;
-    if (!out)
-        throw DumpError("写不了临时文件：" + path);
-}
-
-json toolsJson(const std::vector<std::string> &schemas)
-{
-    json tools = json::array();
-    for (const std::string &schema : schemas)
-    {
-        json parsed = json::parse(schema, nullptr, false);
-        tools.push_back(parsed.is_discarded() ? json(schema) : parsed);
-    }
-    return tools;
-}
 } // namespace
 
 // 这一天对 kSceneGroup 的对照分组是“照常”（认识照常带），分组测试钉着这个结果
@@ -185,7 +114,7 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
     ModelRegistry registry(modelsPath);
     const Live<DockOptions> network{DockOptions{}};
     Dock dock(network);
-    std::vector<ChatRequest> captured;
+    std::vector<CapturedRequest> captured;
     dock.registerStandard("Replay", std::make_unique<RecordingPort>(&captured));
     MemoryOptions memoryOptions;
     memoryOptions.enabled = false; // 长期记忆服务不参与会话轮；卡片直接接记忆库
@@ -242,14 +171,7 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
     }
 
     GroupCardFixture groupCardStore(workDir + "/memory.db");
-    if (const auto found = scene.find("group_card"); found != scene.end() && found->is_array())
-        for (const json &item : *found)
-        {
-            const GroupCards::WriteResult written =
-                groupCardStore.cards.write(kSceneGroup, textOf(item, "attribute"), textOf(item, "value"));
-            if (!written.ok)
-                throw DumpError("群卡写不进去：" + written.error);
-        }
+    writeGroupCard(scene, groupCardStore.cards);
 
     std::uint64_t cardGeneration = 0;
     PersonCardBackend personBackend;
@@ -268,14 +190,7 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
         for (const json &person : *found)
         {
             const std::uint64_t user = userOf(person);
-            if (const auto notes = person.find("notes"); notes != person.end() && notes->is_array())
-                for (const json &note : *notes)
-                {
-                    const PersonCards::WriteResult written =
-                        personCards.write(user, "note", note.is_string() ? note.get<std::string>() : std::string(), 0);
-                    if (!written.ok)
-                        throw DumpError("人物卡写不进去：" + written.error);
-                }
+            writePersonNotes(person, personCards);
             // slots（可选）：整张卡按库里的样子原样放进去（真实场景用；谓词须是人物卡自己的）
             if (const auto slots = person.find("slots"); slots != person.end() && slots->is_array())
                 for (const json &slot : *slots)
@@ -347,22 +262,15 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
     memory.shutdown();
     if (captured.empty())
         throw DumpError("这一轮没有产生请求（会话没有开起来，或材料是空的）");
-    const ChatRequest &request = captured.back();
-
-    json messages = json::array();
-    for (const ChatMessage &message : request.history)
-        messages.push_back({{"role", message.role}, {"content", message.content}});
+    const ChatRequest &request = captured.back().request;
     return json{
         {"scene_id", sceneId},
         {"trigger", trigger},
         {"expect", textOf(scene, "expect")},
         {"system", request.system_prompt},
-        {"messages", messages},
+        {"messages", messagesJson(request)},
         {"tools", toolsJson(request.tools)},
-        {"sampling",
-         {{"temperature", request.temperature},
-          {"frequency_penalty", request.frequency_penalty},
-          {"presence_penalty", request.presence_penalty}}},
+        {"sampling", samplingJson(request)},
         {"notes",
          {options.webTools ? "注册表里只接联网搜索与抓取，只导出定义与使用说明，不会执行；其余工具没有接"
                            : "只带会话轮自己的动词，注册表里的工具没有接",

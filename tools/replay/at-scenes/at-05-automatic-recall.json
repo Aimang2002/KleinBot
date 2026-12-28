@@ -1,0 +1,27 @@
+{
+  "id": "at-05-automatic-recall",
+  "pins": "问以前说过的事：已经过了存活时间的私聊原话，经自动召回（结构化事实、长期记忆、原始对话）进请求",
+  "end_clock": 72000,
+  "bot": {"name": "小满"},
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "facts": "你住在一座靠海的小城。你养了一只叫芝麻的黑猫。",
+  "asker": {"user": 1001, "nickname": "阿青"},
+  "history": [
+    {"role": "user", "text": "我想养一只橘猫，名字都想好了，叫年糕", "ts": -90000, "venue": "private"},
+    {"role": "assistant", "text": "年糕这名字好，圆滚滚的", "ts": -89990, "venue": "private"},
+    {"role": "user", "text": "可是房东说不让养猫", "ts": -89000, "venue": "private"},
+    {"role": "assistant", "text": "那先别跟房东提", "ts": -88990, "venue": "private"},
+    {"role": "user", "text": "想养一只猫的话，什么品种掉毛少", "ts": -88000, "venue": "group", "group": 10001},
+    {"role": "assistant", "text": "没毛的那种，别的都掉", "ts": -87990, "venue": "group", "group": 10001}
+  ],
+  "memories": [
+    {"text": "用户想养一只橘猫，打算起名叫年糕", "type": "plan", "source_line": 1, "fact": {"subject_key": "user:self", "subject_type": "user", "subject_name": "用户本人", "aliases": ["我"], "predicate": "planned_cat_name", "value": "年糕"}},
+    {"text": "用户想养一只猫，但房东不让，还没跟房东提", "type": "profile", "source_line": 3},
+    {"text": "用户对花生过敏", "type": "profile"}
+  ],
+  "lines": [
+    {"user": 1002, "nickname": "老余", "text": "栗子家的猫生了四只", "ts": -300, "id": "m1"},
+    {"user": 1003, "nickname": "栗子", "text": "有人要领养吗", "ts": -240, "id": "m2"}
+  ],
+  "at": {"text": "我之前说过想养一只什么猫，名字叫什么", "id": "m9", "reply_to": "m2"}
+}

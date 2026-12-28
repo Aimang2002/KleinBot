@@ -1,0 +1,61 @@
+#ifndef TOOLS_REPLAY_PARTS_H
+#define TOOLS_REPLAY_PARTS_H
+
+// 会话轮导出（ReplayDump.cpp）与被 @ 回复导出（AtReplyDump.cpp）共用的零件：读场景字段、
+// 只记录不发出的模型出口、把请求写成导出格式。只给 tools/replay 内部用。
+
+#include "ReplayDump.h"
+
+#include "Memory/GroupCard.h"
+#include "Memory/PersonCard.h"
+#include "Port/ChatRequest.h"
+#include "Port/LLMPort.h"
+#include "Port/MessageSenderPort.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace replay
+{
+struct CapturedRequest
+{
+    std::string modelName;
+    ChatRequest request;
+};
+
+// 只记录、不发出：回一个“没有开口”的空回复，这一轮照常收尾
+class RecordingPort final : public LLMPort
+{
+public:
+    explicit RecordingPort(std::vector<CapturedRequest> *captured) : captured(captured) {}
+
+    ChatResponse request_chat(const ChatModel &, const std::string &modelName, const ChatRequest &request) override;
+    VisionResponse request_vision(const ChatModel &, const std::string &, const std::string &,
+                                  const std::string &) override;
+    ImageResponse request_image(const ChatModel &, const std::string &, const std::string &) override;
+
+private:
+    std::vector<CapturedRequest> *captured;
+};
+
+class NullSender final : public MessageSenderPort
+{
+public:
+    void deliver(OutboundDelivery) override {}
+};
+
+std::string textOf(const nlohmann::json &object, const char *key, const std::string &fallback = {});
+std::uint64_t userOf(const nlohmann::json &object);
+void writeFile(const std::string &path, const std::string &text);
+
+// 场景的 group_card 与某个人的 notes：都走线上那套写卡规则，写不进去就抛 DumpError
+void writeGroupCard(const nlohmann::json &scene, GroupCards &cards);
+void writePersonNotes(const nlohmann::json &person, PersonCards &cards);
+
+nlohmann::json messagesJson(const ChatRequest &request);
+nlohmann::json toolsJson(const std::vector<std::string> &schemas);
+nlohmann::json samplingJson(const ChatRequest &request);
+} // namespace replay
+
+#endif // TOOLS_REPLAY_PARTS_H

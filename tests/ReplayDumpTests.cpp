@@ -3,23 +3,41 @@
 // 离线回放的请求导出（tools/replay）：导出的必须就是真实装配拼出来的那一份。
 // 不调模型；固定题库里的每个场景都要导得出来。
 
+#include "../tools/replay/AtReplyDump.h"
 #include "../tools/replay/ReplayDump.h"
+#include "../tools/replay/SceneClock.h"
 
 #include "Action/WebToolGuidance.h"
 #include "Affect/AffectOptions.h"
 #include "Affect/FactsCard.h"
 #include "Affect/KnowledgeRecall.h"
+#include "Asset/ImageAssetStore.h"
+#include "ChatService/ChatService.h"
+#include "Command/CommandRegistry.h"
+#include "Memory/MemoryService.h"
+#include "Message/Message.h"
+#include "ModelApiCaller/Dock.hpp"
+#include "Network/OneBotApiChannel.h"
 #include "Perception/EngagementService.h"
+#include "Perception/GroupContextService.h"
 #include "Perception/GroupContextStore.h"
+#include "Perception/GroupListService.h"
+#include "Persistence/ConversationStore.h"
 #include "Port/OutboundDelivery.h"
 #include "Port/ToolNames.h"
+#include "Tool/RecallConversationTool.h"
+#include "Tool/ToolRegistry.h"
+#include "UserSession/UserSessionService.h"
 #include "utils/Live.h"
 #include "utils/LocalDate.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -443,4 +461,296 @@ TEST(ReplayDumpTest, EveryBundledSceneDumps)
     }
     EXPECT_EQ(speak, 15);
     EXPECT_EQ(silent, 15);
+}
+
+// ---------- 群里被 @ 后的回复（--at-reply） ----------
+
+namespace
+{
+const std::filesystem::path kAtScenesDir = std::filesystem::path(KLEINBOT_REPLAY_SCENES_DIR).parent_path() / "at-scenes";
+
+json dumpAt(const json &scene)
+{
+    TemporaryDirectory directory;
+    return replay::dumpAtReplyScene(scene, directory.path());
+}
+
+json atScene(const std::string &name)
+{
+    std::ifstream input(kAtScenesDir / (name + ".json"), std::ios::binary);
+    return json::parse(input, nullptr, false);
+}
+
+// 按原样进请求的那几条历史（不含最后一条：那是这次的提问，带着群背景与各种注记）
+std::vector<std::string> historyContents(const json &request)
+{
+    std::vector<std::string> contents;
+    for (const json &message : request.at("messages"))
+        contents.push_back(message.at("content").get<std::string>());
+    contents.pop_back();
+    return contents;
+}
+
+std::string questionText(const json &request)
+{
+    return request.at("messages").back().at("content").get<std::string>();
+}
+
+class SilentChatPort final : public LLMPort
+{
+public:
+    explicit SilentChatPort(std::vector<ChatRequest> *captured) : captured(captured) {}
+    ChatResponse request_chat(const ChatModel &, const std::string &, const ChatRequest &request) override
+    {
+        captured->push_back(request);
+        ChatResponse response;
+        response.code = 200;
+        return response;
+    }
+    VisionResponse request_vision(const ChatModel &, const std::string &, const std::string &,
+                                  const std::string &) override
+    {
+        return {};
+    }
+    ImageResponse request_image(const ChatModel &, const std::string &, const std::string &) override { return {}; }
+
+private:
+    std::vector<ChatRequest> *captured;
+};
+
+class NoopApiChannel final : public OneBotApiChannel
+{
+public:
+    OneBotApiResult call(const std::string &, json, std::chrono::milliseconds) override { return {}; }
+};
+
+InboundMessage groupLine(std::uint64_t user, const std::string &nickname, const std::string &text, std::int64_t at,
+                         const std::string &id)
+{
+    InboundMessage message;
+    message.post_type = "message";
+    message.message_type = "group";
+    message.group_id = replay::kSceneGroup;
+    message.user_id = user;
+    message.nickname = nickname;
+    message.plain_text = text;
+    message.message_timestamp = at;
+    message.message_id_raw = id;
+    return message;
+}
+} // namespace
+
+// 同一个现场，另起一套最小的真实装配直接调 Message::handleMessage：system、消息与工具表必须逐字相同
+TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
+{
+    const json scene = {{"id", "at-test"},
+                        {"pins", "与真实装配逐字相同"},
+                        {"bot", {{"name", "小满"}}},
+                        {"soul", "她话不多，接话先接情绪。"},
+                        {"facts", "她住在海边的小城。"},
+                        {"asker", {{"user", 1001}, {"nickname", "阿青"}}},
+                        {"history",
+                         {{{"role", "user"}, {"text", "我私下问过你面试的事"}, {"ts", -900}, {"venue", "private"}},
+                          {{"role", "assistant"}, {"text", "记得，周四那场"}, {"ts", -890}, {"venue", "private"}}}},
+                        {"lines",
+                         {{{"user", 1002}, {"nickname", "老余"}, {"text", "周四谁有空吃饭"}, {"ts", -30}, {"id", "m1"}}}},
+                        {"at", {{"text", "周四我有空吗"}, {"id", "m2"}}}};
+    const json request = dumpAt(scene);
+
+    TemporaryDirectory directory;
+    const std::int64_t now = replay::sceneBaseTime();
+    const replay::SceneClock clock(now);
+    const std::string dbPath = directory.path() + "/conversation.db";
+    std::ofstream(directory.path() + "/soul.md") << "她话不多，接话先接情绪。";
+    std::ofstream(directory.path() + "/facts.md") << "她住在海边的小城。";
+    std::ofstream(directory.path() + "/models.json")
+        << R"({"Models":[{"ModelName":["test-model"],"api_key":"k",)"
+           R"("api_endpoint":"https://example.test/chat","APIStandard":"Silent"}]})";
+    MessageOptions messageOptions;
+    messageOptions.bot.id = replay::kSceneBot;
+    messageOptions.bot.managerId = replay::kSceneManager;
+    messageOptions.bot.name = "小满";
+    const Live<MessageOptions> liveMessage{messageOptions};
+    const Live<BotIdentity> identity{messageOptions.bot};
+    ConversationStore conversations(dbPath);
+    conversations.append(1001, "user", "我私下问过你面试的事", static_cast<std::time_t>(now - 900));
+    conversations.append(1001, "assistant", "记得，周四那场", static_cast<std::time_t>(now - 890));
+    ModelRegistry registry(directory.path() + "/models.json");
+    const Live<DockOptions> network{DockOptions{}};
+    Dock dock(network);
+    std::vector<ChatRequest> captured;
+    dock.registerStandard("Silent", std::make_unique<SilentChatPort>(&captured));
+    MemoryOptions memoryOptions;
+    memoryOptions.model = "test-model";
+    const Live<MemoryOptions> liveMemory{memoryOptions};
+    MemoryService memory(dbPath, conversations, dock, registry, liveMemory);
+    ChatOptions chatOptions;
+    chatOptions.defaultModel = "test-model";
+    const Live<ChatOptions> liveChat{chatOptions};
+    UserSessionService sessions(registry, conversations, identity, liveChat, directory.path() + "/soul.md");
+    ToolRegistry tools;
+    tools.registerTool(std::make_unique<RecallConversationTool>(memory));
+    ChatService chat(dock, sessions, registry, tools, memory, liveChat, replay::kSceneManager);
+    NoopApiChannel api;
+    GroupListService groupList(dbPath, api);
+    groupList.setFeatureEnabled(true);
+    groupList.setMonitored(replay::kSceneGroup, true);
+    GroupContextStore groupStore(dbPath);
+    GroupContextService groupContext(&groupList, identity, &groupStore);
+    const affect::DeployerFacts facts(directory.path() + "/facts.md");
+    NullSender sender;
+    ImageAssetStore images(dbPath, directory.path() + "/images");
+    CommandRegistry commands(replay::kSceneManager);
+    const Live<AffectOptions> affectOptions{AffectOptions{true}};
+    Message message(sessions, chat, sender, images, commands, liveMessage, affectOptions, nullptr, nullptr,
+                    &groupContext, nullptr, nullptr, nullptr, &facts);
+    groupContext.observe(groupLine(1002, "老余", "周四谁有空吃饭", now - 30, "m1"));
+    InboundMessage at = groupLine(1001, "阿青", "周四我有空吗", now, "m2");
+    at.mentioned_ids.push_back(replay::kSceneBot);
+    groupContext.observe(at);
+    message.handleMessage(at);
+    memory.shutdown();
+    ASSERT_EQ(captured.size(), 1u) << "对照的那一套也得真发出一次请求";
+
+    const ChatRequest &expected = captured.front();
+    EXPECT_EQ(request.at("system"), expected.system_prompt);
+    ASSERT_EQ(request.at("messages").size(), expected.history.size());
+    for (std::size_t index = 0; index < expected.history.size(); ++index)
+    {
+        EXPECT_EQ(request.at("messages")[index].at("role"), expected.history[index].role);
+        EXPECT_EQ(request.at("messages")[index].at("content"), expected.history[index].content);
+    }
+    ASSERT_EQ(request.at("tools").size(), expected.tools.size());
+    for (std::size_t index = 0; index < expected.tools.size(); ++index)
+        EXPECT_EQ(request.at("tools")[index], json::parse(expected.tools[index]));
+    // 两边一起漏掉也会相等，所以另外确认几样东西真的在
+    EXPECT_EQ(expected.history.size(), 3u);
+    EXPECT_NE(questionText(request).find("周四谁有空吃饭"), std::string::npos) << "群背景";
+    EXPECT_NE(questionText(request).find("2026年12月8日 星期二 20:00"), std::string::npos) << "场景时刻";
+    EXPECT_NE(request.at("system").get<std::string>().find("她住在海边的小城。"), std::string::npos);
+}
+
+// 题库里每个场景都导得出，再导一次逐字相同；里面不出现像真号的长数字
+TEST(AtReplyDumpTest, EveryBundledAtSceneDumpsTheSameTwice)
+{
+    constexpr std::size_t kSceneCount = 8;
+    constexpr int kLongestNumber = 5;
+    std::set<std::string> ids;
+    for (const auto &entry : std::filesystem::directory_iterator(kAtScenesDir))
+    {
+        if (entry.path().extension() != ".json")
+            continue;
+        std::ifstream input(entry.path(), std::ios::binary);
+        std::stringstream buffer;
+        buffer << input.rdbuf();
+        const std::string raw = buffer.str();
+        int run = 0;
+        for (const char character : raw)
+        {
+            run = (character >= '0' && character <= '9') ? run + 1 : 0;
+            ASSERT_LE(run, kLongestNumber) << entry.path() << " 里的数字太长：场景只用虚构的短编号";
+        }
+        const json scene = json::parse(raw, nullptr, false);
+        ASSERT_FALSE(scene.is_discarded()) << entry.path();
+        EXPECT_EQ(scene.value("id", ""), entry.path().stem().string());
+        ids.insert(scene.value("id", ""));
+        json request;
+        ASSERT_NO_THROW(request = dumpAt(scene)) << entry.path();
+        EXPECT_EQ(request.dump(), dumpAt(scene).dump()) << entry.path();
+        EXPECT_NE(questionText(request).find(scene.at("at").at("text").get<std::string>()), std::string::npos);
+    }
+    EXPECT_EQ(ids.size(), kSceneCount);
+}
+
+// 现状基线，之后会有意改掉：群里被 @ 时用的是提问者个人的会话，私聊原话会进群聊的请求
+TEST(AtReplyDumpTest, CurrentBaselinePrivateLinesEnterTheGroupRequest)
+{
+    int privateLines = 0;
+    for (const char *name : {"at-01-private-only", "at-03-private-and-groups", "at-07-custom-persona",
+                             "at-08-unmonitored-group"})
+    {
+        const json scene = atScene(name);
+        const std::vector<std::string> contents = historyContents(dumpAt(scene));
+        std::vector<std::string> expected;
+        for (const json &row : scene.at("history"))
+        {
+            expected.push_back(row.at("text").get<std::string>());
+            privateLines += row.at("venue") == "private" ? 1 : 0;
+        }
+        EXPECT_EQ(contents, expected) << name << "：不分场合，全部历史按时间原样进请求";
+    }
+    EXPECT_EQ(privateLines, 10);
+}
+
+// 现状基线，之后会有意改掉：滚动摘要也按人算，私聊原文交给杂务模型合并，摘要再进群聊的请求
+TEST(AtReplyDumpTest, CurrentBaselineRollingDigestMixesPrivateAndGroupLines)
+{
+    const json scene = atScene("at-04-rolling-digest");
+    const json request = dumpAt(scene);
+    ASSERT_EQ(request.at("digest_requests").size(), 1u);
+    const std::string material = request.at("digest_requests")[0].at("user").get<std::string>();
+    EXPECT_NE(material.find("用户: 我把小说草稿发你，帮我看看"), std::string::npos) << "私聊";
+    EXPECT_NE(material.find("用户: 小说里那个灯塔叫什么好"), std::string::npos) << "本群";
+    EXPECT_NE(questionText(request).find(scene.at("context_digest").get<std::string>()), std::string::npos);
+    EXPECT_LT(historyContents(request).size(), scene.at("history").size()) << "较早的原文移出了窗口";
+}
+
+// 现状基线，之后会有意改掉：自动召回按人查，早先的私聊原话会被召回进群聊的请求
+TEST(AtReplyDumpTest, CurrentBaselineRecallBringsPrivateLinesIntoTheGroupRequest)
+{
+    const json request = dumpAt(atScene("at-05-automatic-recall"));
+    EXPECT_TRUE(historyContents(request).empty()) << "过了存活时间的历史不直接进请求，只能经召回进来";
+    const std::string question = questionText(request);
+    EXPECT_NE(question.find("retrieved_memory"), std::string::npos);
+    EXPECT_NE(question.find("[结构化事实/current]"), std::string::npos);
+    EXPECT_NE(question.find("我想养一只橘猫，名字都想好了，叫年糕"), std::string::npos) << "事实带着它的私聊原话";
+    EXPECT_NE(question.find("[长期记忆/profile] 用户想养一只猫，但房东不让"), std::string::npos) << "私聊里整理出的记忆";
+    EXPECT_NE(question.find("[原始对话/user] 想养一只猫的话"), std::string::npos) << "本群说过的话";
+    EXPECT_EQ(question.find("花生"), std::string::npos) << "不相关的记忆不带";
+}
+
+TEST(AtReplyDumpTest, PersonaModelAndUnmonitoredGroupReachTheRequest)
+{
+    const json persona = dumpAt(atScene("at-07-custom-persona"));
+    EXPECT_EQ(persona.at("model"), "replay-model-b");
+    EXPECT_EQ(persona.at("system").get<std::string>().rfind("你是阿青的私人秘书", 0), 0u);
+    const json monitored = dumpAt(atScene("at-06-no-history"));
+    EXPECT_EQ(monitored.at("model"), "replay-model");
+    EXPECT_TRUE(historyContents(monitored).empty());
+    EXPECT_NE(questionText(monitored).find("我想去，但是不会钓"), std::string::npos);
+    const json unmonitored = dumpAt(atScene("at-08-unmonitored-group"));
+    EXPECT_EQ(questionText(unmonitored).find("我想去，但是不会钓"), std::string::npos) << "没开观察的群没有群背景";
+}
+
+TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)
+{
+    const json good = atScene("at-01-private-only");
+    ASSERT_NO_THROW(dumpAt(good));
+    json scene = good;
+    scene.erase("pins");
+    EXPECT_THROW(dumpAt(scene), replay::DumpError);
+    scene = good;
+    scene["history"][0].erase("venue");
+    EXPECT_THROW(dumpAt(scene), replay::DumpError) << "每一行历史都要标场合";
+    scene = good;
+    scene["history"][0]["ts"] = 5;
+    EXPECT_THROW(dumpAt(scene), replay::DumpError) << "历史不能晚于被 @ 的那一刻";
+    scene = good;
+    scene["context_digest"] = "没有触发摘要却写了回答";
+    EXPECT_THROW(dumpAt(scene), replay::DumpError);
+    scene = atScene("at-04-rolling-digest");
+    scene.erase("context_digest");
+    EXPECT_THROW(dumpAt(scene), replay::DumpError);
+}
+
+TEST(AtReplyDumpTest, SceneClockFixesTimeOnlyWhileItExists)
+{
+    {
+        replay::SceneClock clock(replay::sceneBaseTime());
+        EXPECT_EQ(std::time(nullptr), replay::sceneBaseTime());
+        clock.set(replay::sceneBaseTime() + 60);
+        EXPECT_EQ(std::time(nullptr), replay::sceneBaseTime() + 60);
+    }
+    const std::time_t real = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    EXPECT_LE(std::abs(static_cast<long>(std::time(nullptr) - real)), 5);
 }

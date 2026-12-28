@@ -1,0 +1,405 @@
+#include "AtReplyDump.h"
+
+#include "ReplayParts.h"
+#include "SceneClock.h"
+
+#include "Affect/AffectOptions.h"
+#include "Affect/FactsCard.h"
+#include "Asset/ImageAssetStore.h"
+#include "ChatService/ChatService.h"
+#include "Command/CommandRegistry.h"
+#include "Memory/MemoryService.h"
+#include "Memory/MemoryStore.h"
+#include "Message/Message.h"
+#include "ModelApiCaller/Dock.hpp"
+#include "Network/OneBotApiChannel.h"
+#include "Perception/GroupContextService.h"
+#include "Perception/GroupContextStore.h"
+#include "Perception/GroupListService.h"
+#include "Perception/PerceptionChannel.h"
+#include "Perception/PerceptionStore.h"
+#include "Persistence/ConversationStore.h"
+#include "Port/BotIdentity.h"
+#include "Tool/RecallConversationTool.h"
+#include "Tool/ToolRegistry.h"
+#include "UserSession/UserSessionService.h"
+#include "utils/Live.h"
+
+#include <memory>
+#include <vector>
+
+namespace replay
+{
+namespace
+{
+using nlohmann::json;
+
+constexpr std::int64_t kSecondsPerDay = 86400;
+constexpr std::int64_t kDefaultClock = 20 * 3600; // sceneBaseTime() 就是当天 20:00
+constexpr const char *kDefaultModel = "replay-model";
+
+// 群列表服务要一个协议端通道；导出不连协议端
+class OfflineApiChannel final : public OneBotApiChannel
+{
+public:
+    OneBotApiResult call(const std::string &, json, std::chrono::milliseconds) override { return {}; }
+};
+
+// 场景里可以不写的数组：没写就当空数组
+json listOf(const json &object, const char *key)
+{
+    const auto found = object.find(key);
+    if (found == object.end())
+        return json::array();
+    if (!found->is_array())
+        throw DumpError(std::string("字段 ") + key + " 要是数组");
+    return *found;
+}
+
+std::string requiredText(const json &object, const char *key, const std::string &where)
+{
+    const std::string text = textOf(object, key);
+    if (text.empty())
+        throw DumpError(where + " 要有非空的 " + key);
+    return text;
+}
+
+// ts 是相对“她被 @ 那一刻”的秒数，所以不能大于 0；同一个数组里从早到晚排
+std::int64_t offsetOf(const json &row, std::int64_t previous, const std::string &where)
+{
+    const auto found = row.find("ts");
+    if (found == row.end() || !found->is_number_integer())
+        throw DumpError(where + " 要有整数 ts");
+    const std::int64_t offset = found->get<std::int64_t>();
+    if (offset > 0 || offset < previous)
+        throw DumpError(where + " 的 ts 要不大于 0，并且从早到晚排");
+    return offset;
+}
+
+constexpr std::int64_t kEarliestOffset = INT64_MIN;
+
+std::int64_t triggerTimeOf(const json &scene)
+{
+    const auto found = scene.find("end_clock");
+    if (found == scene.end())
+        return sceneBaseTime();
+    if (!found->is_number_integer() || found->get<std::int64_t>() < 0 ||
+        found->get<std::int64_t>() >= kSecondsPerDay)
+        throw DumpError("end_clock 要是 0 到 86399 之间的整数（当天第几秒）");
+    return sceneBaseTime() - kDefaultClock + found->get<std::int64_t>();
+}
+
+// 现在的代码不区分场合，venue 不进请求；这里只检查写没写对，免得以后要用时才发现标错了
+void checkVenue(const json &row)
+{
+    const std::string venue = textOf(row, "venue");
+    const bool hasGroup = row.contains("group");
+    if (venue == "private" && !hasGroup)
+        return;
+    if (venue == "group" && hasGroup && row.at("group").is_number_integer())
+        return;
+    throw DumpError("history 每一行都要有 venue：private，或 group 再加 group（群号）");
+}
+
+std::string historyTextOf(const json &row)
+{
+    const std::string text = requiredText(row, "text", "history 每一行");
+    const auto found = row.find("repeat");
+    if (found == row.end())
+        return text;
+    if (!found->is_number_integer() || found->get<int>() < 1)
+        throw DumpError("repeat 要是正整数");
+    std::string repeated;
+    for (int count = found->get<int>(); count > 0; --count)
+        repeated += text;
+    return repeated;
+}
+
+// 把提问者以前的会话行写进会话库；返回每一行的编号，长期记忆的来源要用
+std::vector<std::int64_t> seedHistory(const json &scene, std::uint64_t asker, std::int64_t triggerTime,
+                                      ConversationStore &conversations)
+{
+    std::vector<std::int64_t> ids;
+    std::int64_t offset = kEarliestOffset;
+    for (const json &row : listOf(scene, "history"))
+    {
+        const std::string role = textOf(row, "role");
+        if (role != "user" && role != "assistant")
+            throw DumpError("history 的 role 只能是 user / assistant");
+        checkVenue(row);
+        offset = offsetOf(row, offset, "history 每一行");
+        ids.push_back(conversations.append(asker, role, historyTextOf(row),
+                                           static_cast<std::time_t>(triggerTime + offset)));
+    }
+    return ids;
+}
+
+void seedMemories(const json &scene, std::uint64_t asker, const std::vector<std::int64_t> &historyIds,
+                  const std::string &dbPath)
+{
+    MemoryStore store(dbPath);
+    int index = 0;
+    for (const json &memory : listOf(scene, "memories"))
+    {
+        MemoryItem item;
+        item.user_id = asker;
+        item.memory_key = "scene_" + std::to_string(++index);
+        item.memory_type = textOf(memory, "type", "preference");
+        item.canonical_text = requiredText(memory, "text", "memories 每一条");
+        item.search_text = textOf(memory, "search_text", item.canonical_text);
+        item.importance = 0.8;
+        item.confidence = 0.9;
+        // source_line：这条记忆是从 history 的第几行（从 1 数）整理出来的
+        const std::int64_t sourceLine = memory.value("source_line", std::int64_t{0});
+        if (sourceLine < 0 || sourceLine > static_cast<std::int64_t>(historyIds.size()))
+            throw DumpError("memories 的 source_line 要指向 history 里的一行");
+        if (sourceLine > 0)
+        {
+            item.source_start_id = historyIds[static_cast<std::size_t>(sourceLine - 1)];
+            item.source_end_id = item.source_start_id;
+        }
+        if (const auto fact = memory.find("fact"); fact != memory.end())
+        {
+            item.subject_key = requiredText(*fact, "subject_key", "fact");
+            item.subject_type = requiredText(*fact, "subject_type", "fact");
+            item.subject_name = requiredText(*fact, "subject_name", "fact");
+            item.predicate = requiredText(*fact, "predicate", "fact");
+            item.value_text = requiredText(*fact, "value", "fact");
+            for (const json &alias : listOf(*fact, "aliases"))
+                item.subject_aliases.push_back(alias.get<std::string>());
+        }
+        store.upsert(item);
+    }
+}
+
+// 与组合根同样的接法：两种卡片都存在长期记忆的事实表里
+PersonCardBackend personCardBackend(MemoryService &memory)
+{
+    PersonCardBackend backend;
+    backend.enabled = [&memory] { return memory.isEnabled(); };
+    backend.slots = [&memory](std::uint64_t user) { return memory.cardSlots(user); };
+    backend.set = [&memory](std::uint64_t user, const std::string &predicate, const std::string &value,
+                            const std::string &canonical, std::int64_t source)
+    { return memory.setCardSlot(user, predicate, value, canonical, source); };
+    backend.generation = [&memory] { return memory.cardGeneration(); };
+    return backend;
+}
+
+GroupCardBackend groupCardBackend(MemoryService &memory)
+{
+    GroupCardBackend backend;
+    backend.enabled = [&memory] { return memory.isEnabled(); };
+    backend.slots = [&memory](const std::string &subject, const std::string &prefix)
+    { return memory.subjectSlots(kGroupCardOwner, subject, prefix); };
+    backend.set = [&memory](const SubjectSlotWrite &write) { return memory.setSubjectSlot(kGroupCardOwner, write); };
+    backend.clear = [&memory](const std::string &subject) { return memory.clearSubject(kGroupCardOwner, subject); };
+    backend.generation = [&memory] { return memory.cardGeneration(); };
+    backend.namesInUse = [&memory](const std::string &prefix)
+    { return memory.predicatesInUse(kGroupCardOwner, "group:", prefix); };
+    return backend;
+}
+
+InboundMessage groupMessage(std::uint64_t user, const std::string &nickname, const std::string &text,
+                            std::int64_t timestamp)
+{
+    InboundMessage message;
+    message.post_type = "message";
+    message.message_type = "group";
+    message.group_id = kSceneGroup;
+    message.user_id = user;
+    message.nickname = nickname;
+    message.plain_text = text;
+    message.raw_message = text;
+    message.payload_size_bytes = text.size();
+    message.message_timestamp = timestamp;
+    return message;
+}
+
+// 群里先前说过的话：别人的经 observe 入库，她自己的经 recordOutbound 入库，都是线上的入口
+void replayGroupLines(const json &scene, std::int64_t triggerTime, SceneClock &clock,
+                      GroupContextService &groupContext, PerceptionChannel &perception)
+{
+    std::int64_t offset = kEarliestOffset;
+    int index = 0;
+    for (const json &line : listOf(scene, "lines"))
+    {
+        ++index;
+        const std::string text = requiredText(line, "text", "lines 每一行");
+        offset = offsetOf(line, offset, "lines 每一行");
+        const std::int64_t saidAt = triggerTime + offset;
+        clock.set(saidAt); // recordOutbound 用当前时间记她说话的时刻
+        if (line.value("self", false))
+        {
+            groupContext.recordOutbound(kSceneGroup, TextMessage{text});
+            continue;
+        }
+        InboundMessage message =
+            groupMessage(userOf(line), requiredText(line, "nickname", "lines 里别人说的每一行"), text, saidAt);
+        message.message_id_raw = textOf(line, "id", "line-" + std::to_string(index));
+        message.reply_to_message_id_raw = textOf(line, "reply_to");
+        const bool mentionsBot = line.value("mentions_bot", false);
+        if (mentionsBot)
+            message.mentioned_ids.push_back(kSceneBot);
+        groupContext.observe(message);
+        if (mentionsBot)
+            perception.observeInteraction(message);
+        else
+            perception.observeMessage(message);
+    }
+    clock.set(triggerTime);
+}
+} // namespace
+
+json dumpAtReplyScene(const json &scene, const std::string &workDir)
+{
+    if (!scene.is_object())
+        throw DumpError("场景要是一个 JSON 对象");
+    const std::string sceneId = requiredText(scene, "id", "场景");
+    requiredText(scene, "pins", "场景");
+    const json asker = scene.value("asker", json::object());
+    const std::uint64_t askerId = userOf(asker);
+    const std::string askerName = requiredText(asker, "nickname", "asker");
+    const json at = scene.value("at", json::object());
+    const std::string question = requiredText(at, "text", "at");
+    const std::int64_t triggerTime = triggerTimeOf(scene);
+    SceneClock clock(triggerTime);
+
+    MessageOptions messageOptions;
+    BotIdentity &bot = messageOptions.bot;
+    bot.id = kSceneBot;
+    bot.managerId = kSceneManager;
+    if (const auto found = scene.find("bot"); found != scene.end())
+    {
+        bot.name = textOf(*found, "name", bot.name);
+        bot.aliases = textOf(*found, "aliases");
+    }
+    const Live<BotIdentity> identity{bot};
+    const Live<MessageOptions> liveMessage{messageOptions};
+
+    // ---- 库里已有的东西：先写好再起服务，和线上重启后读库是同一条路 ----
+    const std::string dbPath = workDir + "/conversation.db";
+    const std::string soulPath = workDir + "/soul.md";
+    const std::string factsPath = workDir + "/facts.md";
+    writeFile(soulPath, textOf(scene, "soul"));
+    writeFile(factsPath, textOf(scene, "facts"));
+    ConversationStore conversations(dbPath);
+    const std::vector<std::int64_t> historyIds = seedHistory(scene, askerId, triggerTime, conversations);
+    seedMemories(scene, askerId, historyIds, dbPath);
+    if (const std::string persona = textOf(asker, "persona"); !persona.empty())
+        conversations.savePersona(askerId, persona);
+
+    // ---- 模型出口：只记录，不发出 ----
+    const std::string askerModel = textOf(asker, "model");
+    json modelNames = json::array({kDefaultModel});
+    if (!askerModel.empty())
+        modelNames.push_back(askerModel);
+    const json model = {{"ModelName", modelNames},
+                        {"api_key", "none"},
+                        {"api_endpoint", "https://replay.invalid/chat"},
+                        {"APIStandard", "Replay"}};
+    const std::string modelsPath = workDir + "/models.json";
+    writeFile(modelsPath, json{{"Models", json::array({model})}}.dump());
+    ModelRegistry registry(modelsPath);
+    const Live<DockOptions> network{DockOptions{}};
+    Dock dock(network);
+    std::vector<CapturedRequest> captured;
+    dock.registerStandard("Replay", std::make_unique<RecordingPort>(&captured));
+
+    // ---- 会话、长期记忆、对话 ----
+    MemoryOptions memoryOptions;
+    memoryOptions.model = kDefaultModel;
+    const Live<MemoryOptions> liveMemory{memoryOptions};
+    MemoryService memory(dbPath, conversations, dock, registry, liveMemory);
+    ChatOptions chatOptions;
+    chatOptions.defaultModel = kDefaultModel;
+    const Live<ChatOptions> liveChat{chatOptions};
+    UserSessionService sessions(registry, conversations, identity, liveChat, soulPath);
+    if (!askerModel.empty())
+        sessions.switchModel(askerId, askerModel);
+    ToolRegistry tools;
+    tools.registerTool(std::make_unique<RecallConversationTool>(memory));
+    ChatService chat(dock, sessions, registry, tools, memory, liveChat, bot.managerId);
+    // 合并摘要的模型调用换成场景里写好的回答；要它合并的材料记下来一起导出，里面也有个人会话的原文
+    const std::string digestAnswer = textOf(scene, "context_digest");
+    json digestRequests = json::array();
+    chat.setContextDigestWorker(
+        [&digestRequests, &digestAnswer](const std::string &systemPrompt, const std::string &material)
+        {
+            digestRequests.push_back({{"system", systemPrompt}, {"user", material}});
+            return digestAnswer;
+        });
+
+    // ---- 卡片与部署者事实 ----
+    PersonCards personCards(personCardBackend(memory), identity);
+    GroupCards groupCards(groupCardBackend(memory));
+    writeGroupCard(scene, groupCards);
+    for (const json &person : listOf(scene, "people"))
+        writePersonNotes(person, personCards);
+    const affect::DeployerFacts facts(factsPath);
+
+    // ---- 群这一侧 ----
+    OfflineApiChannel api;
+    GroupListService groupList(dbPath, api);
+    groupList.setFeatureEnabled(true);
+    groupList.setMonitored(kSceneGroup, scene.value("group_monitored", true));
+    GroupContextStore groupStore(dbPath);
+    PerceptionStore perceptionStore(dbPath);
+    PerceptionChannel perception(&groupList, &perceptionStore);
+    GroupContextService groupContext(&groupList, identity, &groupStore);
+    bool groupSummaryNeeded = false;
+    groupContext.setSummarizer(
+        [&groupSummaryNeeded](const std::string &, const std::string &)
+        {
+            groupSummaryNeeded = true;
+            return std::string{};
+        });
+
+    // ---- 入口 ----
+    NullSender sender;
+    ImageAssetStore images(dbPath, workDir + "/images");
+    CommandRegistry commands(bot.managerId);
+    const Live<AffectOptions> affectOptions{AffectOptions{true}}; // 开着、影子期：与线上一致
+    Message message(sessions, chat, sender, images, commands, liveMessage, affectOptions, nullptr, &perception,
+                    &groupContext, nullptr, nullptr, nullptr, &facts);
+    message.setPersonCards(&personCards);
+    message.setGroupCards(&groupCards);
+
+    // ---- 群里先说着话，然后有人 @ 她：入库、过滤、处理的顺序与 main.cpp 的 workingThread 相同 ----
+    replayGroupLines(scene, triggerTime, clock, groupContext, perception);
+    InboundMessage trigger = groupMessage(askerId, askerName, question, triggerTime);
+    trigger.message_id_raw = textOf(at, "id", "at-trigger");
+    trigger.reply_to_message_id_raw = textOf(at, "reply_to");
+    trigger.mentioned_ids.push_back(kSceneBot);
+    if (!message.messageFilter(trigger))
+        throw DumpError("这一句没有通过消息过滤");
+    groupContext.observe(trigger);
+    perception.observeInteraction(trigger);
+    message.handleMessage(trigger);
+    memory.shutdown();
+
+    if (captured.empty())
+        throw DumpError("这一句没有产生请求");
+    if (groupSummaryNeeded)
+        throw DumpError("群聊材料长到要先压成摘要，导出还不支持：把 lines 写短一些");
+    if (digestRequests.empty() != digestAnswer.empty())
+        throw DumpError(digestAnswer.empty() ? "历史长到触发了滚动摘要，场景要写 context_digest"
+                                             : "写了 context_digest，但历史没有长到触发滚动摘要");
+    const CapturedRequest &first = captured.front();
+    return json{
+        {"scene_id", sceneId},
+        {"kind", "at_reply"},
+        {"model", first.modelName},
+        {"system", first.request.system_prompt},
+        {"messages", messagesJson(first.request)},
+        {"tools", toolsJson(first.request.tools)},
+        {"sampling", samplingJson(first.request)},
+        {"digest_requests", digestRequests},
+        {"notes",
+         {"只导出第一次发给主模型的请求；模型没有真的回答，之后的工具轮与落库的回答不在里面",
+          "注册表里的工具只接了 recall_conversation，其余的定义与使用说明没有接",
+          "认识账本没有接：它的对照分组按真实日期算，接了导出会随日期变",
+          "判定器没有接（线上是影子期，不影响请求）；话题会话没有接（它不改这条路的请求）",
+          "history 的 venue 只留在场景文件里：现在的代码不区分场合，全部当成提问者的个人会话",
+          "历史存活时间与采样参数是代码默认值，线上的以配置为准"}}};
+}
+} // namespace replay

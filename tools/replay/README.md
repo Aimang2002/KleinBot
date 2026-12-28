@@ -10,8 +10,10 @@
 | --- | --- | --- |
 | `kleinbot_replay_dump` | 本目录，C++ | 给一个场景，导出“本来要发给主模型的那一份请求” |
 | `kleinbot_replay_dump --reflection` | 本目录，C++ | 给一个回想场景，导出真实的回想提示请求 |
+| `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
 | 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
+| 被 @ 场景 | `at-scenes/`，8 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
 | `replay.py` / `judge.py` | `scripts/affect_eval/` | 生成两个版本的候选、盲评、出结果 |
 | `probe.py` | `scripts/affect_eval/` | 同一场景多次采样，只统计第一步动作，不执行工具 |
 | `reflect_probe.py` | `scripts/affect_eval/` | 同一回想场景多次采样，按配置记录原文、`changes`、群卡与标记统计，不执行回想落账 |
@@ -26,7 +28,7 @@
 - 判定器没有接。线上是影子期，判定器的计划本来就不生效。
 - 采样参数是代码默认值，线上的以配置为准，跑的时候用 `--temperature` 对齐。
 - 时钟、群号、QQ 号是固定的虚构值。日期选在对照分组为“照常”的一天，认识照常带。
-- 触发方式支持 `lull`（会话已在跟、话头停下来）、`mention`（没有会话、有人提到她的名字）、`address`（会话已在跟、有人叫她）。冷启动（`cold_start`）还没有支持。
+- 主回放的触发方式支持 `lull`（会话已在跟、话头停下来）、`mention`（没有会话、有人提到她的名字）、`address`（会话已在跟、有人叫她）。冷启动（`cold_start`）还没有支持。
 
 单独导出带联网工具的请求（开关可放在任意位置；不带开关时导出内容保持原样）：
 
@@ -336,6 +338,87 @@ marker 命中只看每条 `kind=style` 的 add 的完整 `text`（包含“例�
 - 一次开口分成多条消息的情况场景不能表达。
 - “此刻”按时间线最晚一行和最后一次经历中较晚者加 20 分钟；线上是运行时的当前时间。
 - 探针只发 OpenAI 兼容请求；线上还有后台模型回退、不同供应商适配和模型注册表解析。探针不运行回想服务，也不做结构校验、`KnowledgeLedger` 写入或群卡写入；其结果只代表模型按这批固定提示词选择输出的倾向。
+
+## 被 @ 回复
+
+群里有人 @ 她之后，回复走的是另一条路：`Message::handleMessage` → `ChatService::reply`。`--at-reply` 把一个场景喂给这条路的真实代码，导出第一次发给主模型的请求。改这条路之前和之后各导一遍，逐字节比较，就知道请求变没变。
+
+```bash
+build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
+    tools/replay/at-scenes/at-01-private-only.json /tmp/at-01.json
+```
+
+`--at-reply` 不能和 `--reflection`、`--web-tools` 同时使用。
+
+### 它钉住的现状
+
+群里被 @ 时，读写的是**提问者个人的会话**，不分话是在私聊说的还是在群里说的。所以群聊的请求里会带上提问者的私聊原话，滚动摘要和自动召回也是按人查的。这是已知的问题，之后会有意改掉；改的时候，下面这些场景的导出应当按预期变化，其余的应当不变。
+
+| 场景 | 钉住什么 |
+| --- | --- |
+| `at-01-private-only` | 只有私聊历史：私聊原话作为历史进请求 |
+| `at-02-this-group-only` | 只有本群的历史：以前 @ 她的几轮进请求 |
+| `at-03-private-and-groups` | 私聊、本群、另一个群都有：按时间混在一起进请求；另带群卡与人物卡 |
+| `at-04-rolling-digest` | 历史长到触发滚动摘要：私聊与群聊原文一起合并，摘要进请求 |
+| `at-05-automatic-recall` | 问以前说过的事：过了存活时间的私聊原话经召回进请求 |
+| `at-06-no-history` | 没有任何历史：只有这一句和群背景 |
+| `at-07-custom-persona` | 提问者设了人格、选了模型：群里也用这个人自己的 |
+| `at-08-unmonitored-group` | 群没有开观察：没有群背景，个人历史照样进请求 |
+
+### 场景格式
+
+```json
+{
+  "id": "at-example",
+  "pins": "这个场景钉住的是什么，一句话",
+  "bot": {"name": "小满"},
+  "soul": "人格原文",
+  "asker": {"user": 1001, "nickname": "阿青"},
+  "history": [
+    {"role": "user", "text": "私聊里说的话", "ts": -1800, "venue": "private"},
+    {"role": "assistant", "text": "她在群里的回答", "ts": -1200, "venue": "group", "group": 10001}
+  ],
+  "lines": [{"user": 1002, "nickname": "老余", "text": "群里先前的一句", "ts": -60, "id": "m1"}],
+  "at": {"text": "@ 她时说的这一句", "id": "m2"}
+}
+```
+
+所有 `ts` 都是相对“她被 @ 那一刻”的秒数，不大于 0，同一个数组里从早到晚排。
+
+- `id`、`pins`：必需。`pins` 写明这个场景钉住的是什么，不进请求。
+- `end_clock`：被 @ 那一刻是当天第几秒，默认 72000（20:00）。日期固定为 2026-12-08。
+- `bot`（`name`、`aliases`）、`soul`、`facts`：与主回放相同。
+- `group_monitored`：这个群开没开观察，默认开。没开时 `lines` 不会入库，也就没有群背景。
+- `asker`：必需，@ 她的人。`persona` 是这个人自己设的人格，`model` 是自己选的模型，都可以不写。
+- `history`：提问者以前的会话行，按时间写进会话库。`role` 是 `user` 或 `assistant`。`repeat` 把这一行的内容重复若干遍，用来凑出很长的历史。
+  - `venue` 是这一行的场合，每行必需：`private` 是私聊；`group` 是群里，要再写 `group`（群号）。本群的群号是 10001。**现在的代码不区分场合，导出不会因它而变**；留在这里，是为了以后改行为时能判断哪些该进、哪些不该进。
+  - 早于存活时间（代码默认 3600 秒）的行不直接进请求，只能被召回。
+- `context_digest`：历史长到触发滚动摘要时必需，是杂务模型合并后的回答（导出不调模型）。没触发却写了会报错。
+- `memories`：提问者的长期记忆。`text` 必需；`type`、`search_text` 可选；`source_line` 指明是从 `history` 第几行（从 1 数）整理出来的。`fact` 把它写成结构化事实：`subject_key`、`subject_type`、`subject_name`、`predicate`、`value`，`aliases` 可选。
+- `group_card`、`people`（`user`、`notes`）：群卡与人物卡，与主回放相同。
+- `lines`：群里先前说过的话。别人的行要有 `user`、`nickname`、`text`、`ts`，可带 `id`、`reply_to`、`mentions_bot`；她自己的行是 `"self": true`、`text`、`ts`。它和 `history` 互不影响：提问者以前在本群 @ 过她，两边都要写。
+- `at`：必需，触发的这一句，`text` 不带 @ 本身；可带 `id`、`reply_to`。
+
+### 导出的内容
+
+`scene_id`、`kind`（`at_reply`）、`system`、`messages`、`tools`、`sampling`、`notes` 与其他导出相同，另有两项：
+
+- `model`：用的是哪个模型名。
+- `digest_requests`：这一次交给杂务模型合并摘要的材料，没有触发时是空数组。
+
+### 导出为什么可信，差在哪里
+
+`tests/ReplayDumpTests.cpp` 另起一套最小装配直接调 `Message::handleMessage`，断言两边逐字相同。
+
+这条路直接读系统时间，没有可以注入的时钟。导出时由链接器把 `time()` 换成场景时刻（见 `SceneClock.h`），所以同一个场景每次导出都一样，也不用改 `src/`。
+
+与线上的已知差别：
+
+- 注册表里的工具只接了 `recall_conversation`，其余工具的定义与使用说明没有接。
+- 认识账本没有接：它的对照分组按 `std::chrono` 的真实日期算，场景时钟管不到，接了导出会随日期变。
+- 判定器没有接（线上是影子期，不影响请求）；话题会话没有接（它不改这条路的请求）。
+- 图片、语音、`#命令` 没有支持。群聊材料长到要先压成摘要时会报错，请把 `lines` 写短。
+- 历史存活时间与采样参数是代码默认值，线上的以配置为准。
 
 ## 怎么读结果
 

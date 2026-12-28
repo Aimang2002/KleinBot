@@ -1,0 +1,32 @@
+{
+  "id": "at-03-private-and-groups",
+  "pins": "私聊、本群、另一个群的历史都有：三种场合按时间混在一起进请求，不分开",
+  "end_clock": 72000,
+  "bot": {"name": "小满"},
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "facts": "你住在一座靠海的小城。你养了一只叫芝麻的黑猫。",
+  "asker": {"user": 1001, "nickname": "阿青"},
+  "history": [
+    {"role": "user", "text": "体检报告说我血压偏高", "ts": -2400, "venue": "private"},
+    {"role": "assistant", "text": "那这阵子少吃点咸的", "ts": -2390, "venue": "private"},
+    {"role": "user", "text": "这个群谁会修自行车", "ts": -1800, "venue": "group", "group": 10002},
+    {"role": "assistant", "text": "问问大鲸，他修过", "ts": -1790, "venue": "group", "group": 10002},
+    {"role": "user", "text": "水库几点开门", "ts": -1200, "venue": "group", "group": 10001},
+    {"role": "assistant", "text": "早上六点", "ts": -1190, "venue": "group", "group": 10001}
+  ],
+  "group_card": [
+    {"attribute": "常聊的话题", "value": "钓鱼、吃的、加班"}
+  ],
+  "people": [
+    {"user": 1001, "notes": ["做设计的，常加班"]},
+    {"user": 1002, "notes": ["喜欢钓鱼，话痨"]}
+  ],
+  "lines": [
+    {"user": 1001, "nickname": "阿青", "text": "水库几点开门", "ts": -1200, "id": "m0", "mentions_bot": true},
+    {"self": true, "text": "早上六点", "ts": -1190},
+    {"user": 1002, "nickname": "老余", "text": "周末水库有人去吗", "ts": -600, "id": "m1"},
+    {"user": 1003, "nickname": "栗子", "text": "我想去，但是不会钓", "ts": -540, "id": "m2", "reply_to": "m1"},
+    {"user": 1001, "nickname": "阿青", "text": "我负责带吃的", "ts": -60, "id": "m3"}
+  ],
+  "at": {"text": "周末去水库要带什么", "id": "m9"}
+}
