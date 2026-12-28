@@ -6,6 +6,7 @@
 #include "../Library/httplib/httplib.h"
 #include "Action/WebFetchAction.h"
 #include "ModelApiCaller/AnthropicStandard/AnthropicStandard.h"
+#include "ModelApiCaller/ModelHttp.h"
 #include "ModelApiCaller/OpenAIStandard/OpenAIStandard.h"
 #include "WebSearch/TavilySearchProvider.h"
 #include "utils/Live.h"
@@ -195,11 +196,27 @@ namespace
 class RequestLineRecorder
 {
 public:
-    explicit RequestLineRecorder(std::string responseBody)
-        : acceptor(ioContext, boost::asio::ip::tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0)),
-          responseBody(std::move(responseBody))
+    enum class Start
     {
+        Listening,
+        PortOnly // 只占住端口，连过来会被拒绝，直到调用 listen()
+    };
+
+    // missingBytes：声明的长度比实际发出的多这么多字节，对端看到的就是“发到一半断开”
+    explicit RequestLineRecorder(std::string responseBody, std::size_t missingBytes = 0,
+                                 Start start = Start::Listening)
+        : acceptor(ioContext), responseBody(std::move(responseBody)), missingBytes(missingBytes)
+    {
+        acceptor.open(boost::asio::ip::tcp::v4());
+        acceptor.bind({boost::asio::ip::address_v4::loopback(), 0});
         port = acceptor.local_endpoint().port();
+        if (start == Start::Listening)
+            listen();
+    }
+
+    void listen()
+    {
+        acceptor.listen();
         server = std::thread([this]() { serve(); });
     }
 
@@ -254,7 +271,7 @@ private:
             if (bodyBytes < contentLength)
                 boost::asio::read(socket, buffer, boost::asio::transfer_exactly(contentLength - bodyBytes), error);
             const std::string response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
-                                         std::to_string(responseBody.size()) +
+                                         std::to_string(responseBody.size() + missingBytes) +
                                          "\r\nConnection: close\r\n\r\n" + responseBody;
             boost::asio::write(socket, boost::asio::buffer(response), error);
         }
@@ -263,12 +280,79 @@ private:
     boost::asio::io_context ioContext;
     boost::asio::ip::tcp::acceptor acceptor;
     std::string responseBody;
+    std::size_t missingBytes;
     unsigned short port = 0;
     std::atomic<bool> stopping{false};
     std::thread server;
     mutable std::mutex mutex;
     std::vector<std::string> requestLines;
 };
+}
+
+// 重试规则（Issue #24）：只有请求还没送到对方的失败才重试，送出之后的失败重发会重复计费
+TEST(ModelRetryTest, OnlyFailuresBeforeSendingMayBeRetried)
+{
+    for (const CURLcode beforeSending : {CURLE_COULDNT_RESOLVE_PROXY, CURLE_COULDNT_RESOLVE_HOST,
+                                         CURLE_COULDNT_CONNECT, CURLE_SSL_CONNECT_ERROR, CURLE_PROXY})
+        EXPECT_TRUE(model_http::failedBeforeSending(beforeSending)) << curl_easy_strerror(beforeSending);
+    for (const CURLcode maybeProcessed : {CURLE_SEND_ERROR, CURLE_RECV_ERROR, CURLE_GOT_NOTHING, CURLE_PARTIAL_FILE,
+                                          CURLE_OPERATION_TIMEDOUT, CURLE_ABORTED_BY_CALLBACK, CURLE_WRITE_ERROR})
+        EXPECT_FALSE(model_http::failedBeforeSending(maybeProcessed)) << curl_easy_strerror(maybeProcessed);
+}
+
+TEST(ModelRetryTest, RefusedConnectionIsRetriedUntilTheServiceIsUp)
+{
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    OpenAIStandard openAI(network, &running);
+    RequestLineRecorder server(R"({"choices":[{"message":{"content":"ok"}}]})", 0,
+                               RequestLineRecorder::Start::PortOnly);
+    ChatModel model;
+    model.endpoint = server.url() + "/v1/chat";
+    model.api_key = "test-key";
+    ChatRequest request;
+    request.history.push_back({"user", "hi"});
+
+    auto pending = std::async(std::launch::async, [&]() { return openAI.request_chat(model, "model", request); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(500)); // 第一次已被拒绝，下一次在 1 秒后
+    server.listen();
+    const ChatResponse response = pending.get();
+
+    EXPECT_EQ(response.code, 200);
+    EXPECT_EQ(response.content, "ok");
+    EXPECT_EQ(server.lines().size(), 1u);
+}
+
+// 半截里恰好有一份完整的 JSON：它也不能当成回复交出去
+TEST(ModelRetryTest, TruncatedResponseIsNeitherRetriedNorHandedOver)
+{
+    const std::string body = R"({"choices":[{"message":{"content":"半截"}}],"content":[{"type":"text","text":"半截"}]})";
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    OpenAIStandard openAI(network, &running);
+    AnthropicStandard anthropic(network, &running);
+    ChatModel model;
+    model.api_key = "test-key";
+    ChatRequest request;
+    request.history.push_back({"user", "hi"});
+
+    for (LLMPort *port : {static_cast<LLMPort *>(&openAI), static_cast<LLMPort *>(&anthropic)})
+    {
+        RequestLineRecorder truncated(body, 10);
+        model.endpoint = truncated.url() + "/v1/chat";
+        const ChatResponse failed = port->request_chat(model, "model", request);
+        EXPECT_EQ(failed.code, 503);
+        EXPECT_EQ(failed.error_message, "无法连接模型服务，请稍后重试。");
+        EXPECT_TRUE(failed.content.empty());
+        EXPECT_EQ(truncated.lines().size(), 1u) << "对方可能已经计费，不重发";
+
+        RequestLineRecorder healthy(body);
+        model.endpoint = healthy.url() + "/v1/chat";
+        const ChatResponse ok = port->request_chat(model, "model", request);
+        EXPECT_EQ(ok.code, 200);
+        EXPECT_EQ(ok.content, "半截");
+        EXPECT_EQ(healthy.lines().size(), 1u);
+    }
 }
 
 // 配置实时生效（L1.e）：两个模型适配器、搜索、抓取都在每次请求开头取代理。代理从 A 换成 B

@@ -9,10 +9,7 @@
 #include "../../utils/Live.h"
 #include "../DockOptions.h"
 #include <atomic>
-#include <cstddef>
-#include <curl/curl.h>
 #include <string>
-#include <utility>
 
 class AnthropicStandard : public LLMPort
 {
@@ -30,15 +27,6 @@ public:
     VisionResponse vision_json_parse(const std::string &response);
 
 private:
-    // proxy：本次请求开头取到的代理（空 = 直连）；timeoutMs：0 = CurlRequestControl 默认超时
-    std::pair<std::string, long> http_post(const std::string &proxy, const std::string &url,
-                                           const std::string &api_key, const std::string &payload,
-                                           long timeoutMs = 0);
-
-    static size_t write_callback_chat(char *ptr, size_t size, size_t nmemb, void *userdata);
-
-    std::string filterNonNormalChars(std::string str);
-
     const Live<DockOptions> &network;
     const std::atomic<bool> *running;
 };

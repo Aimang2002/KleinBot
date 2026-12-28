@@ -436,7 +436,7 @@ flowchart TB
 
 1. **暂不抽 `MessagePort`**：只有 QQ 一个真实消息入站协议时，无法知道正确的通用契约。出现 HTTP webhook、CLI 或其他第二入站源后，再从两个实现的交集抽取，避免把 `group_id`、CQ 码等 QQ 特有概念写入核心端口。
 2. **命令分发留在适配层**：命令前缀和部分命令行为与聊天入口及 QQ 交互方式相关。`ChatService` 只负责模型对话，不负责决定一段文本是不是 `#命令`。
-3. **暂不抽通用 HttpClient**：OpenAI 和 Anthropic 存在重复 libcurl 代码，但只有两个适配器。等第三个真实适配器出现并确认重复形态后再提取，遵循“三次重复再抽象”。
+3. **暂不抽通用 HttpClient**：模型调用、搜索、抓网页、语音各有各的 libcurl 用法，没有共同的形态，不为它们造一个通用客户端。两个模型适配器之间不属于这种情况：原来各有一份 `http_post`，只有请求头不同，重试的缺陷（Issue #24）也要改两遍，所以收成 `ModelApiCaller/ModelHttp` 一份，只供模型适配器用。
 4. **暂不抽 ConversationStorePort**：当前只有 SQLite 实现。USS 已经隔离“何时存”，Store 隔离“怎么存”；第二个真实存储后端出现前，额外接口收益有限。
 5. **不为形式纯度一次性移除全部单例**：配置单例、`TimingTast` 单例和 `JsonParse` 单例均已移除。入站、出站消息队列、提醒队列和配置快照均由组合根持有；其他单例仍应在有具体收益和测试保护时逐步收敛。
 
@@ -1211,7 +1211,7 @@ Dock 统一暴露 `RequestChat`、`RequestVision` 和 `RequestDraw`。不支持�
 - assistant 工具调用编码为 `tool_calls`；
 - tool 结果编码为 `tool_call_id/content`。
 
-请求使用 libcurl POST。连接阶段和单次请求均最多等待 300 秒，并观察组合根传入的停止状态；程序退出时活动请求会被 progress callback 取消并作为明确的 cancelled 状态向上返回。请求超时视为本次调用终止，不再自动连续重试；libcurl 超时映射为 `504` 和“模型请求超时，请稍后重试”，其他传输失败映射为 `503` 和可读连接错误。适配器会构造统一 JSON error envelope，不把空响应交给协议解析器。HTTP 200 但整份不是 JSON 对象、或合法的 JSON 里没有回复（没有 `choices` / `content`）时，返回码换成本地的 `502` 和固定的一句说明，不往正文里填占位文字。若首次返回 HTTP 400，适配器会删除三个超参数后重试一次，以兼容不支持这些字段的服务。响应解析为 `ChatResponse`，保留 HTTP code、文本、finish reason、token 统计、工具调用和错误信息。
+请求使用 libcurl POST。连接阶段和单次请求均最多等待 300 秒，并观察组合根传入的停止状态；程序退出时活动请求会被 progress callback 取消并作为明确的 cancelled 状态向上返回。请求由 `ModelApiCaller/ModelHttp` 统一发出，两个适配器只各自给出鉴权头。只有请求还没送到对方的失败（解析不了域名、连不上、TLS 或 SOCKS 握手没完成）才重试，最多 5 次、间隔 1 秒；发送或接收途中断开、只收到半截、对方什么都没回时，对方可能已经处理并计费，不重试，直接算失败交给上层。请求超时视为本次调用终止，不重试；libcurl 超时映射为 `504` 和“模型请求超时，请稍后重试”，其他传输失败映射为 `503` 和可读连接错误。适配器会构造统一 JSON error envelope，不把空响应交给协议解析器。HTTP 200 但整份不是 JSON 对象、或合法的 JSON 里没有回复（没有 `choices` / `content`）时，返回码换成本地的 `502` 和固定的一句说明，不往正文里填占位文字。若首次返回 HTTP 400，适配器会删除三个超参数后重试一次，以兼容不支持这些字段的服务。响应解析为 `ChatResponse`，保留 HTTP code、文本、finish reason、token 统计、工具调用和错误信息。
 
 `ChatRequest` 的单条消息可以携带仅存在于当前调用中的结构化图片内容。OpenAI 适配器编码为 `image_url` data URL，Anthropic 适配器编码为 base64 image source；日志只记录消息数和图片数，不输出 Base64。图片内容不写入聊天历史或 SQLite，持久化层只保存资源占位符。
 

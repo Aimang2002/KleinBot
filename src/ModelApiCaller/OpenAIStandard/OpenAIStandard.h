@@ -10,10 +10,7 @@
 #include "../../utils/Live.h"
 #include "../DockOptions.h"
 #include <atomic>
-#include <cstddef>
-#include <curl/curl.h>
 #include <string>
-#include <utility>
 
 // OpenAIStandard类
 class OpenAIStandard : public LLMPort
@@ -34,21 +31,6 @@ public:
     VisionResponse vision_json_parse(const std::string &response);
     // 生图：data[0].b64_json 优先，只有 url 时记到 image_url
     ImageResponse draw_json_parse(const std::string &response);
-
-private:
-    // proxy：本次请求开头取到的代理（空 = 直连）；timeoutMs：0 = CurlRequestControl 默认超时
-    std::pair<std::string, long> http_post(const std::string &proxy, const std::string &url,
-                                           const std::string &api_key, const std::string &payload,
-                                           long timeoutMs = 0);
-
-    // 回调函数
-    static size_t write_callback_chat(char *ptr, size_t size, size_t nmemb, void *userdata);
-
-    // API和端点修正
-    std::string filterNonNormalChars(std::string str);
-
-    // Response json 合法性验证
-    //  std::string ResponseJsonVerify(std::string str, std::string sub = "}}");
 
 private:
     const Live<DockOptions> &network;
