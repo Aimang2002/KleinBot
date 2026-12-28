@@ -895,13 +895,16 @@ namespace
 // 供应商原文：虚构的账户名与密钥。它只能进日志，不能出现在聊天里
 const char *const kProviderMessage = "Account test-org is overdue, key sk-test0123456789abcdef";
 
-// 每次请求都给同一个返回
-class FixedResponseChatPort final : public LLMPort
+// 依次给出 script 里的返回，用完后一直给最后一个
+class ScriptedResponseChatPort final : public LLMPort
 {
 public:
-    explicit FixedResponseChatPort(ChatResponse response) : response(std::move(response)) {}
+    explicit ScriptedResponseChatPort(std::vector<ChatResponse> script) : script(std::move(script)) {}
     ChatResponse request_chat(const ChatModel &, const std::string &, const ChatRequest &) override
     {
+        const ChatResponse response = script.front();
+        if (script.size() > 1)
+            script.erase(script.begin());
         return response;
     }
     VisionResponse request_vision(const ChatModel &, const std::string &, const std::string &,
@@ -915,7 +918,7 @@ public:
     }
 
 private:
-    ChatResponse response;
+    std::vector<ChatResponse> script;
 };
 
 struct ProgramErrorCase
@@ -971,7 +974,7 @@ std::vector<ProgramErrorCase> programErrorCases()
 
 void answerWith(PrivateMessageFixture &fixture, const ChatResponse &response, bool modelRegistered = true)
 {
-    fixture.dock.registerStandard("Fake", std::make_unique<FixedResponseChatPort>(response));
+    fixture.dock.registerStandard("Fake", std::make_unique<ScriptedResponseChatPort>(std::vector<ChatResponse>{response}));
     if (modelRegistered)
         return;
     ChatOptions options = *fixture.liveChat.get();
@@ -1110,6 +1113,107 @@ TEST(ReplyOutcomeTest, HerWordsInGroupAreStillRecorded)
     EXPECT_EQ(fixture.sender.texts, std::vector<std::string>{"回复1"});
     EXPECT_EQ(group.herWords(), std::vector<std::string>{"回复1"});
     EXPECT_EQ(lastExecution(plan.dbPath()), (std::vector<std::string>{"queued", "回复1", "shadow"}));
+}
+
+namespace
+{
+ChatResponse spokenResponse(const std::string &content, const std::string &finishReason)
+{
+    ChatResponse response;
+    response.code = 200;
+    response.content = content;
+    response.finish_reason = finishReason;
+    return response;
+}
+
+const std::string kTruncatedNotice = "系统提示：模型已超出最大长度限制，回答可能不全。";
+const std::string kFilteredNotice = "系统提示：模型返回内容被AI morality filter拦截...";
+} // namespace
+
+// 被截断、被拦下：她的话原样，提示的种类单独带出；会话历史里只有她的话
+TEST(ReplyNoticeTest, NoticeIsReportedBesideHerWords)
+{
+    const std::vector<std::pair<std::string, std::optional<ReplyNotice>>> cases{
+        {"length", ReplyNotice::Truncated}, {"content_filter", ReplyNotice::ContentFiltered}, {"stop", std::nullopt}};
+    for (const auto &[finishReason, notice] : cases)
+    {
+        SCOPED_TRACE(finishReason);
+        PrivateMessageFixture fixture;
+        answerWith(fixture, spokenResponse("说到一半", finishReason));
+        const ChatReply reply = fixture.chat.reply(7, "讲个故事");
+        EXPECT_EQ(reply.status, ReplyStatus::Spoke);
+        EXPECT_EQ(reply.text, "说到一半");
+        EXPECT_EQ(reply.notice, notice);
+        const std::vector<TimestampedMessage> history = fixture.store.loadAll(7);
+        ASSERT_EQ(history.size(), 2U);
+        EXPECT_EQ(history[1].content, "说到一半");
+    }
+}
+
+TEST(ReplyNoticeTest, PrivateChatSendsNoticeAsSeparateMessage)
+{
+    PrivateMessageFixture fixture;
+    answerWith(fixture, spokenResponse("说到一半", "length"));
+    fixture.message.handleMessage(privateText(7, "讲个故事"));
+    EXPECT_EQ(fixture.sender.texts, (std::vector<std::string>{"说到一半", kTruncatedNotice}));
+}
+
+// 群里被 @：生效期与影子期一样；提示不引用原消息、不记进群缓冲，执行记录里只有她的话
+TEST(ReplyNoticeTest, GroupAtSendsNoticeButRecordsOnlyHerWords)
+{
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"length", kTruncatedNotice}, {"content_filter", kFilteredNotice}};
+    for (const auto &[finishReason, notice] : cases)
+        for (const bool enforce : {true, false})
+        {
+            SCOPED_TRACE(finishReason + (enforce ? "，计划生效" : "，影子期"));
+            ObservedGroup group;
+            PlannedAt plan(atPlan());
+            PrivateMessageFixture fixture(&plan.recorder, &plan.judge, nullptr, nullptr, &group.service);
+            setEnforce(fixture, enforce);
+            answerWith(fixture, spokenResponse("说到一半", finishReason));
+            fixture.message.handleMessage(namedAt("讲个故事"));
+
+            EXPECT_EQ(fixture.sender.texts, (std::vector<std::string>{"说到一半", notice}));
+            EXPECT_EQ(fixture.sender.quotesTrigger, (std::vector<bool>{true, false}));
+            EXPECT_EQ(group.herWords(), std::vector<std::string>{"说到一半"});
+            EXPECT_EQ(lastExecution(plan.dbPath()),
+                      (std::vector<std::string>{"queued", "说到一半", enforce ? "" : "shadow"}));
+        }
+}
+
+// 她没说话就不单独发提示：内容为空归“没给内容”，只有空白、[不回应] 都照旧静默
+TEST(ReplyNoticeTest, NoNoticeWhenSheSaidNothing)
+{
+    const std::vector<std::pair<std::string, std::vector<std::string>>> cases{
+        {"", {"系统提示：模型无返回内容！"}}, {"  ", {}}, {"[不回应]", {}}};
+    for (const auto &[content, sent] : cases)
+    {
+        SCOPED_TRACE("内容：" + content);
+        PrivateMessageFixture fixture;
+        answerWith(fixture, spokenResponse(content, "length"));
+        fixture.message.handleMessage(namedAt("在吗"));
+        EXPECT_EQ(fixture.sender.texts, sent);
+    }
+}
+
+// 结构核对重说过一次：提示说的是发出去的那句，第一次被截断、第二次说完了就不提示
+TEST(ReplyNoticeTest, NoticeFollowsTheRetriedReply)
+{
+    const std::vector<std::pair<std::string, std::vector<std::string>>> cases{
+        {"stop", {"在的"}}, {"length", {"在的", kTruncatedNotice}}};
+    for (const auto &[secondFinishReason, sent] : cases)
+    {
+        SCOPED_TRACE(secondFinishReason);
+        PlannedAt plan(atPlan("one"));
+        PrivateMessageFixture fixture(&plan.recorder, &plan.judge);
+        setEnforce(fixture, true);
+        fixture.dock.registerStandard(
+            "Fake", std::make_unique<ScriptedResponseChatPort>(std::vector<ChatResponse>{
+                        spokenResponse(hans(70), "length"), spokenResponse("在的", secondFinishReason)}));
+        fixture.message.handleMessage(namedAt("在吗"));
+        EXPECT_EQ(fixture.sender.texts, sent);
+    }
 }
 
 // 模型自己写出系统标记：计划生效时仍由结构核对拦下，什么都不发

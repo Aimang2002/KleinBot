@@ -128,8 +128,8 @@ code != 200 → status=Failed、failure=ModelServiceError（原因抹掉疑似�
 空 → status=NoContent（不落助手历史）
 appendMessage("assistant", LLM_content + 每条"\n"+annotation)
 memoryService.enqueueTurn(user, text, LLM_content, userMsgId, assistantMsgId)
-finish_reason=="length" → 内容尾加"模型已超出最大长度限制，回答可能可能不全。"
-finish_reason=="content_filter" → 尾加"模型返回内容被AI morality filter拦截..."
+finish_reason=="length" → notice=Truncated（她的话不变）
+finish_reason=="content_filter" → notice=ContentFiltered（她的话不变）
 suppressTerminalTextReply → status=Silent、text 为空；否则 status=Spoke、text = LLM_content
 ```
 
@@ -151,6 +151,7 @@ struct ChatReply {
     ReplyStatus status = ReplyStatus::Silent;  // Spoke / Silent / Failed / NoContent
     std::string text;                          // 只放她的话：只有 Spoke 时非空
     std::optional<ReplyFailure> failure;       // 只有 Failed 时有值：ModelNotRegistered / ToolRoundsExhausted / ModelServiceError
+    std::optional<ReplyNotice> notice;         // 只有 Spoke 时可能有值：Truncated / ContentFiltered
     std::vector<OutboundMessage> outbound_messages;  // 工具直接产生的媒体
     int64_t user_message_id = 0;               // 本轮 user 行的 SQLite id（图片关联用）
     std::string checkDeviation;                // 结构核对的偏差（经历层 E1）
@@ -167,6 +168,13 @@ struct ChatReply {
 | `ToolRoundsExhausted` | 系统提示：处理超时，请重试。 |
 | `ModelServiceError` | 系统提示：模型服务暂时不可用，请稍后再试。 |
 | `NoContent` | 系统提示：模型无返回内容！ |
+
+`notice` 有值时，`Message` 在她的话发完之后另发一条：
+
+| 情况 | 另发的一条 |
+| --- | --- |
+| `Truncated` | 系统提示：模型已超出最大长度限制，回答可能不全。 |
+| `ContentFiltered` | 系统提示：模型返回内容被AI morality filter拦截... |
 
 Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage总入口逐段messagecpp35121)）：先发 outbound，再按语音/文本处理 text；`recalled` 与 `toolRecalled` 连同回复前放进请求的认识、人物卡、群卡，写进执行记录的 `recall_json`（ADR-039）。
 

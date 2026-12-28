@@ -807,7 +807,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 7. 校验 HTTP 状态码和内容；
 8. 将 assistant 回复写入用户内存和 SQLite；
 9. 将本轮用户原文/助手文本加入长期记忆异步队列；
-10. 根据 finish reason 附加长度或内容过滤提示。
+10. 回答被截断或被内容过滤拦下时，她的话保持原样，提示的种类放进 `ChatReply::notice`。
 
 群聊背景等临时材料走 `requestContext`：只附在请求副本的最后一条 user 消息尾部，不参与第 1 步落库、第 9 步记忆提取，也不进入自动召回查询（M0 边界，2026-10-25）。模型看到的请求内容与修复前一致，差异只在持久化与召回侧。
 
@@ -823,6 +823,8 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 - `NoContent`：模型调用成功但没给内容。
 
 后两种不写助手历史、不进长期记忆队列。`Message` 按种类发一句固定的“系统提示”，计划生效与否都一样；这句话走 `sendError`，不记进群缓冲，也不算她应答过。执行记录写 `skipped`、`actual_text` 为空，`deviation_reason` 记 `reply_check:system_text`（影子期照旧只记 `shadow`）。供应商返回的原因只进日志，写之前经 `HealthAggregator::sanitizeDetail` 抹掉疑似密钥并截短。
+
+回答被截断（`length`）或拦下（`content_filter`）时 `status` 仍是 `Spoke`，`notice` 说明是哪一种。`Message` 在她的话发完之后另发一条“系统提示”，同样走 `sendError`，不引用原消息、不记进群缓冲与执行记录。结构核对重说过的，以重说那次的结束原因为准。她没说出话（内容为空、只有空白、`[不回应]`）时不发这条提示。
 
 ### 8.2 无状态聊天
 

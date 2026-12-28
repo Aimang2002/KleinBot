@@ -49,6 +49,19 @@ std::string failureText(const ChatReply &reply)
 	}
 	return {};
 }
+
+// 她的话发完之后另发的一条
+std::string noticeText(ReplyNotice notice)
+{
+	switch (notice)
+	{
+	case ReplyNotice::Truncated:
+		return "系统提示：模型已超出最大长度限制，回答可能不全。";
+	case ReplyNotice::ContentFiltered:
+		return "系统提示：模型返回内容被AI morality filter拦截...";
+	}
+	return {};
+}
 } // namespace
 
 Message::Message(UserSessionService &userSession, ChatService &chatService,
@@ -462,6 +475,9 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			// 文字回复。要用语音时她会调用 send_voice：语音是工具出站消息，已在上面随
 			// outbound_messages 发出（合成失败时那条出站就是原话文字），这里不再有语音分支
 			dispatchText(current_data, llm_text, replyContextPending, correlationPending);
+			// 她的话已经引用过原消息，这条不再重复
+			if (chatReply.notice)
+				sendError(current_data, noticeText(*chatReply.notice), false);
 		};
 
 		if (shadowPolicy)

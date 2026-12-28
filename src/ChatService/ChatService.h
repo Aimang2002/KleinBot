@@ -35,11 +35,19 @@ enum class ReplyFailure
     ModelServiceError,   // 模型服务报错（code != 200）；原因只进日志
 };
 
+// 她说了话，但还有一件事要让用户知道
+enum class ReplyNotice
+{
+    Truncated,       // 回答到了长度上限，后面的没说完
+    ContentFiltered, // 回答被模型服务的内容过滤拦下了一部分
+};
+
 struct ChatReply
 {
     ReplyStatus status = ReplyStatus::Silent;
     std::string text;                    // 只放她的话：只有 Spoke 时非空
     std::optional<ReplyFailure> failure; // 只有 Failed 时有值；给用户看的句子由调用方按种类写
+    std::optional<ReplyNotice> notice;   // 只有 Spoke 时可能有值；由调用方另发一条，不接在她的话后面
     std::vector<OutboundMessage> outbound_messages;
     int64_t user_message_id = 0;
     // 结构核对（经历层 E1，constraints->lengthTier 非空时）的偏差："reply_check:…"；空 = 无偏差。

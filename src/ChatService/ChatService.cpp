@@ -226,11 +226,13 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     // 重说的请求是副本：她那句作为 assistant 消息，再追加一条说明哪里不合格的 user 消息，工具表
     // 不动（前缀缓存）；第二次要工具、失败或没有文字时按第一次的文字下结论。工具的终态结果不是她的话，不核对
     const bool checking = constraints != nullptr && !constraints->lengthTier.empty();
+    // 最后用的那句话的结束原因：重说成功后以第二次的为准
+    std::string finishReason = response.finish_reason;
     if (checking && !terminalToolResult)
     {
         const affect::SettledReply settled = affect::checkWithRetry(
             LLM_content, affect::lengthTierOr(constraints->lengthTier),
-            [this, &bundle, &LLM_content](const std::string &note) -> std::optional<std::string>
+            [this, &bundle, &LLM_content, &finishReason](const std::string &note) -> std::optional<std::string>
             {
                 LOG_INFO("结构核对：回复不合格，重说一次");
                 ChatRequest retry = bundle.request;
@@ -241,6 +243,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
                 if (again.cancelled || again.code != 200 || !again.tool_calls.empty() ||
                     utils::trim(again.content).empty())
                     return std::nullopt;
+                finishReason = again.finish_reason;
                 return again.content;
             });
         resultReply.checkDeviation = settled.deviation;
@@ -262,22 +265,17 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
             user_id, text, LLM_content, userMessageId, assistantMessageId);
     }
 
-    // 6. finish_reason 附加提示
-    // 计划 v2 生效时（checking）不往她的话里追加程序提示：错误串与她的话分开传递（经历层 E1）
-    if (checking)
-    {
-        if (response.finish_reason == "length" || response.finish_reason == "content_filter")
-            LOG_WARNING("模型回答结束原因：" + response.finish_reason + "（未追加提示）");
-    }
-    else if (response.finish_reason == "length")
+    // 6. 回答被截断或拦下：她的话保持原样，这件事另外带出去
+    std::optional<ReplyNotice> notice;
+    if (finishReason == "length")
     {
         LOG_WARNING("该模型的回答长度超出了管理员设定的最大限制...");
-        LLM_content += "\n模型已超出最大长度限制，回答可能不全。";
+        notice = ReplyNotice::Truncated;
     }
-    else if (response.finish_reason == "content_filter")
+    else if (finishReason == "content_filter")
     {
         LOG_WARNING("该模型的回答内容被AI morality filter拦截...");
-        LLM_content += "\n模型返回内容被AI morality filter拦截...";
+        notice = ReplyNotice::ContentFiltered;
     }
 
     std::cout << "\033[32m" << "Model response: " << "\033[0m" << LLM_content << std::endl;
@@ -285,6 +283,9 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     {
         resultReply.status = ReplyStatus::Spoke;
         resultReply.text = LLM_content;
+        // 只有空白等于没说话，不单独发一条提示
+        if (!utils::trim(LLM_content).empty())
+            resultReply.notice = notice;
     }
     return resultReply;
 }
