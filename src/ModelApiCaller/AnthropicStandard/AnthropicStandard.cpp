@@ -22,6 +22,19 @@ std::vector<std::string> authHeaders(const std::string &apiKey)
 {
     return {"x-api-key: " + apiKey, std::string("anthropic-version: ") + ANTHROPIC_VERSION};
 }
+
+// stop_reason 里调用方会判断的几种换成统一的写法（约定见 Port/LLMPort.h），
+// 其余（end_turn、stop_sequence……）原样给出
+std::string unifiedFinishReason(const std::string &stopReason)
+{
+    if (stopReason == "tool_use")
+        return "tool_calls";
+    if (stopReason == "max_tokens" || stopReason == "model_context_window_exceeded")
+        return "length";
+    if (stopReason == "refusal")
+        return "content_filter";
+    return stopReason;
+}
 }
 
 ChatResponse AnthropicStandard::request_chat(const ChatModel &model, const std::string &model_name, const ChatRequest &request)
@@ -163,11 +176,7 @@ ChatResponse AnthropicStandard::chat_json_parse(const std::string &response)
             return response_body::missingReply<ChatResponse>(json_data);
         }
 
-        // 字段名是 stop_reason（end_turn / max_tokens / stop_sequence / tool_use）；
-        // tool_use 映射为 ChatService 工具循环使用的 tool_calls
-        responseFormat.finish_reason = json_read::valueOr(json_data, "stop_reason", "");
-        if (responseFormat.finish_reason == "tool_use")
-            responseFormat.finish_reason = "tool_calls";
+        responseFormat.finish_reason = unifiedFinishReason(json_read::valueOr(json_data, "stop_reason", ""));
 
         if (const nlohmann::json *usage = json_read::member(json_data, "usage"))
         {

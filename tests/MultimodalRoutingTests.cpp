@@ -414,6 +414,24 @@ TEST(AnthropicStandardTest, ParsesPlainTextResponseWithoutToolCalls)
     EXPECT_TRUE(response.tool_calls.empty());
 }
 
+// 被截断、被拦下时，调用方按 OpenAI 的写法判断；别的结束原因原样交出去
+TEST(AnthropicStandardTest, TruncationAndRefusalUseTheSharedFinishReasons)
+{
+    Live<DockOptions> network{DockOptions{}};
+    AnthropicStandard standard(network);
+    const auto finishReasonFor = [&standard](const std::string &stopReason)
+    {
+        return standard.chat_json_parse(
+            R"({"content":[{"type":"text","text":"你好"}],"stop_reason":")" + stopReason + R"("})").finish_reason;
+    };
+    EXPECT_EQ(finishReasonFor("max_tokens"), "length");
+    EXPECT_EQ(finishReasonFor("model_context_window_exceeded"), "length");
+    EXPECT_EQ(finishReasonFor("refusal"), "content_filter");
+    EXPECT_EQ(finishReasonFor("tool_use"), "tool_calls");
+    EXPECT_EQ(finishReasonFor("end_turn"), "end_turn");
+    EXPECT_EQ(finishReasonFor("stop_sequence"), "stop_sequence");
+}
+
 // Issue #21：一个块里的 null 只影响那个字段，别的块与工具调用照收
 TEST(AnthropicStandardTest, NullFieldsDoNotDiscardTheRest)
 {

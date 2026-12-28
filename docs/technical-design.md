@@ -1203,6 +1203,8 @@ Anthropic 适配器虽然已注册，但当前 `request_chat` 不读取 `ChatReq
 
 Dock 统一暴露 `RequestChat`、`RequestVision` 和 `RequestDraw`。不支持的 API standard 返回错误结构，不让调用方直接操作适配器。
 
+每种情况下适配器返回什么（成功、供应商报错、本地的 502 / 503 / 504、取消）、重试规则，以及 `finish_reason`、思考内容、图片格式的处理，约定写在 `Port/LLMPort.h` 开头；对照表见[卷 11 §3.1](tech-max/11-模型调用层.md#31-适配器的约定)。
+
 ### 13.3 OpenAI 兼容聊天
 
 聊天请求包含：模型名、system prompt、history、温度、频率惩罚、存在惩罚和可选 tools。history 中：
@@ -1221,7 +1223,7 @@ Dock 统一暴露 `RequestChat`、`RequestVision` 和 `RequestDraw`。不支持�
 
 ### 13.4 Anthropic 和其他外部适配器
 
-Anthropic 适配器属于同一 `LLMPort` 抽象，负责把统一 `ChatRequest` 的普通 user/assistant 消息转为 Anthropic 请求并解析统一文本响应。工具调用走 Anthropic 原生协议：请求时把 OpenAI 格式的工具 Schema 转换为 `tools:[{name, description, input_schema}]`；history 中带工具调用的 assistant 消息编码为 `tool_use` 块，连续的 tool 结果聚合并编码为下一条 user 消息里的 `tool_result` 块（网关拼接损坏的参数文本在回灌时退回空对象，保证请求可序列化）；响应解析识别 `tool_use` 块，并把 `stop_reason:"tool_use"` 映射为 ChatService 工具循环使用的统一 `tool_calls`。图像生成则明确返回不支持。新增供应商应实现 `LLMPort`，在 `Dock` 注册，不应把供应商字段泄漏到 `ChatService`。
+Anthropic 适配器属于同一 `LLMPort` 抽象，负责把统一 `ChatRequest` 的普通 user/assistant 消息转为 Anthropic 请求并解析统一文本响应。工具调用走 Anthropic 原生协议：请求时把 OpenAI 格式的工具 Schema 转换为 `tools:[{name, description, input_schema}]`；history 中带工具调用的 assistant 消息编码为 `tool_use` 块，连续的 tool 结果聚合并编码为下一条 user 消息里的 `tool_result` 块（网关拼接损坏的参数文本在回灌时退回空对象，保证请求可序列化）；响应解析识别 `tool_use` 块，并把 `stop_reason` 里调用方会判断的几种换成统一写法：`tool_use` 为 `tool_calls`，`max_tokens` 与 `model_context_window_exceeded` 为 `length`，`refusal` 为 `content_filter`。图像生成则明确返回不支持。新增供应商应实现 `LLMPort`，在 `Dock` 注册，不应把供应商字段泄漏到 `ChatService`。
 
 提示缓存在 Anthropic 协议下必须显式打 `cache_control` 断点（协议上限 4 个），不能依赖网关代为注入。`ChatPayloadBuilder::anthropic` 固定把断点打在：最后一个工具定义、system（编码为带断点的文本块数组）、倒数第 3 条消息和最后一条消息的最后一个内容块（纯文本消息转为单文本块数组后携带断点，两种编码对模型输入等价）。断点位置按"每请求恰好追加 2 条消息"的增量模式对齐——工具循环每轮追加 assistant `tool_use` + user `tool_result` 共 2 条，跨轮次追加 assistant 回复 + 新 user 共 2 条——因此上一请求末条断点写入的缓存恰好由本请求的倒数第 3 条断点命中，末条断点负责写入新增后缀。tools 末项的独立断点保证 system 意外变化时工具表仍可命中。OpenAI 兼容路径依赖供应商自动前缀缓存，不需要显式标记。
 
