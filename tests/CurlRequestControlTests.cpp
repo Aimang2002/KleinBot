@@ -527,7 +527,7 @@ TEST(OneBotChannelProxyTest, PlainCurlWouldFollowTheDeadProxy)
 
 namespace
 {
-// 本机假服务：任何 POST 都回同一个状态码与响应体
+// 本机假服务：任何 POST 都回同一个状态码与响应体，并记下最近一次收到的请求体
 struct FixedReplyServer
 {
     httplib::Server server;
@@ -536,8 +536,12 @@ struct FixedReplyServer
 
     FixedReplyServer(int status, const std::string &body)
     {
-        server.Post(".*", [status, body](const httplib::Request &, httplib::Response &response)
+        server.Post(".*", [this, status, body](const httplib::Request &request, httplib::Response &response)
                     {
+                        {
+                            std::lock_guard<std::mutex> lock(mutex);
+                            requestBody = request.body;
+                        }
                         response.status = status;
                         response.set_content(body, "text/html");
                     });
@@ -552,7 +556,56 @@ struct FixedReplyServer
             thread.join();
     }
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+    std::string lastRequestBody() const
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return requestBody;
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::string requestBody;
 };
+}
+
+// Issue #42：看图请求按图片自己的文件头标格式；JPEG 与认不出的图片，请求与以前逐字节相同
+TEST(ModelVisionRequestTest, LabelsTheImageByItsOwnHeader)
+{
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    OpenAIStandard openAI(network, &running);
+    AnthropicStandard anthropic(network, &running);
+    FixedReplyServer server(200, R"({"choices":[{"message":{"content":"ok"}}],"content":[{"type":"text","text":"ok"}]})");
+    ASSERT_GT(server.port, 0);
+    ChatModel model;
+    model.endpoint = server.url() + "/v1/chat";
+    model.api_key = "test-key";
+
+    struct Image
+    {
+        std::string base64;
+        std::string mimeType;
+    };
+    for (const Image &image : {Image{"/9j/4AAQSkZJRgABAQ==", "image/jpeg"},       // FF D8 FF E0 .. "JFIF"
+                               Image{"iVBORw0KGgoAAAANSUhEUg==", "image/png"},    // 89 "PNG" 0D 0A 1A 0A .. "IHDR"
+                               Image{"R0lGODdhAQABAA==", "image/gif"},            // "GIF87a"
+                               Image{"R0lGODlhAQABAA==", "image/gif"},            // "GIF89a"
+                               Image{"UklGRiQAAABXRUJQVlA4IA==", "image/webp"},   // "RIFF" 长度 "WEBP" "VP8 "
+                               Image{"UklGRiQAAABXQVZFZm10IA==", "image/jpeg"},   // "RIFF" 长度 "WAVE"：不是图片
+                               Image{"aGVsbG8=", "image/jpeg"},
+                               Image{"", "image/jpeg"}})
+    {
+        EXPECT_EQ(openAI.request_vision(model, "m", "q", image.base64).code, 200);
+        EXPECT_EQ(server.lastRequestBody(),
+                  R"({"messages":[{"content":[{"text":"q","type":"text"},{"image_url":{"url":"data:)" + image.mimeType +
+                      ";base64," + image.base64 + R"("},"type":"image_url"}],"role":"user"}],"model":"m"})");
+
+        EXPECT_EQ(anthropic.request_vision(model, "m", "q", image.base64).code, 200);
+        EXPECT_EQ(server.lastRequestBody(),
+                  R"({"max_tokens":4096,"messages":[{"content":[{"source":{"data":")" + image.base64 +
+                      R"(","media_type":")" + image.mimeType +
+                      R"(","type":"base64"},"type":"image"},{"text":"q","type":"text"}],"role":"user"}],"model":"m"})");
+    }
 }
 
 // Issue #21：HTTP 200 但响应体不是 JSON（网关的登录页、错误页）是失败，调用方只认返回码，所以要换成 502；

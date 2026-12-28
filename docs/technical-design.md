@@ -1213,7 +1213,7 @@ Dock 统一暴露 `RequestChat`、`RequestVision` 和 `RequestDraw`。不支持�
 
 请求使用 libcurl POST。连接阶段和单次请求均最多等待 300 秒，并观察组合根传入的停止状态；程序退出时活动请求会被 progress callback 取消并作为明确的 cancelled 状态向上返回。请求由 `ModelApiCaller/ModelHttp` 统一发出，两个适配器只各自给出鉴权头。只有请求还没送到对方的失败（解析不了域名、连不上、TLS 或 SOCKS 握手没完成）才重试，最多 5 次、间隔 1 秒；发送或接收途中断开、只收到半截、对方什么都没回时，对方可能已经处理并计费，不重试，直接算失败交给上层。请求超时视为本次调用终止，不重试；libcurl 超时映射为 `504` 和“模型请求超时，请稍后重试”，其他传输失败映射为 `503` 和可读连接错误。适配器会构造统一 JSON error envelope，不把空响应交给协议解析器。HTTP 200 但整份不是 JSON 对象、或合法的 JSON 里没有回复（没有 `choices` / `content`）时，返回码换成本地的 `502` 和固定的一句说明，不往正文里填占位文字。模型写在回复开头的 `<think>…</think>` 由两个适配器共用的 `ThinkingText` 去掉，前面多了空白也认得。若首次返回 HTTP 400，适配器会删除三个超参数后重试一次，以兼容不支持这些字段的服务。响应解析为 `ChatResponse`，保留 HTTP code、文本、finish reason、token 统计、工具调用和错误信息。
 
-`ChatRequest` 的单条消息可以携带仅存在于当前调用中的结构化图片内容。OpenAI 适配器编码为 `image_url` data URL，Anthropic 适配器编码为 base64 image source；日志只记录消息数和图片数，不输出 Base64。图片内容不写入聊天历史或 SQLite，持久化层只保存资源占位符。
+`ChatRequest` 的单条消息可以携带仅存在于当前调用中的结构化图片内容。OpenAI 适配器编码为 `image_url` data URL，Anthropic 适配器编码为 base64 image source；日志只记录消息数和图片数，不输出 Base64。独立的看图请求（`request_vision`）按图片数据的文件头标明格式（PNG、GIF、WebP，其余按 JPEG）。图片内容不写入聊天历史或 SQLite，持久化层只保存资源占位符。
 
 当前图片由能力路由决定：模型声明 `Capabilities.vision=true` 时，图片临时附加到本次请求中最后一条 user 消息，由主模型一次完成视觉理解和最终回答；未声明、图片读取失败或请求中没有可附加的 user 消息时，保持纯文本占位符并继续使用 `inspect_image` 降级路径。路由结果对应的当轮指令（图片已附上可直接查看 / 图片未提供需调 `inspect_image`）通过 `appendContextNote` 追加到该 user 消息尾部而非写入 system——每轮互斥的内容放进 system 会让图片与文本交替的对话反复作废整个前缀缓存。若已声明视觉能力的接口以明确 4xx 错误表示 content type 只允许文本或不支持图片，Adapter 标记 `multimodal_unsupported`，ChatService 清除本次请求中的图片并以尾部"更正"注记重新发起纯文本 Tool 规划；超时、鉴权失败和普通服务异常不得触发该降级。历史图片始终通过 Tool 按需读取，避免每轮重复发送图片。
 

@@ -1,5 +1,6 @@
 #include "OpenAIStandard.h"
 #include "../ChatPayloadBuilder.h"
+#include "../ImageMimeType.h"
 #include "../ModelHttp.h"
 #include "../ResponseBody.h"
 #include "../ThinkingText.h"
@@ -100,7 +101,8 @@ VisionResponse OpenAIStandard::request_vision(const ChatModel &model, const std:
     }
     nlohmann::json content = nlohmann::json::array();
     content.push_back({{"type", "text"}, {"text", prompt}});
-    content.push_back({{"type", "image_url"}, {"image_url", {{"url", "data:image/jpeg;base64," + base64}}}});
+    const std::string imageUrl = "data:" + image_mime::fromBase64(base64) + ";base64," + base64;
+    content.push_back({{"type", "image_url"}, {"image_url", {{"url", imageUrl}}}});
 
     nlohmann::json messages = nlohmann::json::array();
     messages.push_back({{"role", "user"}, {"content", content}});

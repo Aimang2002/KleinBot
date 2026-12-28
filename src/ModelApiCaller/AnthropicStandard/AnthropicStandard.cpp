@@ -1,5 +1,6 @@
 #include "AnthropicStandard.h"
 #include "../ChatPayloadBuilder.h"
+#include "../ImageMimeType.h"
 #include "../ModelHttp.h"
 #include "../ResponseBody.h"
 #include "../ThinkingText.h"
@@ -65,7 +66,7 @@ VisionResponse AnthropicStandard::request_vision(const ChatModel &model, const s
     }
     nlohmann::json image_source;
     image_source["type"] = "base64";
-    image_source["media_type"] = "image/jpeg";
+    image_source["media_type"] = image_mime::fromBase64(base64);
     image_source["data"] = base64;
 
     nlohmann::json content = nlohmann::json::array();
