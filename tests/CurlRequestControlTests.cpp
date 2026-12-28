@@ -508,6 +508,43 @@ TEST(ModelFailureTest, MalformedBodyIsAFailureButKeepsTheProvidersOwnErrorCode)
     EXPECT_EQ(ok.content, "你好");
 }
 
+// Issue #25：HTTP 200 的合法 JSON 里没有回复，也是失败；供应商自己的失败码不盖掉，它报错的原话照旧交出去
+TEST(ModelFailureTest, MissingReplyIsAFailureButKeepsTheProvidersOwnError)
+{
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    OpenAIStandard openAI(network, &running);
+    AnthropicStandard anthropic(network, &running);
+    ChatRequest request;
+    request.history.push_back({"user", "hi"});
+    ChatModel model;
+    model.api_key = "k";
+
+    const std::string noReply = "模型服务的返回里没有回复内容，请稍后重试。";
+    struct Case
+    {
+        int status;
+        std::string body;
+        int expectedCode;
+        std::string expectedMessage;
+    };
+    for (const Case &item : {Case{200, R"({"message":"rate limited"})", 502, noReply},
+                             Case{429, R"({"message":"rate limited"})", 429, noReply},
+                             Case{429, R"({"error":{"message":"rate limited"}})", 429, "rate limited"}})
+    {
+        FixedReplyServer server(item.status, item.body);
+        ASSERT_GT(server.port, 0);
+        model.endpoint = server.url() + "/v1/chat";
+        for (LLMPort *port : {static_cast<LLMPort *>(&openAI), static_cast<LLMPort *>(&anthropic)})
+        {
+            const ChatResponse chat = port->request_chat(model, "model", request);
+            EXPECT_EQ(chat.code, item.expectedCode) << item.body;
+            EXPECT_EQ(chat.error_message, item.expectedMessage) << item.body;
+            EXPECT_TRUE(chat.content.empty()) << item.body;
+        }
+    }
+}
+
 // 协议端响应里的 null 按默认值；retcode 例外：它的默认值等于成功，写了却读不出、或整份不是对象，都算没调通
 TEST(OneBotHttpApiParseTest, NullFieldsFallBackButNonObjectBodyIsAFailure)
 {

@@ -304,7 +304,7 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
         }
         else
         {
-            responseFormat.content = "没有choices字段";
+            return response_body::missingReply<ChatResponse>(json_data);
         }
 
         if (const nlohmann::json *usage = json_read::member(json_data, "usage"))

@@ -239,7 +239,7 @@ ChatResponse AnthropicStandard::chat_json_parse(const std::string &response)
         }
         else
         {
-            responseFormat.content = "没有content字段";
+            return response_body::missingReply<ChatResponse>(json_data);
         }
 
         // 字段名是 stop_reason（end_turn / max_tokens / stop_sequence / tool_use）；

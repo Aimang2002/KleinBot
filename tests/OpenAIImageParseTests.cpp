@@ -124,6 +124,28 @@ TEST(OpenAIVisionParseTest, NullRefusalKeepsTheDescription)
     EXPECT_TRUE(response.error_message.empty());
 }
 
+// Issue #25：合法的 JSON 里没有回复，是失败；上游的文字不进正文，也不进给人看的错误说明
+TEST(OpenAIChatParseTest, MissingChoicesIsAFailureThatRevealsNothingFromUpstream)
+{
+    Live<DockOptions> network{DockOptions{}};
+    OpenAIStandard standard(network);
+    for (const char *body : {R"({"message":"账户 acct-1 欠费"})", R"({"choices":null,"msg":"账户 acct-1 欠费"})",
+                             R"({"choices":[],"msg":"账户 acct-1 欠费"})", R"({"choices":"账户 acct-1 欠费"})", "{}"})
+    {
+        const ChatResponse chat = standard.chat_json_parse(body);
+        EXPECT_EQ(chat.code, 502) << body;
+        EXPECT_TRUE(chat.content.empty()) << body;
+        EXPECT_EQ(chat.error_message, "模型服务的返回里没有回复内容，请稍后重试。") << body;
+    }
+
+    // choices 在、只是正文为空（如被内容过滤）：不是这种失败，结束原因照常交出去
+    const ChatResponse filtered = standard.chat_json_parse(
+        R"({"choices":[{"finish_reason":"content_filter","message":{"content":""}}]})");
+    EXPECT_EQ(filtered.code, 0);
+    EXPECT_TRUE(filtered.error_message.empty());
+    EXPECT_EQ(filtered.finish_reason, "content_filter");
+}
+
 // 整份不是 JSON 对象：是失败，不是空响应，也不把提示文字塞进正文
 TEST(OpenAIMalformedBodyTest, NonObjectBodiesAreExplicitFailures)
 {

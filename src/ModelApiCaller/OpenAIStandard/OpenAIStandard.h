@@ -28,7 +28,8 @@ public:
 
     ImageResponse request_image(const ChatModel &model, const std::string &model_name, const std::string &prompt) override;
 
-    // 响应解析（公开便于单测）。整份不是 JSON 对象时返回码为本地的 502，见 ModelApiCaller/ResponseBody.h
+    // 响应解析（公开便于单测）。整份不是 JSON 对象、或聊天的返回里没有回复时，
+    // 返回码为本地的 502，见 ModelApiCaller/ResponseBody.h
     ChatResponse chat_json_parse(const std::string &response);
     VisionResponse vision_json_parse(const std::string &response);
     // 生图：data[0].b64_json 优先，只有 url 时记到 image_url

@@ -445,6 +445,26 @@ TEST(AnthropicStandardTest, NullFieldsDoNotDiscardTheRest)
     EXPECT_TRUE(vision.finish_reason.empty());
 }
 
+// Issue #25：合法的 JSON 里没有回复，是失败；上游的文字不进正文，也不进给人看的错误说明
+TEST(AnthropicStandardTest, MissingContentIsAFailureThatRevealsNothingFromUpstream)
+{
+    Live<DockOptions> network{DockOptions{}};
+    AnthropicStandard standard(network);
+    for (const char *body : {R"({"message":"账户 acct-1 欠费"})", R"({"content":null,"msg":"账户 acct-1 欠费"})",
+                             R"({"content":"账户 acct-1 欠费"})", R"({"error":"账户 acct-1 欠费"})", "{}"})
+    {
+        const ChatResponse chat = standard.chat_json_parse(body);
+        EXPECT_EQ(chat.code, 502) << body;
+        EXPECT_TRUE(chat.content.empty()) << body;
+        EXPECT_EQ(chat.error_message, "模型服务的返回里没有回复内容，请稍后重试。") << body;
+    }
+
+    // content 在、只是一个块也没有：不是这种失败
+    const ChatResponse empty = standard.chat_json_parse(R"({"content":[],"stop_reason":"end_turn"})");
+    EXPECT_EQ(empty.code, 0);
+    EXPECT_TRUE(empty.error_message.empty());
+}
+
 TEST(AnthropicStandardTest, NonObjectBodiesAreExplicitFailures)
 {
     Live<DockOptions> network{DockOptions{}};

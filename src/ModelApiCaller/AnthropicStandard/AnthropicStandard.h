@@ -25,7 +25,7 @@ public:
     ImageResponse request_image(const ChatModel &model, const std::string &model_name, const std::string &prompt) override;
 
     // 公开供单元测试直接验证响应解析；生产路径仍由 request_chat / request_vision 内部调用。
-    // 整份不是 JSON 对象时返回码为本地的 502，见 ModelApiCaller/ResponseBody.h
+    // 整份不是 JSON 对象、或聊天的返回里没有回复时返回码为本地的 502，见 ModelApiCaller/ResponseBody.h
     ChatResponse chat_json_parse(const std::string &response);
     VisionResponse vision_json_parse(const std::string &response);
 
