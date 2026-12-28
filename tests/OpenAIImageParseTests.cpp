@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include "ModelApiCaller/AnthropicStandard/AnthropicStandard.h"
 #include "ModelApiCaller/OpenAIStandard/OpenAIStandard.h"
+#include "ModelApiCaller/ThinkingText.h"
 #include "../Library/nlohmann/json.hpp"
 
 #include <string>
@@ -144,6 +146,33 @@ TEST(OpenAIChatParseTest, MissingChoicesIsAFailureThatRevealsNothingFromUpstream
     EXPECT_EQ(filtered.code, 0);
     EXPECT_TRUE(filtered.error_message.empty());
     EXPECT_EQ(filtered.finish_reason, "content_filter");
+}
+
+// Issue #43：思考过程前面有空白也要去掉；没有思考过程的回复只去掉开头的换行，其余一字不动
+TEST(ThinkingTextTest, RemovesOnlyTheLeadingThinkingAndLeadingNewlines)
+{
+    EXPECT_EQ(withoutThinking("<think>想一想</think>\n\n你好"), "你好");
+    EXPECT_EQ(withoutThinking("\n<think>想一想</think>\n你好"), "你好");
+    EXPECT_EQ(withoutThinking(" \r\n\t<think>想\n一想</think>你好"), "你好");
+    EXPECT_EQ(withoutThinking("<think></think>"), "");
+
+    for (const char *untouched : {"你好\n", " 你好", "\t\n你好", "<b>你好</b>", "说说 <think>标签</think>", ""})
+        EXPECT_EQ(withoutThinking(untouched), untouched);
+    EXPECT_EQ(withoutThinking("\n\n你好\n"), "你好\n");
+    EXPECT_EQ(withoutThinking("\n\n"), "");
+
+    EXPECT_EQ(withoutThinking("\n<think>想到一半"), "<think>想到一半") << "没有结尾标记：原样留着";
+}
+
+TEST(ThinkingTextTest, BothAdaptersRemoveThinkingFromChatReplies)
+{
+    Live<DockOptions> network{DockOptions{}};
+    OpenAIStandard openAI(network);
+    AnthropicStandard anthropic(network);
+    EXPECT_EQ(openAI.chat_json_parse(R"({"choices":[{"message":{"content":"\n<think>想一想</think>\n你好"}}]})").content,
+              "你好");
+    EXPECT_EQ(anthropic.chat_json_parse(R"({"content":[{"type":"text","text":"\n<think>想一想</think>\n你好"}]})").content,
+              "你好");
 }
 
 // 整份不是 JSON 对象：是失败，不是空响应，也不把提示文字塞进正文

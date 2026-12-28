@@ -2,6 +2,7 @@
 #include "../ChatPayloadBuilder.h"
 #include "../ModelHttp.h"
 #include "../ResponseBody.h"
+#include "../ThinkingText.h"
 #include "../Log/Log.h"
 #include "../../utils/CurlRequestControl.h"
 #include "../../utils/JsonRead.h"
@@ -184,22 +185,7 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
                 const nlohmann::json *msg = json_read::member(choice, "message");
                 if (msg != nullptr && msg->is_object())
                 {
-                    responseFormat.content = json_read::valueOr(*msg, "content", "");
-                    // 过滤 <think> 内容
-                    std::string &s = responseFormat.content;
-                    if (s.find("<think>") == 0)
-                    {
-                        auto end = s.find("</think>");
-                        if (end != std::string::npos)
-                        {
-                            s = s.erase(0, end + 8);
-                        }
-                    }
-                    // 去除前导换行
-                    while (!s.empty() && s.front() == '\n')
-                    {
-                        s.erase(0, 1);
-                    }
+                    responseFormat.content = withoutThinking(json_read::valueOr(*msg, "content", ""));
 
                     // 解析模型的工具调用请求
                     const nlohmann::json *toolCalls = json_read::member(*msg, "tool_calls");

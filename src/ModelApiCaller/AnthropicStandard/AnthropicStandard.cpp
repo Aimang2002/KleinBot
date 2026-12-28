@@ -2,11 +2,13 @@
 #include "../ChatPayloadBuilder.h"
 #include "../ModelHttp.h"
 #include "../ResponseBody.h"
+#include "../ThinkingText.h"
 #include "../Log/Log.h"
 #include "../../utils/CurlRequestControl.h"
 #include "../../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <string>
+#include <utility>
 #include <vector>
 
 static constexpr const char *ANTHROPIC_VERSION = "2023-06-01";
@@ -153,13 +155,7 @@ ChatResponse AnthropicStandard::chat_json_parse(const std::string &response)
                     responseFormat.tool_calls.push_back(std::move(call));
                 }
             }
-            responseFormat.content = text;
-
-            // 与 OpenAIStandard 保持一致：去除前导换行
-            while (!responseFormat.content.empty() && responseFormat.content.front() == '\n')
-            {
-                responseFormat.content.erase(0, 1);
-            }
+            responseFormat.content = withoutThinking(std::move(text));
         }
         else
         {
