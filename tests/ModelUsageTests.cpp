@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sqlite3.h>
 #include <stdexcept>
 #include <string>
@@ -383,9 +384,23 @@ TEST(ModelUsageLabelTest, ReplyLabelsFirstRequestAndLaterRoundsApart)
                                                   return response;
                                               }));
 
-    fixture.chat.reply(7, "在吗");
+    fixture.chat.reply(7, "在吗", std::nullopt, {}, {}, 0, nullptr, {}, "甲");
+    EXPECT_EQ(labels, (std::vector<std::string>{"甲", "甲后续", "甲后续"}));
 
-    EXPECT_EQ(labels, (std::vector<std::string>{"聊天回复", "聊天后续", "聊天后续"}));
+    labels.clear();
+    fixture.chat.reply(7, "在吗");
+    EXPECT_EQ(labels, (std::vector<std::string>{"", "", ""})) << "没标的，后续各轮也不标";
+}
+
+TEST(ModelUsageLabelTest, MessageLabelsPrivateAndGroupRepliesApart)
+{
+    PrivateMessageFixture fixture;
+    fixture.message.handleMessage(privateText(7, "在吗"));
+    fixture.message.handleMessage(groupAt("在吗"));
+
+    ASSERT_EQ(fixture.captured.size(), 2U);
+    EXPECT_EQ(fixture.captured[0].usage_label, "私聊回复");
+    EXPECT_EQ(fixture.captured[1].usage_label, "群聊回复");
 }
 
 TEST(ModelUsageLabelTest, OtherChatServiceCallsPassTheCallersLabelThrough)

@@ -82,6 +82,8 @@ public:
     // 计划 v2（经历层 E1，constraints 来自 v2 计划时）：不追加服务契约；taskNote 接在 tailNote
     // 之后尾插；模型回复在落库前经 affect::checkWithRetry 结构核对，不合格重说一次，结论与偏差
     // 见 ChatReply（不发时 status 为 Silent、text 为空）
+    // usageLabel：这次回复的用途标签，由调用方起，只给用量统计分组用，不进请求体；第一次请求之后的
+    // 各轮在它后面加“后续”。空 = 没标
     // 出错与没给内容时：用户那句已写进会话，但不写 assistant 消息、不进长期记忆队列
     ChatReply reply(uint64_t user_id, const std::string &text,
                     std::optional<ChatImageContent> currentImage = std::nullopt,
@@ -89,11 +91,12 @@ public:
                     const std::string &requestContext = {},
                     uint64_t sharedScopeId = 0,
                     const ReplyConstraints *constraints = nullptr,
-                    const std::string &tailNote = {});
+                    const std::string &tailNote = {},
+                    const std::string &usageLabel = {});
     // 人格化单轮回应（T6）：与 reply() 相同的人格装配（用户人格 / soul 兜底 + 服务契约），
     // 但单轮、不带工具、不写会话不入长期记忆——戳一戳、欢迎、提醒转达等被动场景不值得进记忆。
     // 失败返回空串，调用方决定降级，绝不把错误文案当回复发给用户
-    // usageLabel（下同）：这次调用的用途标签，由调用方起，只给用量统计分组用，不进请求体
+    // usageLabel（下同）：用途标签，同 reply()
     std::string replyInCharacter(uint64_t user_id, const std::string &prompt,
                                  const std::string &usageLabel = {});
     // 一次性调用（自定 system，低温度）：人格编译等后台任务用。

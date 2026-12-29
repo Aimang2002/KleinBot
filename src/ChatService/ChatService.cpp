@@ -18,9 +18,15 @@
 
 namespace
 {
-// reply() 的用途标签。第一次请求与后续各轮分开：后续各轮的前缀刚发过一遍，缓存命中的情况不同
-constexpr const char *kReplyUsageLabel = "聊天回复";
-constexpr const char *kFollowUpUsageLabel = "聊天后续"; // 工具结果之后的各轮、轮数到顶的收尾、不合格重说
+// 同一次回复里第一次请求之后的各轮（工具结果之后、轮数到顶的收尾、不合格重说），标签后面加这两个字：
+// 它们的前缀刚发过一遍，缓存命中的情况与第一次不同，统计时要分得开
+constexpr const char *kFollowUpSuffix = "后续";
+
+// 调用方没标的，后续各轮也算没标
+std::string followUpLabel(const std::string &usageLabel)
+{
+    return usageLabel.empty() ? std::string{} : usageLabel + kFollowUpSuffix;
+}
 
 ChatReply failedReply(ChatReply reply, ReplyFailure failure)
 {
@@ -43,7 +49,8 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
                              const std::string &requestContext,
                              uint64_t sharedScopeId,
                              const ReplyConstraints *constraints,
-                             const std::string &tailNote)
+                             const std::string &tailNote,
+                             const std::string &usageLabel)
 {
     ChatReply resultReply;
     // 1. 增量追加用户这句（内存 + SQLite 同步落盘）：上下文对所有用户开放。
@@ -148,7 +155,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
 
     // 4. 调用 LLM + 工具调用循环
     std::cout << "Send to model..." << std::endl;
-    bundle.request.usage_label = kReplyUsageLabel;
+    bundle.request.usage_label = usageLabel;
     ChatResponse response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     if (response.cancelled)
         return resultReply;
@@ -165,7 +172,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
             return resultReply;
     }
 
-    bundle.request.usage_label = kFollowUpUsageLabel;
+    bundle.request.usage_label = followUpLabel(usageLabel);
     // 工具循环（Application/ToolLoop，与话题会话轮共用同一实现）：≤max_tool_rounds 轮，
     // 超限时追加收尾注再请求一次；terminal/出站消息结束循环
     ToolLoopHooks hooks;

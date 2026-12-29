@@ -77,7 +77,7 @@ flowchart TD
 
 **多模态降级**：第一次请求后若 `multimodal_unsupported`（适配器判定供应商明确 4xx 拒图，[卷11 §7](11-模型调用层.md#7-voicegpt-sovits-客户端voicecpp)）→ `removeRequestImages`（清全部请求图片）+ 尾插"更正：上方图片未能直接附上…" → **重发一次**。超时/鉴权/普通 5xx 不触发降级。
 
-**连发注记（R2.2，2026-11-08）**：`reply(..., constraints, tailNote)` 新增最后一个参数，默认空、与此前逐字相同。非空时在图片路由注记之后经 `appendContextNote` 以「[系统注]」尾插到最后一条 user 消息（请求副本），内容由 `Application/InboundCoalescer::burstFollowUpNote` 产出：同一连发里这条之后还有几条、原文、会各自单独回复。只陈述事实，不规定怎么答；回复条数由调度层保证（N 进 N 出，[卷07 §4](07-消息调度与路由.md#4-与主循环的配合回顾卷03-8)）。群聊 @ 回复的现场事实（经历层 E0，ADR-026：“现在是 2026年11月16日 星期一 15:51。这一轮你能用的工具，就是提供给你的这些。”）也走这个参数，`affect.enabled` 为真时由 `Message` 拼进 `tailNote`；部署者事实段则随 `situationNote` 进 system（稳定文本，不破坏前缀缓存）。
+**连发注记（R2.2，2026-11-08）**：`reply(..., constraints, tailNote)` 的 `tailNote` 默认空、与此前逐字相同。非空时在图片路由注记之后经 `appendContextNote` 以「[系统注]」尾插到最后一条 user 消息（请求副本），内容由 `Application/InboundCoalescer::burstFollowUpNote` 产出：同一连发里这条之后还有几条、原文、会各自单独回复。只陈述事实，不规定怎么答；回复条数由调度层保证（N 进 N 出，[卷07 §4](07-消息调度与路由.md#4-与主循环的配合回顾卷03-8)）。群聊 @ 回复的现场事实（经历层 E0，ADR-026：“现在是 2026年11月16日 星期一 15:51。这一轮你能用的工具，就是提供给你的这些。”）也走这个参数，`affect.enabled` 为真时由 `Message` 拼进 `tailNote`；部署者事实段则随 `situationNote` 进 system（稳定文本，不破坏前缀缓存）。
 
 ## 5. 自动召回注入（110–116 行 + RecallContextInjection）
 
@@ -203,6 +203,6 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 ## 附：R1 决策层对 ChatService 的接口（2026-11-01，分支 `feat/v2.4.2-r1-judge`）
 
 - `toolNames()`：`reply()` 提供给模型的工具名（决策层情境卡的 `available_tools`）；2026-11-15（L2.a）起只含当前可用的工具（[卷09 §3](09-Action与Tool体系.md#3-tool-接口与-toolregistrytoolh--toolregistryh)），`reply()` 每次把可用工具名取一次，工具表与使用规则用同一份。
-- 用途标签：`replyInCharacter`、`buildOnce`、`buildOnceWith`、`requestInCharacter` 末尾都有可选的 `usageLabel`，原样放进 `ChatRequest.usage_label`；`buildOnceInOrder` 用它的 `purpose`；`reply` 自己标“聊天回复”和“聊天后续”。标签不进请求体，全部标签见[卷11 §3.3](11-模型调用层.md)。
+- 用途标签：`reply`、`replyInCharacter`、`buildOnce`、`buildOnceWith`、`requestInCharacter` 末尾都有可选的 `usageLabel`，原样放进 `ChatRequest.usage_label`；`buildOnceInOrder` 用它的 `purpose`；`reply` 第一次请求之后的各轮在标签后面加“后续”，没给标签时仍是空。标签不进请求体，全部标签见[卷11 §3.3](11-模型调用层.md)。
 - `buildOnceWith(worker, system, user, timeoutMs = 0)`：`timeoutMs` 写进 `ChatRequest.timeout_ms`，judge 用 60 秒（2026-11-24 由 15 秒放宽）；0 = 适配器默认 300 秒。
 - `reply(..., sharedScopeId = 0, const ReplyConstraints *constraints = nullptr)`（R1.c）：非空时 `planNote(*constraints)` 接在 `situationNote` 之后；`request.tools` 与 `ToolLoopHooks.offered` 用 `filterToolNames(tools.names(), toolPolicy, allowedTools)` 的同一名单；长度只提示、不截断；工具使用规则也按同一份收窄名单组装（约束为空时仍是全量名单）。唯一调用点 `Message::handleMessage`，`enforce=false` 时传 `nullptr`。
