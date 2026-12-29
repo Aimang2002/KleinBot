@@ -381,14 +381,19 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 私聊 LLM 调用前触发"正在输入"（能力位门控在 TypingIndicator 内部，fire-and-forget）
 		if (typingIndicator != nullptr && current_data.message_type != "group")
 			typingIndicator->begin(current_data.user_id);
+		// 这次回复的边界：历史、人格各取谁的只在这里定。现在群聊与私聊一样，都取说话人自己的
+		ConversationScope scope;
+		scope.id = isGroup ? conversationIdOf(ConversationKind::Multi, current_data.group_id)
+						   : conversationIdOf(ConversationKind::Direct, current_data.user_id);
+		scope.speaker = current_data.user_id;
+		scope.historyOf = current_data.user_id;
+		scope.personaOf = current_data.user_id;
 		// 共享作用域（ADR-019）：群聊传群号，图片类工具据此先查群资产库
+		scope.sharedScopeId = isGroup ? current_data.group_id : 0;
 		ChatReply chatReply = this->chatService.reply(
-			current_data.user_id, conversationText, std::move(currentImage),
-			situationNote, requestContext, isGroup ? current_data.group_id : 0,
+			scope, conversationText, std::move(currentImage), situationNote, requestContext,
 			enforcedPolicy ? &constraints : nullptr, tailNote,
-			isGroup ? "群聊回复" : "私聊回复", // 用量统计里的用途标签
-			isGroup ? conversationIdOf(ConversationKind::Multi, current_data.group_id)
-					: conversationIdOf(ConversationKind::Direct, current_data.user_id));
+			isGroup ? "群聊回复" : "私聊回复"); // 用量统计里的用途标签
 		const std::string &llm_text = chatReply.text;
 		const std::string programError = failureText(chatReply);
 		// 她自己的回复已在 ChatService 里核对过，偏差随回复带回。程序出错时她没开口，沿用

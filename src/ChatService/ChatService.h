@@ -12,6 +12,7 @@
 #include "../Application/ContextDigest.h"
 #include "../utils/Live.h"
 #include "../Port/RecallTrace.h"
+#include "ConversationScope.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -67,13 +68,12 @@ public:
                 const Live<ChatOptions> &chatConfig, uint64_t managerId)
         : dock(dock), userSession(USS), models(models), tools(tools), memoryService(memoryService),
           chatConfig(chatConfig), managerId(managerId) {}
+    // scope：这次回复的边界（谁在说话、历史与人格各取谁的），见 ConversationScope.h
     // situationNote：单轮情境注记（如新朋友第一句话），追加在 system prompt 内——
     // 行为约束归 system 而非用户文本（约束力更强）；仅影响注入的那一轮，
     // 供应商前缀缓存代价为该用户一次性 miss
     // requestContext：只进入本次模型请求的临时上下文（如群聊背景），追加在当前
     // user 消息尾部；不写会话历史/数据库，不参与记忆召回与提取。
-    // sharedScopeId：共享上下文作用域（ADR-019；调用方传群号，私聊 0），原样放进
-    // ToolContext 供图片类工具选择资产库；本服务不解释它的含义。
     // 上下文对所有用户开放（2026-09-19）：每句原文都写入会话并进长期记忆队列
     // constraints（R1.c，affect.enforce=true 的 @ 路径）：可空 = 与此前逐字相同。非空时
     // 分寸注记接在 situationNote 之后，工具表与工具循环的开放名单按 tool_policy 收窄为同一份
@@ -84,22 +84,18 @@ public:
     // 见 ChatReply（不发时 status 为 Silent、text 为空）
     // usageLabel：这次回复的用途标签，由调用方起，只给用量统计分组用，不进请求体；第一次请求之后的
     // 各轮在它后面加“后续”。空 = 没标
-    // conversationId：这次回复所在会话的标识，调用方给的不透明文字；同样只给用量统计用，也交给工具与
-    // 摘要的调用。空 = 没给
     // 出错与没给内容时：用户那句已写进会话，但不写 assistant 消息、不进长期记忆队列
-    ChatReply reply(uint64_t user_id, const std::string &text,
+    ChatReply reply(const ConversationScope &scope, const std::string &text,
                     std::optional<ChatImageContent> currentImage = std::nullopt,
                     const std::string &situationNote = {},
                     const std::string &requestContext = {},
-                    uint64_t sharedScopeId = 0,
                     const ReplyConstraints *constraints = nullptr,
                     const std::string &tailNote = {},
-                    const std::string &usageLabel = {},
-                    const std::string &conversationId = {});
+                    const std::string &usageLabel = {});
     // 人格化单轮回应（T6）：与 reply() 相同的人格装配（用户人格 / soul 兜底 + 服务契约），
     // 但单轮、不带工具、不写会话不入长期记忆——戳一戳、欢迎、提醒转达等被动场景不值得进记忆。
     // 失败返回空串，调用方决定降级，绝不把错误文案当回复发给用户
-    // usageLabel、conversationId（下同）：用途标签与会话标识，同 reply()
+    // usageLabel、conversationId（下同）：用途标签与会话标识，同 reply() 的 usageLabel 与 scope.id
     std::string replyInCharacter(uint64_t user_id, const std::string &prompt,
                                  const std::string &usageLabel = {},
                                  const std::string &conversationId = {});

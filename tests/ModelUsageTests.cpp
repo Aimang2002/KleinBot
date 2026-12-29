@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "ConversationScopeFixture.h"
 #include "MessageFixture.h"
 #include "ModelApiCaller/Dock.hpp"
 #include "Persistence/ModelUsageStore.h"
@@ -510,11 +511,11 @@ TEST(ModelUsageLabelTest, ReplyLabelsFirstRequestAndLaterRoundsApart)
                                                   return response;
                                               }));
 
-    fixture.chat.reply(7, "在吗", std::nullopt, {}, {}, 0, nullptr, {}, "甲");
+    fixture.chat.reply(scopeOf(7), "在吗", std::nullopt, {}, {}, nullptr, {}, "甲");
     EXPECT_EQ(labels, (std::vector<std::string>{"甲", "甲后续", "甲后续"}));
 
     labels.clear();
-    fixture.chat.reply(7, "在吗");
+    fixture.chat.reply(scopeOf(7), "在吗");
     EXPECT_EQ(labels, (std::vector<std::string>{"", "", ""})) << "没标的，后续各轮也不标";
 }
 
@@ -585,7 +586,9 @@ TEST(ModelUsageConversationTest, ReplyHandsTheConversationToLaterRoundsAndTools)
                                                   return response;
                                               }));
 
-    fixture.chat.reply(7, "在吗", std::nullopt, {}, {}, 0, nullptr, {}, "回复", "会话甲");
+    ConversationScope scope = scopeOf(7);
+    scope.id = "会话甲";
+    fixture.chat.reply(scope, "在吗", std::nullopt, {}, {}, nullptr, {}, "回复");
 
     EXPECT_EQ(conversations, (std::vector<std::string>{"会话甲", "会话甲"}));
     EXPECT_EQ(seenByTool, (std::vector<std::string>{"会话甲"}));

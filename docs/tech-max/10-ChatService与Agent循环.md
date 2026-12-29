@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart TD
-    S([reply 入参 user_id/text/currentImage?<br/>situationNote/requestContext?]) --> A2[USS.appendMessage user<br/>只落用户原文, 内存+SQLite 写穿<br/>返回 userMessageId]
+    S([reply 入参 scope/text/currentImage?<br/>situationNote/requestContext?]) --> A2[USS.appendMessage user<br/>只落用户原文, 内存+SQLite 写穿<br/>返回 userMessageId]
     A2 --> B[USS.buildChatRequest<br/>模型查找+超参+token 水位裁切history<br/>锚点前移时带出 evicted_lines]
     B -->|nullopt| BERR[返回"当前模型未注册…"提示]
     B --> BD[锚点前移且有 digestWorker：<br/>锁外 mergeDigest 合并早前对话摘要<br/>成功→setContextDigest，失败→保留旧摘要+告警]
@@ -39,6 +39,20 @@ flowchart TD
     P2 --> Q[finish_reason length/content_filter 附加提示]
     Q --> R([返回 ChatReply text+outbound+user_message_id])
 ```
+
+### 1.1 这次回复的边界：`ConversationScope`（ADR-048）
+
+`reply` 的第一个参数，定义在 `src/ChatService/ConversationScope.h`，由 `Message` 填好。`ChatService` 只照着用，不推断字段之间的关系，也不知道这是什么场合。
+
+| 字段 | 含义 | `reply` 里用在哪 |
+| --- | --- | --- |
+| `id` | 会话标识，不透明 | 用量统计、`ToolContext.conversation_id`、滚动摘要的杂务调用 |
+| `speaker` | 谁在说话 | 工具场合与管理员校验、自动召回、`enqueueTurn`、`ToolContext.user_id` |
+| `historyOf` | 历史读写谁的 | 两次 `appendMessage`、`buildChatRequest` 的历史与锚点、`setContextDigest` |
+| `personaOf` | 人格与模型取谁的 | `buildChatRequest` 的人格与模型 |
+| `sharedScopeId` | 共享作用域（ADR-019），0 = 没有 | 工具场合、`ToolContext.shared_scope_id`；以后由会话编号顶替（#60） |
+
+现在私聊与群里被 @ 的三个人都填说话人自己。下文的 `user` 指的就是这一个人。
 
 ## 2. 第 1–3 步：落库与请求包（ChatService.cpp:12–35）
 
@@ -190,6 +204,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 | 文件 | 内容 |
 | --- | --- |
 | `src/ChatService/ChatService.h/.cpp` | reply/replyInCharacter/buildOnce/buildOnceWith/requestInCharacter 全部 |
+| `src/ChatService/ConversationScope.h` | 一次回复的边界（§1.1，ADR-048） |
 | `src/UserSession/ChatOptions.h` | 默认模型/采样/长度/存活秒（组合根以 `Live<ChatOptions>` 持有，L1.a 起全部重载即生效；`top_p` 于 2026-11-15 L2.e 删除，它从未送进请求） |
 | `src/Application/CurrentImageRouting.h/.cpp` | 三态路由 + removeRequestImages |
 | `src/Application/RecallContextInjection.h/.cpp` | attachRecallContext / attachDigestContext（前插）/ appendContextNote（尾插） |
@@ -203,7 +218,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 ## 附：R1 决策层对 ChatService 的接口（2026-11-01，分支 `feat/v2.4.2-r1-judge`）
 
 - `toolNames()`：`reply()` 提供给模型的工具名（决策层情境卡的 `available_tools`）；2026-11-15（L2.a）起只含当前可用的工具（[卷09 §3](09-Action与Tool体系.md#3-tool-接口与-toolregistrytoolh--toolregistryh)），`reply()` 每次把可用工具名取一次，工具表与使用规则用同一份。
-- 会话标识：同样这几个入口末尾都有可选的 `conversationId`，原样放进 `ChatRequest.conversation_id`；`reply` 另把它交给 `ToolContext` 与滚动摘要的杂务调用。`ChatService` 不解释它。
+- 会话标识：除 `reply` 外，同样这几个入口末尾都有可选的 `conversationId`，原样放进 `ChatRequest.conversation_id`；`reply` 用 `scope.id`，另把它交给 `ToolContext` 与滚动摘要的杂务调用。`ChatService` 不解释它。
 - 用途标签：`reply`、`replyInCharacter`、`buildOnce`、`buildOnceWith`、`requestInCharacter` 末尾都有可选的 `usageLabel`，原样放进 `ChatRequest.usage_label`；`buildOnceInOrder` 用它的 `purpose`；`reply` 第一次请求之后的各轮在标签后面加“后续”，没给标签时仍是空。标签不进请求体，全部标签见[卷11 §3.3](11-模型调用层.md)。
 - `buildOnceWith(worker, system, user, timeoutMs = 0)`：`timeoutMs` 写进 `ChatRequest.timeout_ms`，judge 用 60 秒（2026-11-24 由 15 秒放宽）；0 = 适配器默认 300 秒。
-- `reply(..., sharedScopeId = 0, const ReplyConstraints *constraints = nullptr)`（R1.c）：非空时 `planNote(*constraints)` 接在 `situationNote` 之后；`request.tools` 与 `ToolLoopHooks.offered` 用 `filterToolNames(tools.names(), toolPolicy, allowedTools)` 的同一名单；长度只提示、不截断；工具使用规则也按同一份收窄名单组装（约束为空时仍是全量名单）。唯一调用点 `Message::handleMessage`，`enforce=false` 时传 `nullptr`。
+- `reply(..., const ReplyConstraints *constraints = nullptr)`（R1.c）：非空时 `planNote(*constraints)` 接在 `situationNote` 之后；`request.tools` 与 `ToolLoopHooks.offered` 用 `filterToolNames(tools.names(), toolPolicy, allowedTools)` 的同一名单；长度只提示、不截断；工具使用规则也按同一份收窄名单组装（约束为空时仍是全量名单）。唯一调用点 `Message::handleMessage`，`enforce=false` 时传 `nullptr`。

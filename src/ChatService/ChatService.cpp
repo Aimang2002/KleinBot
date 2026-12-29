@@ -43,28 +43,27 @@ std::string failureForLog(const ChatResponse &response)
 }
 } // namespace
 
-ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
+ChatReply ChatService::reply(const ConversationScope &scope, const std::string &text,
                              std::optional<ChatImageContent> currentImage,
                              const std::string &situationNote,
                              const std::string &requestContext,
-                             uint64_t sharedScopeId,
                              const ReplyConstraints *constraints,
                              const std::string &tailNote,
-                             const std::string &usageLabel,
-                             const std::string &conversationId)
+                             const std::string &usageLabel)
 {
     ChatReply resultReply;
     // 1. 增量追加用户这句（内存 + SQLite 同步落盘）：上下文对所有用户开放。
     // 只落用户原文；请求级临时上下文（群背景）不经过本函数持久化。
-    int64_t userMessageId = this->userSession.appendMessage(user_id, "user", text);
+    int64_t userMessageId = this->userSession.appendMessage(scope.historyOf, "user", text);
     resultReply.user_message_id = userMessageId;
 
     // 2. 构造请求包（USS 负责裁切、查模型、拼超参数）
     auto bundleOpt = this->userSession.buildChatRequest(
-        user_id, true, constraints == nullptr || constraints->serviceContract);
+        RequestSources{scope.historyOf, scope.personaOf}, true,
+        constraints == nullptr || constraints->serviceContract);
     if (!bundleOpt)
     {
-        LOG_ERROR("ChatService::reply 模型未注册，user_id=" + std::to_string(user_id));
+        LOG_ERROR("ChatService::reply 模型未注册，user_id=" + std::to_string(scope.personaOf));
         return failedReply(std::move(resultReply), ReplyFailure::ModelNotRegistered);
     }
     auto &bundle = *bundleOpt;
@@ -75,11 +74,11 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     if (!bundle.evicted_lines.empty() && this->digestWorker)
     {
         const std::string merged = mergeDigest(this->digestWorker, kPrivateChatDigestSystem,
-                                               contextDigest, bundle.evicted_lines, conversationId);
+                                               contextDigest, bundle.evicted_lines, scope.id);
         if (!merged.empty())
         {
             contextDigest = merged;
-            this->userSession.setContextDigest(user_id, contextDigest);
+            this->userSession.setContextDigest(scope.historyOf, contextDigest);
         }
         else
         {
@@ -110,7 +109,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     // 工具适用场合（Tool::offeredIn）：群里被 @ 时才有 leave_topic 这类只在群里有意义的工具；
     // 管理员私聊里才有认识账本的工具（ADR-028）
     std::vector<std::string> offeredToolNames =
-        this->tools.namesIn(venueOf(sharedScopeId, user_id, managerId));
+        this->tools.namesIn(venueOf(scope.sharedScopeId, scope.speaker, managerId));
     if (constraints != nullptr)
         offeredToolNames = filterToolNames(offeredToolNames, constraints->toolPolicy,
                                            constraints->allowedTools);
@@ -142,7 +141,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
 
     RecallTrace automaticTrace;
     const std::string automaticRecall = this->memoryService.recallForMessage(
-        user_id, text, userMessageId, &automaticTrace);
+        scope.speaker, text, userMessageId, &automaticTrace);
     if (!automaticRecall.empty())
     {
         if (attachRecallContext(bundle.request, automaticRecall))
@@ -157,7 +156,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     // 4. 调用 LLM + 工具调用循环
     std::cout << "Send to model..." << std::endl;
     bundle.request.usage_label = usageLabel;
-    bundle.request.conversation_id = conversationId;
+    bundle.request.conversation_id = scope.id;
     ChatResponse response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     if (response.cancelled)
         return resultReply;
@@ -181,8 +180,8 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     hooks.maxRounds = max_tool_rounds;
     hooks.request = [this, &bundle](const std::vector<ChatMessage> &)
     { return this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request); };
-    hooks.permitted = [this, user_id](const Tool &tool)
-    { return !tool.requiresAdmin() || user_id == managerId; };
+    hooks.permitted = [this, &scope](const Tool &tool)
+    { return !tool.requiresAdmin() || scope.speaker == managerId; };
     // 开放名单恒与工具表同一份：模型点了这一场合没给它的工具（如群里点认识账本）按“未开放”拒绝
     hooks.offered = [&offeredToolNames](const std::string &name)
     {
@@ -205,7 +204,8 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
         return this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     };
     ToolLoopResult loop = runToolLoop(bundle.request.history, std::move(response), &this->tools,
-                                      ToolContext{user_id, userMessageId, text, sharedScopeId, conversationId}, hooks);
+                                      ToolContext{scope.speaker, userMessageId, text, scope.sharedScopeId, scope.id},
+                                      hooks);
     resultReply.outbound_messages = std::move(loop.outbound_messages);
     resultReply.toolRecalled = loop.recalled;
     if (loop.stop == ToolLoopStop::Cancelled || loop.stop == ToolLoopStop::ToolCancelled)
@@ -275,9 +275,9 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
         for (const auto &annotation : contextAnnotations)
             persistedAssistantContent += "\n" + annotation;
         const int64_t assistantMessageId = this->userSession.appendMessage(
-            user_id, "assistant", persistedAssistantContent);
+            scope.historyOf, "assistant", persistedAssistantContent);
         this->memoryService.enqueueTurn(
-            user_id, text, LLM_content, userMessageId, assistantMessageId);
+            scope.speaker, text, LLM_content, userMessageId, assistantMessageId);
     }
 
     // 6. 回答被截断或拦下：她的话保持原样，这件事另外带出去

@@ -526,6 +526,7 @@ flowchart TB
 | [ADR-045](adr/ADR-045.md) | 模块分层与包含方向由依赖检查机检 |
 | [ADR-046](adr/ADR-046.md) | 核心入站契约（草案）：平台无关的事件类型，由边缘分两段翻译 |
 | [ADR-047](adr/ADR-047.md) | 模型用量在统一出口上报：按天累加，另按次留 14 天带会话标识的明细 |
+| [ADR-048](adr/ADR-048.md) | 一次回复的边界由调用方填好，历史、人格、说话人各取各的 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -657,7 +658,7 @@ sequenceDiagram
     Main->>Q: original_try_pop()
     Main->>Pool: submit(user_id, task)
     Pool->>Msg: handleMessage(InboundMessage)
-    Msg->>Chat: reply(user_id, text, use_context)
+    Msg->>Chat: reply(scope, text, …)
     alt 使用上下文
         Chat->>Session: appendMessage(user)
         Session->>Store: INSERT user
@@ -798,18 +799,18 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 
 ### 8.1 有状态聊天
 
-`ChatService::reply` 的有状态路径：
+`ChatService::reply` 收一个由 `Message` 填好的 `ConversationScope`（ADR-048），里面分开写明谁在说话（`speaker`）、历史读写谁的（`historyOf`）、人格与模型取谁的（`personaOf`）。现在私聊与群里被 @ 都填说话人自己。它的有状态路径：
 
-1. 将用户原文追加到 `UserSessionService`；
-2. `UserSessionService::buildChatRequest` 获取当前用户配置、模型和裁切后的 history；
+1. 将用户原文追加到 `historyOf` 的会话；
+2. `UserSessionService::buildChatRequest` 按 `personaOf` 取人格与模型、按 `historyOf` 取裁切后的 history；
    随后把仅请求可见的 `requestContext`（如群聊背景）附到请求副本的最后一条 user 消息尾部；
 3. 注入已注册工具 schema；
 4. 通过 `Dock::RequestChat` 调用模型；
 5. 若模型返回工具调用，执行工具并将 assistant tool call 与 tool result 追加到临时 history；
 6. 重新调用模型，最多 5 轮工具循环；
 7. 校验 HTTP 状态码和内容；
-8. 将 assistant 回复写入用户内存和 SQLite；
-9. 将本轮用户原文/助手文本加入长期记忆异步队列；
+8. 将 assistant 回复写入 `historyOf` 的内存会话和 SQLite；
+9. 将本轮用户原文/助手文本加入 `speaker` 的长期记忆异步队列；
 10. 回答被截断或被内容过滤拦下时，她的话保持原样，提示的种类放进 `ChatReply::notice`。
 
 群聊背景等临时材料走 `requestContext`：只附在请求副本的最后一条 user 消息尾部，不参与第 1 步落库、第 9 步记忆提取，也不进入自动召回查询（M0 边界，2026-10-25）。模型看到的请求内容与修复前一致，差异只在持久化与召回侧。

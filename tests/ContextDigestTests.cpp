@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "ConversationScopeFixture.h"
+
 #include "Action/KnowledgeAction.h"
 #include "Affect/KnowledgeLedger.h"
 #include "Application/ContextDigest.h"
@@ -329,7 +331,7 @@ TEST(ChatServiceDigestTest, EvictedLinesAreMergedStoredAndInjected)
     });
     fixture.seedFullWindow();
 
-    const ChatReply first = fixture.chat.reply(10, "现在呢");
+    const ChatReply first = fixture.chat.reply(scopeOf(10), "现在呢");
     EXPECT_EQ(first.text, "好的");
     ASSERT_EQ(workerInputs.size(), 1U);
     EXPECT_NE(workerInputs[0].find("【已压缩摘要】\n（无）\n【新增原文】\n用户: 旧1字"), std::string::npos);
@@ -345,7 +347,7 @@ TEST(ChatServiceDigestTest, EvictedLinesAreMergedStoredAndInjected)
     EXPECT_NE(lastUser.find("摘要：聊过天气"), std::string::npos);
     EXPECT_EQ(lastUser.substr(lastUser.size() - std::string("现在呢").size()), "现在呢");
 
-    const ChatReply second = fixture.chat.reply(10, "然后呢");
+    const ChatReply second = fixture.chat.reply(scopeOf(10), "然后呢");
     EXPECT_EQ(second.text, "好的");
     EXPECT_EQ(workerInputs.size(), 1U) << "锚点未动的轮次不调用 worker";
     ASSERT_EQ(fixture.captured.size(), 2U);
@@ -368,7 +370,7 @@ TEST(ChatServiceDigestTest, EmptyWorkerOutputKeepsOldDigestAndStillReplies)
     });
     fixture.seedFullWindow();
 
-    const ChatReply reply = fixture.chat.reply(10, "现在呢");
+    const ChatReply reply = fixture.chat.reply(scopeOf(10), "现在呢");
     EXPECT_EQ(reply.text, "好的");
     EXPECT_EQ(calls, 1);
     EXPECT_TRUE(fixture.session.getContextDigest(10).empty());
@@ -381,7 +383,7 @@ TEST(ChatServiceDigestTest, MissingWorkerDegradesToDroppingEvictedLines)
 {
     PrivateChatFixture fixture;
     fixture.seedFullWindow();
-    const ChatReply reply = fixture.chat.reply(10, "现在呢");
+    const ChatReply reply = fixture.chat.reply(scopeOf(10), "现在呢");
     EXPECT_EQ(reply.text, "好的");
     EXPECT_TRUE(fixture.session.getContextDigest(10).empty());
     ASSERT_EQ(fixture.captured.size(), 1U);
@@ -429,13 +431,13 @@ TEST(ChatServiceLiveConfigTest, ReloadDuringReplyKeepsItsModelNextReplyFollows)
             fixture.liveChat.set(reloaded);
         }));
 
-    const ChatReply first = fixture.chat.reply(10, "第一句");
+    const ChatReply first = fixture.chat.reply(scopeOf(10), "第一句");
     EXPECT_EQ(first.text, "好的");
     ASSERT_EQ(models.size(), 2U) << "一次工具轮：两次模型请求";
     EXPECT_EQ(models[0], "test-model");
     EXPECT_EQ(models[1], "test-model") << "重载发生在回复进行中，这次回复不换模型";
 
-    const ChatReply second = fixture.chat.reply(10, "第二句");
+    const ChatReply second = fixture.chat.reply(scopeOf(10), "第二句");
     EXPECT_EQ(second.text, "好的");
     ASSERT_EQ(models.size(), 3U);
     EXPECT_EQ(models[2], "next-model");
@@ -472,18 +474,20 @@ TEST(ChatServiceToolVenueTest, KnowledgeToolsReachOnlyTheManagersPrivateChat)
     fixture.dock.registerStandard("Fake", std::make_unique<ToolCallingChatPort>(
                                               &requests, "remember_guidance", R"({"text":"当夜深了时，我少说话"})"));
 
-    EXPECT_EQ(fixture.chat.reply(10, "你好").text, "好的");
+    EXPECT_EQ(fixture.chat.reply(scopeOf(10), "你好").text, "好的");
     ASSERT_EQ(requests.size(), 2U);
     EXPECT_FALSE(offersTool(requests[0], "remember_guidance")) << "别人的私聊";
     EXPECT_NE(requests[1].history.back().content.find("未知工具"), std::string::npos);
     EXPECT_FALSE(ledger.isOpen());
 
-    EXPECT_EQ(fixture.chat.reply(1, "你好", std::nullopt, {}, {}, 882926802).text, "好的");
+    ConversationScope managerInGroup = scopeOf(1);
+    managerInGroup.sharedScopeId = 882926802;
+    EXPECT_EQ(fixture.chat.reply(managerInGroup, "你好").text, "好的");
     ASSERT_EQ(requests.size(), 4U);
     EXPECT_FALSE(offersTool(requests[2], "remember_guidance")) << "管理员在群里 @ 她";
     EXPECT_FALSE(ledger.isOpen());
 
-    EXPECT_EQ(fixture.chat.reply(1, "以后晚上少说点").text, "好的") << "结果不原样发出";
+    EXPECT_EQ(fixture.chat.reply(scopeOf(1), "以后晚上少说点").text, "好的") << "结果不原样发出";
     ASSERT_EQ(requests.size(), 6U);
     EXPECT_TRUE(offersTool(requests[4], "remember_guidance")) << "管理员私聊";
     EXPECT_NE(requests[5].history.back().content.find("记下了（#1｜全局）"), std::string::npos);
@@ -491,7 +495,7 @@ TEST(ChatServiceToolVenueTest, KnowledgeToolsReachOnlyTheManagersPrivateChat)
     EXPECT_EQ(ledger.find(1)->text, "当夜深了时，我少说话");
 
     affectOptions.set(AffectOptions{});
-    EXPECT_EQ(fixture.chat.reply(1, "再说一次").text, "好的");
+    EXPECT_EQ(fixture.chat.reply(scopeOf(1), "再说一次").text, "好的");
     ASSERT_EQ(requests.size(), 8U);
     EXPECT_FALSE(offersTool(requests[6], "remember_guidance")) << "affect 关着不出现";
 }

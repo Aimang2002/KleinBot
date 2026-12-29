@@ -40,6 +40,13 @@ struct ChatCallBundle
     std::string digest_before;
 };
 
+// 装配一次请求时历史与人格各取谁的，两者可以不是同一个人
+struct RequestSources
+{
+    uint64_t historyOf = 0; // 历史、滚动摘要与裁切锚点
+    uint64_t personaOf = 0; // 人格与所选模型
+};
+
 class UserSessionService
 {
 public:
@@ -83,8 +90,14 @@ public:
     // 若在这里前移锚点，被移出的那段就永远进不了摘要
     // serviceContract=false：人格之后不追加服务契约（经历层 E1：计划 v2 生效时的群聊轮；
     // 私聊与其余调用一律保持默认 true）
-    std::optional<ChatCallBundle> buildChatRequest(const uint64_t &user_id, bool trimWindow = true,
+    std::optional<ChatCallBundle> buildChatRequest(const RequestSources &sources, bool trimWindow = true,
                                                    bool serviceContract = true);
+    // 历史与人格都取同一个人的
+    std::optional<ChatCallBundle> buildChatRequest(uint64_t user_id, bool trimWindow = true,
+                                                   bool serviceContract = true)
+    {
+        return buildChatRequest(RequestSources{user_id, user_id}, trimWindow, serviceContract);
+    }
     // 滚动摘要读写（持锁）；只在内存，重启即空
     void setContextDigest(uint64_t user_id, const std::string &digest);
     std::string getContextDigest(uint64_t user_id);

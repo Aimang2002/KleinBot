@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "ConversationScopeFixture.h"
+
 #include "GroupCardFixture.h"
 #include "LegacyKnowledgeSeed.h"
 #include "MessageFixture.h"
@@ -796,7 +798,7 @@ TEST(ReplyOutcomeTest, ProgramErrorIsReportedByStatusAndStaysOutOfHistory)
         PrivateMessageFixture fixture;
         answerWith(fixture, item.response, item.modelRegistered);
 
-        const ChatReply reply = fixture.chat.reply(7, "在吗");
+        const ChatReply reply = fixture.chat.reply(scopeOf(7), "在吗");
         EXPECT_EQ(reply.status, item.status);
         EXPECT_EQ(reply.failure, item.failure);
         EXPECT_TRUE(reply.text.empty()) << reply.text;
@@ -811,7 +813,7 @@ TEST(ReplyOutcomeTest, ProgramErrorIsReportedByStatusAndStaysOutOfHistory)
 TEST(ReplyOutcomeTest, HerWordsAreReportedAsSpoken)
 {
     PrivateMessageFixture fixture;
-    const ChatReply reply = fixture.chat.reply(7, "在吗");
+    const ChatReply reply = fixture.chat.reply(scopeOf(7), "在吗");
     EXPECT_EQ(reply.status, ReplyStatus::Spoke);
     EXPECT_EQ(reply.text, "回复1");
     EXPECT_FALSE(reply.failure.has_value());
@@ -824,7 +826,7 @@ TEST(ReplyOutcomeTest, CancelledRequestSendsNothing)
     cancelled.cancelled = true;
     PrivateMessageFixture fixture;
     answerWith(fixture, cancelled);
-    EXPECT_EQ(fixture.chat.reply(7, "在吗").status, ReplyStatus::Silent);
+    EXPECT_EQ(fixture.chat.reply(scopeOf(7), "在吗").status, ReplyStatus::Silent);
     fixture.message.handleMessage(privateText(7, "在吗"));
     EXPECT_TRUE(fixture.sender.texts.empty());
 }
@@ -909,7 +911,7 @@ TEST(ReplyNoticeTest, NoticeIsReportedBesideHerWords)
         SCOPED_TRACE(finishReason);
         PrivateMessageFixture fixture;
         answerWith(fixture, spokenResponse("说到一半", finishReason));
-        const ChatReply reply = fixture.chat.reply(7, "讲个故事");
+        const ChatReply reply = fixture.chat.reply(scopeOf(7), "讲个故事");
         EXPECT_EQ(reply.status, ReplyStatus::Spoke);
         EXPECT_EQ(reply.text, "说到一半");
         EXPECT_EQ(reply.notice, notice);

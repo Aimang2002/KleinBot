@@ -294,7 +294,7 @@ std::string UserSessionService::getContextDigest(uint64_t user_id)
     return this->user_messages->find(user_id)->second.context_digest;
 }
 
-std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const uint64_t &user_id,
+std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const RequestSources &sources,
                                                                    bool trimWindow,
                                                                    bool serviceContract)
 {
@@ -303,11 +303,13 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const uint64_
     const Live<ChatOptions>::Snapshot chat = this->chatOptions.get();
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
-    Person &p = this->user_messages->find(user_id)->second;
+    this->ensureUserExistsUnlock(sources.historyOf, *bot);
+    this->ensureUserExistsUnlock(sources.personaOf, *bot);
+    Person &historyOwner = this->user_messages->find(sources.historyOf)->second;
+    Person &personaOwner = this->user_messages->find(sources.personaOf)->second;
 
     // 模型查找：手动选的模型已被删掉时先回落默认模型；仍然找不到才返回 nullopt，让上层报错
-    const std::string modelName = resolveModelNameUnlock(user_id, p, *chat);
+    const std::string modelName = resolveModelNameUnlock(sources.personaOf, personaOwner, *chat);
     std::optional<ChatModel> model = registry.find(modelName);
     if (!model)
     {
@@ -323,7 +325,7 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const uint64_
     // 采样参数取本次快照：温度/惩罚项是全局口味，重载后下一次请求即对所有用户生效
     // 经历层 E1：计划 v2 生效的群聊轮不追加服务契约（serviceContract=false），由每轮计划取代
     result.request.system_prompt =
-        serviceContract ? p.system_prompt + kServiceContractFrame : p.system_prompt;
+        serviceContract ? personaOwner.system_prompt + kServiceContractFrame : personaOwner.system_prompt;
     result.request.temperature = chat->temperature;
     result.request.frequency_penalty = chat->frequencyPenalty;
     result.request.presence_penalty = chat->presencePenalty;
@@ -346,29 +348,29 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const uint64_
     const time_t survival = chat->messageSurvivalSeconds;
 
     std::vector<ChatMessage> filtered;
-    filtered.reserve(p.user_chatHistory.size());
-    for (const auto &tm : p.user_chatHistory)
+    filtered.reserve(historyOwner.user_chatHistory.size());
+    for (const auto &tm : historyOwner.user_chatHistory)
     {
         if (tm.timestamp + survival < now)
             continue;
         filtered.push_back({tm.role, tm.content});
     }
     // 先夹紧锚点：撤回、重置或过期收缩存活列表时保证下标合法
-    p.history_anchor = std::min(p.history_anchor, filtered.size());
-    result.digest_before = p.context_digest;
+    historyOwner.history_anchor = std::min(historyOwner.history_anchor, filtered.size());
+    result.digest_before = historyOwner.context_digest;
 
     if (trimWindow && !filtered.empty())
     {
-        const std::size_t digestTokens = utils::estimateTokens(p.context_digest);
+        const std::size_t digestTokens = utils::estimateTokens(historyOwner.context_digest);
         std::size_t windowTokens = digestTokens;
-        for (std::size_t index = p.history_anchor; index < filtered.size(); ++index)
+        for (std::size_t index = historyOwner.history_anchor; index < filtered.size(); ++index)
             windowTokens += utils::estimateTokens(filtered[index].content);
         if (windowTokens > kContextHighTokens)
         {
             // 从末尾往前累计，找"到末尾 ≤ 低水位"的最小下标
             std::size_t suffixTokens = digestTokens;
             std::size_t cut = filtered.size();
-            while (cut > p.history_anchor)
+            while (cut > historyOwner.history_anchor)
             {
                 const std::size_t tokens = utils::estimateTokens(filtered[cut - 1].content);
                 if (suffixTokens + tokens > kContextLowTokens)
@@ -385,9 +387,9 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const uint64_
                 ++userCut;
             if (userCut < filtered.size())
                 cut = userCut;
-            if (cut > p.history_anchor)
+            if (cut > historyOwner.history_anchor)
             {
-                for (std::size_t index = p.history_anchor; index < cut; ++index)
+                for (std::size_t index = historyOwner.history_anchor; index < cut; ++index)
                 {
                     std::string line = filtered[index].content;
                     std::replace(line.begin(), line.end(), '\n', ' ');
@@ -395,11 +397,11 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const uint64_
                         (filtered[index].role == "user" ? std::string("用户") : bot->name) +
                         ": " + line + "\n";
                 }
-                p.history_anchor = cut;
+                historyOwner.history_anchor = cut;
             }
         }
     }
-    result.request.history.assign(filtered.begin() + p.history_anchor,
+    result.request.history.assign(filtered.begin() + historyOwner.history_anchor,
                                   filtered.end());
 
     return result;
