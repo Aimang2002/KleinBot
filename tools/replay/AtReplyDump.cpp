@@ -64,6 +64,15 @@ std::string requiredText(const json &object, const char *key, const std::string 
     return text;
 }
 
+// @ 她时说的这一句。只发一个 @ 时是空串，但要写出来，免得漏写了看不出
+std::string atTextOf(const json &at)
+{
+    const auto found = at.find("text");
+    if (found == at.end() || !found->is_string())
+        throw DumpError("at 要有 text；只发了一个 @ 时写空串");
+    return found->get<std::string>();
+}
+
 // ts 是相对“她被 @ 那一刻”的秒数，所以不能大于 0；同一个数组里从早到晚排
 std::int64_t offsetOf(const json &row, std::int64_t previous, const std::string &where)
 {
@@ -260,7 +269,7 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     const std::uint64_t askerId = userOf(asker);
     const std::string askerName = requiredText(asker, "nickname", "asker");
     const json at = scene.value("at", json::object());
-    const std::string question = requiredText(at, "text", "at");
+    const std::string question = atTextOf(at);
     const std::int64_t triggerTime = triggerTimeOf(scene);
     SceneClock clock(triggerTime);
 

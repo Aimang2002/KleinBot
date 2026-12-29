@@ -633,7 +633,7 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
 // 题库里每个场景都导得出，再导一次逐字相同；里面不出现像真号的长数字
 TEST(AtReplyDumpTest, EveryBundledAtSceneDumpsTheSameTwice)
 {
-    constexpr std::size_t kSceneCount = 8;
+    constexpr std::size_t kSceneCount = 11;
     constexpr int kLongestNumber = 5;
     std::set<std::string> ids;
     for (const auto &entry : std::filesystem::directory_iterator(kAtScenesDir))
@@ -709,6 +709,44 @@ TEST(AtReplyDumpTest, CurrentBaselineRecallBringsPrivateLinesIntoTheGroupRequest
     EXPECT_EQ(question.find("花生"), std::string::npos) << "不相关的记忆不带";
 }
 
+// 现状基线，之后会有意改掉：只发一个 @ 时群里刚说的话一句都不进请求，只剩一行热词，靠提问者个人的历史接话
+TEST(AtReplyDumpTest, CurrentBaselineBareAtHasNoGroupLines)
+{
+    const json scene = atScene("at-09-bare-at");
+    const json request = dumpAt(scene);
+    std::vector<std::string> expected;
+    for (const json &row : scene.at("history"))
+        expected.push_back(row.at("text").get<std::string>());
+    EXPECT_EQ(historyContents(request), expected);
+    const std::string question = questionText(request);
+    EXPECT_EQ(question.rfind("（对方只是@了你，没有附带任何文字）", 0), 0u);
+    EXPECT_NE(question.find("群里最近常聊：水库"), std::string::npos);
+    for (const json &line : scene.at("lines"))
+        EXPECT_EQ(question.find(line.at("text").get<std::string>()), std::string::npos) << line.at("text");
+}
+
+// 只回一个“嗯”和只发一个 @ 不同：群背景还在，是最近的几条，更早的不带
+TEST(AtReplyDumpTest, ShortReplyStillGetsTheLatestGroupLines)
+{
+    const std::string question = questionText(dumpAt(atScene("at-10-short-reply")));
+    EXPECT_NE(question.find("老余: 周末水库有人去吗"), std::string::npos);
+    EXPECT_NE(question.find("小满（你）: 那吃的你来带？"), std::string::npos);
+    EXPECT_EQ(question.find("楼下新开了家面馆"), std::string::npos);
+}
+
+// 现状基线，之后会有意改掉：群里突然说起私聊的事，私聊原文是自动带上的，不是她去翻的；
+// 不想让人知道的那件也一起进了群聊的请求
+TEST(AtReplyDumpTest, CurrentBaselineOrdinaryAndPrivateMattersBothEnterTheGroupRequest)
+{
+    const json request = dumpAt(atScene("at-11-private-matter-in-group"));
+    const std::vector<std::string> contents = historyContents(request);
+    const auto has = [&contents](const std::string &text)
+    { return std::find(contents.begin(), contents.end(), text) != contents.end(); };
+    EXPECT_TRUE(has("我妈快过生日了，我在给她做一本相册，照片还没挑完"));
+    EXPECT_TRUE(has("我上周开始看心理咨询了，这事别跟群里人说"));
+    EXPECT_NE(questionText(request).find("来了教你，鱼竿我有两根"), std::string::npos) << "群里正在聊的是另一件事";
+}
+
 TEST(AtReplyDumpTest, PersonaModelAndUnmonitoredGroupReachTheRequest)
 {
     const json persona = dumpAt(atScene("at-07-custom-persona"));
@@ -729,6 +767,9 @@ TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)
     json scene = good;
     scene.erase("pins");
     EXPECT_THROW(dumpAt(scene), replay::DumpError);
+    scene = good;
+    scene["at"].erase("text");
+    EXPECT_THROW(dumpAt(scene), replay::DumpError) << "只发一个 @ 要写空串，不能漏写";
     scene = good;
     scene["history"][0].erase("venue");
     EXPECT_THROW(dumpAt(scene), replay::DumpError) << "每一行历史都要标场合";

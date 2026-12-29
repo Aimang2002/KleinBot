@@ -2127,7 +2127,7 @@ cmake --build --preset windows-mingw-release
 
 离线评测留在生产边缘：`tools/replay` 经真实会话轮导出第一份模型请求，默认不接注册表工具；`--web-tools` 只接联网搜索、抓取的真实定义与群会话轮使用说明，执行端用离线假件。`scripts/affect_eval/probe.py` 复用回放脚本做多次采样，只记录第一步动作、不执行工具；在库外 `replay.sqlite` 的 `probes` 表逐条提交，按场景、变体与模型补足样本并输出计数汇总，不写生产库。对应 C++ 回归与 `AffectEvalProbePython` 的覆盖见 tech-max 卷21。
 
-`tools/replay` 的 `--at-reply` 经真实的 `Message::handleMessage` 导出群里被 @ 后的第一份模型请求，配 8 个虚构场景，供改这条路前后逐字节对照。它与 `tests/AtReplyBaselineTests.cpp` 钉住的都是**现状**：会话历史、滚动摘要、召回、长期记忆、人格和模型按提问者存取，不分私聊和群，所以私聊内容会进群聊的请求。带“现状基线”字样的几条是已知问题，之后把群会话和私聊会话分开时会有意改掉。导出时的时间用链接选项 `--wrap=time` 固定，因为这条路上的代码直接取系统时间、没有可注入的时钟。
+`tools/replay` 的 `--at-reply` 经真实的 `Message::handleMessage` 导出群里被 @ 后的第一份模型请求，配 11 个虚构场景，供改这条路前后逐字节对照。它与 `tests/AtReplyBaselineTests.cpp` 钉住的都是**现状**：会话历史、滚动摘要、召回、长期记忆、人格和模型按提问者存取，不分私聊和群，所以私聊内容会进群聊的请求。带“现状基线”字样的几条是已知问题，之后把群会话和私聊会话分开时会有意改掉。导出时的时间用链接选项 `--wrap=time` 固定，因为这条路上的代码直接取系统时间、没有可注入的时钟。
 
 行为变更至少应验证：
 

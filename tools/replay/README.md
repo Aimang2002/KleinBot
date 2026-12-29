@@ -13,7 +13,7 @@
 | `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
 | 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
-| 被 @ 场景 | `at-scenes/`，8 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
+| 被 @ 场景 | `at-scenes/`，11 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
 | `replay.py` / `judge.py` | `scripts/affect_eval/` | 生成两个版本的候选、盲评、出结果 |
 | `probe.py` | `scripts/affect_eval/` | 同一场景多次采样，只统计第一步动作，不执行工具 |
 | `reflect_probe.py` | `scripts/affect_eval/` | 同一回想场景多次采样，按配置记录原文、`changes`、群卡与标记统计，不执行回想落账 |
@@ -364,6 +364,9 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 | `at-06-no-history` | 没有任何历史：只有这一句和群背景 |
 | `at-07-custom-persona` | 提问者设了人格、选了模型：群里也用这个人自己的 |
 | `at-08-unmonitored-group` | 群没有开观察：没有群背景，个人历史照样进请求 |
+| `at-09-bare-at` | 只发一个 @：群里刚说的话一句都不进请求，只剩一行热词，靠个人历史接话 |
+| `at-10-short-reply` | 只回一个“嗯”：群背景还在，但只有最近几条，更早的不带 |
+| `at-11-private-matter-in-group` | 突然说起只在私聊里提过的事：私聊原文自动进请求，普通的和不想让人知道的都在 |
 
 ### 场景格式
 
@@ -397,7 +400,7 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 - `memories`：提问者的长期记忆。`text` 必需；`type`、`search_text` 可选；`source_line` 指明是从 `history` 第几行（从 1 数）整理出来的。`fact` 把它写成结构化事实：`subject_key`、`subject_type`、`subject_name`、`predicate`、`value`，`aliases` 可选。
 - `group_card`、`people`（`user`、`notes`）：群卡与人物卡，与主回放相同。
 - `lines`：群里先前说过的话。别人的行要有 `user`、`nickname`、`text`、`ts`，可带 `id`、`reply_to`、`mentions_bot`；她自己的行是 `"self": true`、`text`、`ts`。它和 `history` 互不影响：提问者以前在本群 @ 过她，两边都要写。
-- `at`：必需，触发的这一句，`text` 不带 @ 本身；可带 `id`、`reply_to`。
+- `at`：必需，触发的这一句，`text` 不带 @ 本身，只发一个 @ 时写空串；可带 `id`、`reply_to`。
 
 ### 导出的内容
 
