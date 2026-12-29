@@ -3082,6 +3082,170 @@
 
     /* ---------- model usage ---------- */
 
+    /* 全页统一的两个系列。这一对对着面板底色验过明度、对比与色觉障碍下的区分度，
+       不要换成 --accent（太亮，验不过） */
+    #usageView {
+      --usage-cached: #00a888;
+      --usage-uncached: #9887ef;
+    }
+
+    .usage-tiles {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr 1fr 1fr;
+      gap: 14px;
+      margin-top: 14px;
+    }
+
+    .usage-tile {
+      padding: 14px var(--panel-pad);
+      background: var(--plate);
+      border: 1px solid var(--line-2);
+      border-radius: var(--r-m);
+    }
+
+    .usage-tile-name,
+    .usage-tile-note {
+      font-size: var(--fs-12);
+      color: var(--text-3);
+    }
+
+    .usage-tile-value {
+      margin-right: 8px;
+      font-size: 22px;
+      font-weight: var(--fw-semibold);
+      line-height: 44px;
+      white-space: nowrap;
+    }
+
+    .usage-tile.is-main .usage-tile-value {
+      font-size: 36px;
+    }
+
+    .usage-tiles + .card {
+      margin-top: 14px;
+    }
+
+    .usage-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 18px;
+      padding-top: 12px;
+      font-size: var(--fs-12);
+      color: var(--text-2);
+    }
+
+    .usage-legend span::before {
+      content: "";
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      margin-right: 6px;
+      border-radius: 2px;
+      background: var(--usage-cached);
+    }
+
+    .usage-legend .is-uncached::before {
+      background: var(--usage-uncached);
+    }
+
+    /* 图按容器的实际宽度重画；min-width: 0 让它先跟着缩，不把页面撑开 */
+    .usage-plot {
+      min-width: 0;
+      padding: 12px 0 14px;
+      overflow: hidden;
+    }
+
+    .usage-plot svg {
+      display: block;
+      touch-action: pan-y;
+    }
+
+    .usage-plot text {
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      fill: var(--text-2);
+    }
+
+    .usage-plot .usage-axis-text {
+      font-size: 11px;
+      fill: var(--text-3);
+    }
+
+    .usage-grid-line {
+      stroke: var(--line);
+    }
+
+    .usage-base-line {
+      stroke: var(--line-3);
+    }
+
+    .usage-fill-cached {
+      fill: var(--usage-cached);
+    }
+
+    .usage-fill-uncached {
+      fill: var(--usage-uncached);
+    }
+
+    .usage-rate-line {
+      fill: none;
+      stroke: var(--usage-cached);
+      stroke-width: 2;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+    }
+
+    /* 悬停的那一格：柱与条衬一层底，折线是一条参考线 */
+    .usage-active-band {
+      fill: var(--line);
+    }
+
+    .usage-active-line {
+      stroke: var(--text-3);
+    }
+
+    .usage-tip {
+      position: fixed;
+      z-index: var(--z-popover);
+      max-width: calc(100vw - 16px);
+      padding: 10px 12px;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--r-s);
+      background: var(--bg-3);
+      box-shadow: var(--shadow-pop);
+      font-size: var(--fs-12);
+      pointer-events: none;
+    }
+
+    .usage-tip-title {
+      overflow-wrap: anywhere;
+      font-weight: var(--fw-semibold);
+    }
+
+    .usage-tip dl {
+      display: grid;
+      grid-template-columns: auto auto;
+      gap: 2px 18px;
+      margin: 6px 0 0;
+    }
+
+    .usage-tip dt {
+      color: var(--text-3);
+    }
+
+    .usage-tip dd {
+      margin: 0;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    @media (max-width: 639px) {
+      .usage-tiles {
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+    }
+
     /* 窄屏放不下七列时表格自己横向滚动，页面不跟着动 */
     .usage-scroll {
       margin: 0 calc(-1 * var(--panel-pad));
@@ -3750,6 +3914,7 @@
             </div>
           </header>
           <div id="usageBody"></div>
+          <div id="usageTip" class="usage-tip" hidden></div>
         </section>
         <section id="perceptionView" class="view" hidden>
           <header class="page-head">
@@ -4741,6 +4906,7 @@
       $("perceptionView").hidden = key !== PERCEPTION_KEY;
       $("botInfoView").hidden = key !== BOTINFO_KEY;
       $("usageView").hidden = key !== USAGE_KEY;
+      hideUsageTip();
       // 基础信息与模型用量只读、群聊设置即时写入：这几页没有保存栏；配置还没读到时配置页也没有可保存的内容
       $("saveBar").hidden = key === PERCEPTION_KEY || key === BOTINFO_KEY || key === USAGE_KEY ||
         (key !== MODELS_KEY && !configRendered());
@@ -5430,6 +5596,442 @@
       applyBotInfoToNav(data);
     }
 
+    // ---------- 模型用量：数字怎么写 ----------
+
+    const EMPTY_USAGE = { calls: 0, failures: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+
+    function sumUsage(rows) {
+      const sum = Object.assign({}, EMPTY_USAGE);
+      for (const row of rows)
+        for (const key of Object.keys(sum)) sum[key] += row[key];
+      return sum;
+    }
+
+    function countText(value) {
+      return value.toLocaleString("en-US");
+    }
+
+    // 一万以上用“万”并留一位小数，不到一万写原数
+    function shortCountText(value) {
+      if (value < 10000) return countText(value);
+      return (value / 10000).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "万";
+    }
+
+    function hitRateText(usage) {
+      if (usage.input_tokens === 0) return "—";
+      return (usage.cached_input_tokens / usage.input_tokens * 100).toFixed(1) + "%";
+    }
+
+    // ---------- 模型用量：图 ----------
+    // 每张图是一个函数：给数据与宽度，还一个 SVG。SVG 的坐标就是屏幕像素，宽度变了重画一张
+
+    const USAGE_COLUMN_CHART = { height: 200, left: 56, right: 8, top: 10, bottom: 26, tickCount: 4 };
+    const USAGE_COLUMN = { maxWidth: 24, bandShare: 0.7 };
+    const USAGE_DATE_LABEL = { spacing: 52, halfWidth: 17 }; // 横轴日期至少隔这么远；半个标签的宽度
+    const USAGE_BAR_CHART = { rowHeight: 30, thickness: 13, maxRows: 12, labelShare: 0.4, labelGap: 10, rateWidth: 54 };
+    const USAGE_MARK = { radius: 4, gap: 2, minLength: 2 }; // 圆角、两段之间的缝、非 0 时至少画多长
+    const USAGE_POINT_RADIUS = 4;
+    const USAGE_WEEKLY_ABOVE_DAYS = 90;
+    const DAYS_PER_WEEK = 7;
+
+    function svgNode(name, attributes, text) {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [key, value] of Object.entries(attributes || {})) node.setAttribute(key, value);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function chartSvg(width, height, description) {
+      return svgNode("svg", { width: width, height: height, role: "img", "aria-label": description });
+    }
+
+    // 坐标轴的刻度：步长取 1、2、2.5、5 乘以 10 的幂，最后一格盖过最大值
+    function axisTicks(maxValue, count) {
+      const roughStep = Math.max(10, maxValue / count); // 步长不小于 10：刻度都是整数
+      const power = Math.pow(10, Math.floor(Math.log10(roughStep)));
+      const step = [1, 2, 2.5, 5, 10].map((factor) => factor * power).find((value) => value >= roughStep);
+      const ticks = [];
+      for (let index = 0; index * step < maxValue + step; index++) ticks.push(index * step);
+      return ticks;
+    }
+
+    function axisTokensText(value) {
+      return value < 10000 ? countText(value) : countText(value / 10000) + "万";
+    }
+
+    // 只有上面（竖柱的数据一端）或右面（横条的数据一端）是圆角，贴着基线的一端是直的
+    function roundedTopPath(x, y, width, height) {
+      const radius = Math.min(USAGE_MARK.radius, width / 2, height);
+      return "M" + x + "," + (y + height) + "v" + (radius - height) +
+        "a" + radius + "," + radius + " 0 0 1 " + radius + "," + -radius + "h" + (width - 2 * radius) +
+        "a" + radius + "," + radius + " 0 0 1 " + radius + "," + radius + "v" + (height - radius) + "z";
+    }
+
+    function roundedRightPath(x, y, width, height) {
+      const radius = Math.min(USAGE_MARK.radius, height / 2, width);
+      return "M" + x + "," + y + "h" + (width - radius) +
+        "a" + radius + "," + radius + " 0 0 1 " + radius + "," + radius + "v" + (height - 2 * radius) +
+        "a" + radius + "," + radius + " 0 0 1 " + -radius + "," + radius + "h" + (radius - width) + "z";
+    }
+
+    // 一根柱（条）分成命中、未命中两段，各多长。两段都放得下时中间让出一道缝，缝从未命中那段里扣
+    function stackLengths(usage, totalLength, allowGap) {
+      const cached = totalLength * usage.cached_input_tokens / usage.input_tokens;
+      const uncached = totalLength - cached;
+      const gap = allowGap && cached >= 1 && uncached > 2 * USAGE_MARK.gap ? USAGE_MARK.gap : 0;
+      return { cached: cached, gap: gap, uncached: uncached - gap };
+    }
+
+    // 从左到右每一天（或每一周）占一格，柱状图与折线图共用
+    function dateBands(count, width) {
+      const plotWidth = width - USAGE_COLUMN_CHART.left - USAGE_COLUMN_CHART.right;
+      const bandWidth = plotWidth / count;
+      return {
+        width: bandWidth,
+        start: (index) => USAGE_COLUMN_CHART.left + index * bandWidth,
+        center: (index) => USAGE_COLUMN_CHART.left + (index + 0.5) * bandWidth,
+        // 点在图的左右留白上时算最近的一格
+        indexAt: (x) => Math.max(0, Math.min(count - 1, Math.floor((x - USAGE_COLUMN_CHART.left) / bandWidth)))
+      };
+    }
+
+    function drawValueAxis(svg, width, ticks, tickText, yOf) {
+      for (const tick of ticks) {
+        const y = yOf(tick);
+        svg.append(
+          svgNode("line", { class: tick === 0 ? "usage-base-line" : "usage-grid-line",
+            x1: USAGE_COLUMN_CHART.left, x2: width - USAGE_COLUMN_CHART.right, y1: y, y2: y }),
+          svgNode("text", { class: "usage-axis-text", x: USAGE_COLUMN_CHART.left - 8, y: y + 4, "text-anchor": "end" },
+            tickText(tick)));
+      }
+    }
+
+    // 横轴日期隔几格写一个，从最后一格往前数，最近的那天总写得出来
+    function drawDateAxis(svg, width, rows, bands) {
+      const every = Math.ceil(USAGE_DATE_LABEL.spacing / bands.width);
+      for (let index = rows.length - 1; index >= 0; index -= every) {
+        const x = Math.min(bands.center(index), width - USAGE_DATE_LABEL.halfWidth);
+        svg.appendChild(svgNode("text", { class: "usage-axis-text", x: x, y: USAGE_COLUMN_CHART.height - 6,
+          "text-anchor": "middle" }, rows[index].date.slice("YYYY-".length)));
+      }
+    }
+
+    function tokenColumnChart(rows, width, description) {
+      const { height, top, bottom, tickCount } = USAGE_COLUMN_CHART;
+      const svg = chartSvg(width, height, description);
+      const bands = dateBands(rows.length, width);
+      const ticks = axisTicks(Math.max(...rows.map((row) => row.input_tokens)), tickCount);
+      const baseline = height - bottom;
+      const lengthOf = (value) => value / ticks[ticks.length - 1] * (baseline - top);
+      const active = svgNode("rect", { class: "usage-active-band", y: top, width: bands.width,
+        height: baseline - top, visibility: "hidden" });
+      svg.appendChild(active);
+      drawValueAxis(svg, width, ticks, axisTokensText, (value) => baseline - lengthOf(value));
+      drawDateAxis(svg, width, rows, bands);
+
+      const columnWidth = Math.min(USAGE_COLUMN.maxWidth, bands.width * USAGE_COLUMN.bandShare);
+      rows.forEach((row, index) => {
+        if (row.input_tokens === 0) return;
+        const total = Math.max(USAGE_MARK.minLength, lengthOf(row.input_tokens));
+        const parts = stackLengths(row, total, columnWidth > 2 * USAGE_MARK.gap);
+        const x = bands.center(index) - columnWidth / 2;
+        const cachedTop = baseline - parts.cached;
+        if (parts.uncached > 0) {
+          svg.appendChild(svgNode("path", { class: "usage-fill-uncached",
+            d: roundedTopPath(x, baseline - total, columnWidth, parts.uncached) }));
+          svg.appendChild(svgNode("rect", { class: "usage-fill-cached",
+            x: x, y: cachedTop, width: columnWidth, height: parts.cached }));
+        } else {
+          svg.appendChild(svgNode("path", { class: "usage-fill-cached",
+            d: roundedTopPath(x, cachedTop, columnWidth, parts.cached) }));
+        }
+      });
+      bindUsageTip(svg, rows, (x) => bands.indexAt(x), active,
+        (index) => active.setAttribute("x", bands.start(index)));
+      return svg;
+    }
+
+    // 输入为 0 的日子没有命中率：不画点，线在那里断开
+    function rateSegments(rows, pointOf) {
+      const segments = [];
+      let current = [];
+      rows.forEach((row, index) => {
+        if (row.input_tokens > 0) {
+          current.push(pointOf(row, index));
+        } else if (current.length > 0) {
+          segments.push(current);
+          current = [];
+        }
+      });
+      if (current.length > 0) segments.push(current);
+      return segments;
+    }
+
+    function rateLineChart(rows, width, description) {
+      const { height, top, bottom } = USAGE_COLUMN_CHART;
+      const svg = chartSvg(width, height, description);
+      const bands = dateBands(rows.length, width);
+      const baseline = height - bottom;
+      const yOf = (percent) => baseline - percent / 100 * (baseline - top);
+      const pointOf = (row, index) => ({ x: bands.center(index),
+        y: yOf(row.cached_input_tokens / row.input_tokens * 100) });
+      drawValueAxis(svg, width, [0, 25, 50, 75, 100], (percent) => percent + "%", yOf);
+      drawDateAxis(svg, width, rows, bands);
+
+      const active = svgNode("line", { class: "usage-active-line", y1: top, y2: baseline, visibility: "hidden" });
+      svg.appendChild(active);
+      const pointsFit = bands.width >= 4 * USAGE_POINT_RADIUS;
+      for (const segment of rateSegments(rows, pointOf)) {
+        svg.appendChild(svgNode("polyline", { class: "usage-rate-line",
+          points: segment.map((point) => point.x + "," + point.y).join(" ") }));
+        // 前后都断开的单独一天连不成线，点再密也要画出来
+        if (pointsFit || segment.length === 1)
+          for (const point of segment)
+            svg.appendChild(svgNode("circle", { class: "usage-fill-cached", cx: point.x, cy: point.y, r: USAGE_POINT_RADIUS }));
+      }
+      bindUsageTip(svg, rows, (x) => bands.indexAt(x), active, (index) => {
+        active.setAttribute("x1", bands.center(index));
+        active.setAttribute("x2", bands.center(index));
+      });
+      return svg;
+    }
+
+    // 放不下时从中间省略：模型名往往是末尾那几个字符不同
+    function fitChartText(text, maxWidth, measure) {
+      if (measure(text) <= maxWidth) return text;
+      let kept = text.length - 1;
+      const shortened = () => text.slice(0, Math.ceil(kept / 2)) + "…" + text.slice(text.length - Math.floor(kept / 2));
+      while (kept > 2 && measure(shortened()) > maxWidth) kept--;
+      return shortened();
+    }
+
+    function chartTextMeasure() {
+      const context = document.createElement("canvas").getContext("2d");
+      context.font = "12px " + getComputedStyle(document.body).fontFamily;
+      return (text) => context.measureText(text).width;
+    }
+
+    function shareBarChart(rows, width, description) {
+      const { rowHeight, thickness, labelShare, labelGap, rateWidth } = USAGE_BAR_CHART;
+      const svg = chartSvg(width, rows.length * rowHeight, description);
+      const measure = chartTextMeasure();
+      const labels = rows.map((row) => fitChartText(row.name, width * labelShare, measure));
+      const left = Math.ceil(Math.max(...labels.map(measure))) + labelGap;
+      const longest = Math.max(...rows.map((row) => row.input_tokens));
+      const lengthOf = (value) => value / longest * (width - left - rateWidth);
+      const active = svgNode("rect", { class: "usage-active-band", width: width, height: rowHeight, visibility: "hidden" });
+      svg.appendChild(active);
+
+      rows.forEach((row, index) => {
+        const middle = (index + 0.5) * rowHeight;
+        const y = middle - thickness / 2;
+        const total = Math.max(USAGE_MARK.minLength, lengthOf(row.input_tokens));
+        const parts = stackLengths(row, total, true);
+        svg.appendChild(svgNode("text", { x: left - labelGap, y: middle + 4, "text-anchor": "end" }, labels[index]));
+        if (parts.uncached > 0) {
+          svg.appendChild(svgNode("rect", { class: "usage-fill-cached",
+            x: left, y: y, width: parts.cached, height: thickness }));
+          svg.appendChild(svgNode("path", { class: "usage-fill-uncached",
+            d: roundedRightPath(left + parts.cached + parts.gap, y, parts.uncached, thickness) }));
+        } else {
+          svg.appendChild(svgNode("path", { class: "usage-fill-cached",
+            d: roundedRightPath(left, y, parts.cached, thickness) }));
+        }
+        svg.appendChild(svgNode("text", { x: left + total + 8, y: middle + 4 }, hitRateText(row)));
+      });
+      svg.appendChild(svgNode("line", { class: "usage-base-line", x1: left, x2: left, y1: 0, y2: rows.length * rowHeight }));
+      bindUsageTip(svg, rows, (x, y) => Math.max(0, Math.min(rows.length - 1, Math.floor(y / rowHeight))), active,
+        (index) => active.setAttribute("y", index * rowHeight));
+      return svg;
+    }
+
+    // ---------- 模型用量：悬停提示 ----------
+
+    function hideUsageTip() {
+      $("usageTip").hidden = true;
+      for (const mark of document.querySelectorAll("#usageBody .usage-active-band, #usageBody .usage-active-line"))
+        mark.setAttribute("visibility", "hidden");
+    }
+
+    function fillUsageTip(row) {
+      const title = document.createElement("div");
+      title.className = "usage-tip-title";
+      title.textContent = row.tipTitle;
+      const list = document.createElement("dl");
+      for (const [name, value] of [
+        ["输入总量", countText(row.input_tokens)], ["命中量", countText(row.cached_input_tokens)],
+        ["命中率", hitRateText(row)], ["输出量", countText(row.output_tokens)],
+        ["调用次数", countText(row.calls)], ["失败次数", countText(row.failures)]]) {
+        const term = document.createElement("dt");
+        term.textContent = name;
+        const detail = document.createElement("dd");
+        detail.textContent = value;
+        list.append(term, detail);
+      }
+      $("usageTip").replaceChildren(title, list);
+    }
+
+    // 放在指针右下方；放不下就换到左边、上边，始终整个留在窗口里
+    function placeUsageTip(pointerX, pointerY) {
+      const tip = $("usageTip");
+      const offset = 14;
+      const margin = 8;
+      const box = tip.getBoundingClientRect();
+      const fitsRight = pointerX + offset + box.width + margin <= window.innerWidth;
+      const fitsBelow = pointerY + offset + box.height + margin <= window.innerHeight;
+      tip.style.left = Math.max(margin, fitsRight ? pointerX + offset : pointerX - offset - box.width) + "px";
+      tip.style.top = Math.max(margin, fitsBelow ? pointerY + offset : pointerY - offset - box.height) + "px";
+    }
+
+    // 整张图都是感应区：indexAt 把图内坐标换成第几格，细柱、短条不必正好点中
+    function bindUsageTip(svg, rows, indexAt, activeMark, moveActiveMark) {
+      const show = (event) => {
+        const box = svg.getBoundingClientRect();
+        const index = indexAt(event.clientX - box.left, event.clientY - box.top);
+        hideUsageTip();
+        moveActiveMark(index);
+        activeMark.setAttribute("visibility", "visible");
+        fillUsageTip(rows[index]);
+        $("usageTip").hidden = false;
+        placeUsageTip(event.clientX, event.clientY);
+      };
+      svg.addEventListener("pointermove", show);
+      svg.addEventListener("pointerdown", show);
+      // 手指抬起也算离开，但点按之后提示要留着，改由点别处或滚动收起
+      svg.addEventListener("pointerleave", (event) => {
+        if (event.pointerType !== "touch") hideUsageTip();
+      });
+    }
+
+    // ---------- 模型用量：页面各块 ----------
+
+    // 宽度变了才重画；页面藏着时宽度是 0，等显示出来再画
+    const usagePlotResizer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const width = Math.floor(entry.contentRect.width);
+        if (width === 0 || width === entry.target.drawnWidth) continue;
+        entry.target.drawnWidth = width;
+        hideUsageTip();
+        entry.target.replaceChildren(entry.target.drawChart(width));
+      }
+    });
+
+    function usageSectionCard(title, ...content) {
+      const heading = document.createElement("h2");
+      heading.className = "section-title";
+      heading.textContent = title;
+      const section = document.createElement("div");
+      section.className = "section";
+      section.append(heading, ...content);
+      const card = document.createElement("div");
+      card.className = "card";
+      card.appendChild(section);
+      return card;
+    }
+
+    function usageLegend() {
+      const legend = document.createElement("div");
+      legend.className = "usage-legend";
+      const cached = document.createElement("span");
+      cached.textContent = "命中缓存";
+      const uncached = document.createElement("span");
+      uncached.className = "is-uncached";
+      uncached.textContent = "未命中";
+      legend.append(cached, uncached);
+      return legend;
+    }
+
+    function usageChartCard(title, legend, drawChart) {
+      const plot = document.createElement("div");
+      plot.className = "usage-plot";
+      plot.drawChart = drawChart;
+      usagePlotResizer.observe(plot);
+      return legend ? usageSectionCard(title, legend, plot) : usageSectionCard(title, plot);
+    }
+
+    function usageTile(name, value, exact, note) {
+      const tile = document.createElement("div");
+      tile.className = "usage-tile";
+      tile.title = exact;
+      const nameLine = document.createElement("div");
+      nameLine.className = "usage-tile-name";
+      nameLine.textContent = name;
+      const valueText = document.createElement("span");
+      valueText.className = "usage-tile-value";
+      valueText.textContent = value;
+      tile.append(nameLine, valueText);
+      if (note) {
+        const noteText = document.createElement("span");
+        noteText.className = "usage-tile-note";
+        noteText.textContent = note;
+        tile.appendChild(noteText);
+      }
+      return tile;
+    }
+
+    function usageTiles(sum) {
+      const hitRate = usageTile("命中率", hitRateText(sum),
+        "命中 " + countText(sum.cached_input_tokens) + " ÷ 输入 " + countText(sum.input_tokens));
+      hitRate.classList.add("is-main");
+      const tiles = document.createElement("div");
+      tiles.className = "usage-tiles";
+      tiles.append(hitRate,
+        usageTile("输入总量", shortCountText(sum.input_tokens), countText(sum.input_tokens)),
+        usageTile("命中量", shortCountText(sum.cached_input_tokens), countText(sum.cached_input_tokens)),
+        usageTile("调用次数", shortCountText(sum.calls), countText(sum.calls), "失败 " + countText(sum.failures)));
+      return tiles;
+    }
+
+    // 每 7 天合成一行，从最后一天往前数：最近一周总是完整的，最早那一段可能不足 7 天
+    function mergeIntoWeeks(days) {
+      const weeks = [];
+      for (let end = days.length; end > 0; end -= DAYS_PER_WEEK) {
+        const week = days.slice(Math.max(0, end - DAYS_PER_WEEK), end);
+        const firstDate = week[0].date;
+        weeks.unshift(Object.assign(sumUsage(week),
+          { date: firstDate, tipTitle: firstDate + " 至 " + week[week.length - 1].date }));
+      }
+      return weeks;
+    }
+
+    function usageTrendCards(days, range) {
+      const weekly = days.length > USAGE_WEEKLY_ABOVE_DAYS;
+      const rows = weekly ? mergeIntoWeeks(days) : days.map((day) => Object.assign({ tipTitle: day.date }, day));
+      const unit = weekly ? "每周" : "每天";
+      const titleOf = (subject) => weekly ? subject + "（按周）" : "每天的" + subject;
+      return [
+        usageChartCard(titleOf("输入与命中"), usageLegend(), (width) => tokenColumnChart(rows, width,
+          range + "，" + unit + "的输入 token 数，分成命中缓存与未命中两段的柱状图")),
+        usageChartCard(titleOf("命中率"), null, (width) => rateLineChart(rows, width,
+          range + "，" + unit + "的提示词缓存命中率折线图，没有输入的日子断开"))
+      ];
+    }
+
+    // 服务端已按输入总量从大到小排好；太多时后面的合成一行
+    function shareRows(totals) {
+      const rows = totals.filter((total) => total.input_tokens > 0)
+        .map((total) => Object.assign({}, total, { name: total.name || "未标注" }));
+      const shown = rows.slice(0, USAGE_BAR_CHART.maxRows);
+      const rest = rows.slice(USAGE_BAR_CHART.maxRows);
+      if (rest.length > 0) shown.push(Object.assign(sumUsage(rest), { name: "其它", tipTitle: "其它 " + rest.length + " 项" }));
+      return shown.map((row) => Object.assign({ tipTitle: row.name }, row));
+    }
+
+    function usageShareCard(title, totals, range) {
+      const rows = shareRows(totals);
+      return usageChartCard(title, usageLegend(), (width) => shareBarChart(rows, width,
+        range + "，" + title + "分开的输入 token 数，分成命中缓存与未命中两段的条形图，末端是命中率"));
+    }
+
+    function usageCharts(data, range) {
+      const sum = sumUsage(data.by_date);
+      const blocks = [usageTiles(sum)];
+      if (sum.input_tokens === 0) return blocks; // 都没有带用量的返回：没有可画的
+      if (data.by_date.length > 1) blocks.push(...usageTrendCards(data.by_date, range));
+      blocks.push(usageShareCard("按用途", data.by_label, range), usageShareCard("按模型", data.by_model, range));
+      return blocks;
+    }
+
     // 单元格只放文字；行首的名字用 th，读屏逐格念时带得出是哪一行
     function usageCell(tag, text, scope) {
       const cell = document.createElement(tag);
@@ -5439,22 +6041,18 @@
     }
 
     function usageRow(name, total) {
-      const count = (value) => value.toLocaleString("en-US");
-      const hitRate = total.input_tokens === 0 ? "—"
-        : (total.cached_input_tokens / total.input_tokens * 100).toFixed(1) + "%";
       const row = document.createElement("tr");
       row.append(usageCell("th", name, "row"),
-        usageCell("td", hitRate),
-        usageCell("td", count(total.input_tokens)),
-        usageCell("td", count(total.cached_input_tokens)),
-        usageCell("td", count(total.output_tokens)),
-        usageCell("td", count(total.calls)),
-        usageCell("td", count(total.failures)));
+        usageCell("td", hitRateText(total)),
+        usageCell("td", countText(total.input_tokens)),
+        usageCell("td", countText(total.cached_input_tokens)),
+        usageCell("td", countText(total.output_tokens)),
+        usageCell("td", countText(total.calls)),
+        usageCell("td", countText(total.failures)));
       return row;
     }
 
-    function usageCard(title, nameHeading, totals) {
-      const sum = { calls: 0, failures: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+    function usageTableCard(title, nameHeading, totals) {
       const head = document.createElement("tr");
       // 命中率紧跟名字：手机上不用横向滚动就看得到
       for (const text of [nameHeading, "命中率", "输入总量", "命中量", "输出量", "调用次数", "失败次数"])
@@ -5462,12 +6060,9 @@
       const tableHead = document.createElement("thead");
       tableHead.appendChild(head);
       const tableBody = document.createElement("tbody");
-      for (const total of totals) {
-        tableBody.appendChild(usageRow(total.name || "未标注", total));
-        for (const key of Object.keys(sum)) sum[key] += total[key];
-      }
+      for (const total of totals) tableBody.appendChild(usageRow(total.name || "未标注", total));
       const tableFoot = document.createElement("tfoot");
-      tableFoot.appendChild(usageRow("合计", sum));
+      tableFoot.appendChild(usageRow("合计", sumUsage(totals)));
 
       const table = document.createElement("table");
       table.className = "usage-table";
@@ -5478,23 +6073,15 @@
       scroll.setAttribute("role", "region");
       scroll.setAttribute("aria-label", title);
       scroll.appendChild(table);
-
-      const heading = document.createElement("h2");
-      heading.className = "section-title";
-      heading.textContent = title;
-      const section = document.createElement("div");
-      section.className = "section";
-      section.append(heading, scroll);
-      const card = document.createElement("div");
-      card.className = "card";
-      card.appendChild(section);
-      return card;
+      return usageSectionCard(title, scroll);
     }
 
-    // “模型用量”页：数据来自 GET /api/usage，只有按用途、按模型的总体数
+    // “模型用量”页：数据来自 GET /api/usage，只有总体的数：每天、按用途、按模型
     async function loadUsage() {
       const body = $("usageBody");
       const days = $("usageDays").value;
+      usagePlotResizer.disconnect();
+      hideUsageTip();
       viewState(body, "正在读取……", { busy: true });
       let data;
       try {
@@ -5522,8 +6109,9 @@
       const note = document.createElement("p");
       note.className = "note";
       note.textContent = "统计时段：" + range + "，按机器人所在机器的日期计。";
-      body.replaceChildren(note, usageCard("按用途", "用途", data.by_label),
-        usageCard("按模型", "模型", data.by_model));
+      body.replaceChildren(note, ...usageCharts(data, range),
+        usageTableCard("按用途（明细）", "用途", data.by_label),
+        usageTableCard("按模型（明细）", "模型", data.by_model));
       body.removeAttribute("aria-busy");
     }
 
@@ -7230,6 +7818,14 @@
     $("perceptionRefresh").addEventListener("click", () => loadPerception());
     $("usageRefresh").addEventListener("click", () => loadUsage());
     $("usageDays").addEventListener("change", () => loadUsage());
+    // 点按留下的提示：点到图外、滚动或按 Esc 就收起
+    document.addEventListener("pointerdown", (event) => {
+      if (!event.target.closest(".usage-plot")) hideUsageTip();
+    });
+    window.addEventListener("scroll", hideUsageTip, { passive: true });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideUsageTip();
+    });
     $("addProvider").addEventListener("click", addProviderAndFocus);
     $("logout").addEventListener("click", async () => {
       refreshDirtyState();

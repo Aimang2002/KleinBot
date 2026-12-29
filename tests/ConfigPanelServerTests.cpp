@@ -1758,6 +1758,40 @@ TEST_F(PanelUsageTest, DaysAreCheckedAndIncludeToday)
     }
 }
 
+// 画趋势要每天都有一行：没有记录的日子补 0，时段之外的日子不进来
+TEST_F(PanelUsageTest, EveryDayInRangeHasARowInOrder)
+{
+    const std::int64_t today = now;
+    record("m1", "回复", 100, 40, 3);
+    record("m2", "看图", 20, 0, 1, false);
+    now = today - 2 * kDay;
+    record("m1", "回复", 7, 7, 1);
+    now = today - 3 * kDay;
+    record("m1", "回复", 9000, 0, 1);
+
+    const auto result = get("/api/usage?days=3");
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->status, 200);
+    const auto day = [today](int daysAgo, int calls, int failures, int input, int cached, int output)
+    {
+        return json{{"date", localDateIsoOf(static_cast<std::time_t>(today - daysAgo * kDay))},
+                    {"calls", calls},
+                    {"failures", failures},
+                    {"input_tokens", input},
+                    {"cached_input_tokens", cached},
+                    {"output_tokens", output}};
+    };
+    EXPECT_EQ(json::parse(result->body)["by_date"],
+              json::array({day(2, 1, 0, 7, 7, 1), day(1, 0, 0, 0, 0, 0), day(0, 2, 1, 120, 40, 4)}));
+
+    const auto single = get("/api/usage?days=1");
+    ASSERT_TRUE(single);
+    EXPECT_EQ(json::parse(single->body)["by_date"], json::array({day(0, 2, 1, 120, 40, 4)}));
+    const auto longest = get("/api/usage?days=365");
+    ASSERT_TRUE(longest);
+    EXPECT_EQ(json::parse(longest->body)["by_date"].size(), 365U);
+}
+
 TEST_F(PanelUsageTest, RequiresTheSameTokenAsOtherEndpoints)
 {
     record("m", "回复", 10, 0, 1);

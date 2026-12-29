@@ -18,10 +18,10 @@
 #include <string>
 #include <vector>
 
-// 一段日期内某个标签（或某个模型）的合计
+// 一段日期内某个标签（或某个模型、某一天）的合计
 struct ModelUsageTotal
 {
-    std::string name; // 标签或模型名；标签为空 = 调用方没标
+    std::string name; // 标签、模型名或日期，看按什么合计；标签为空 = 调用方没标
     std::int64_t calls = 0;
     std::int64_t failures = 0;
     std::int64_t input_tokens = 0;
@@ -49,6 +49,8 @@ public:
     // 首尾两天都算在内，日期写成 YYYY-MM-DD；按输入量从多到少
     std::vector<ModelUsageTotal> totalsByLabel(const std::string &firstDate, const std::string &lastDate);
     std::vector<ModelUsageTotal> totalsByModel(const std::string &firstDate, const std::string &lastDate);
+    // 按日期从早到晚；没有记录的日子不在里面
+    std::vector<ModelUsageTotal> totalsByDate(const std::string &firstDate, const std::string &lastDate);
 
     // 一个会话在 [from, until) 里按标签的合计。只能一次问一个会话、一段时间，返回里也不带会话标识：
     // 谁能问哪个会话由调用方用代码定死，这里不给“全部会话”的查法。标识为空时一律返回空

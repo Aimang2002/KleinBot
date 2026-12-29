@@ -20,6 +20,7 @@
 #include <chrono>
 #include <ctime>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -385,24 +386,48 @@ std::optional<int> usageDaysOf(const httplib::Request &request)
     return days;
 }
 
-// 含今天在内最近 days 天的第一天。从今天正午往回数，夏令时那天差一小时也不会数错日期
-std::string firstUsageDate(std::time_t now, int days)
+// daysAgo 天前的日期，0 是今天。从今天正午往回数，夏令时那天差一小时也不会数错日期
+std::string dateBefore(std::time_t now, int daysAgo)
 {
     constexpr std::time_t kDaySeconds = 24 * 3600;
     const std::time_t noon = localDayStart(now) + kDaySeconds / 2;
-    return localDateIsoOf(noon - (days - 1) * kDaySeconds);
+    return localDateIsoOf(noon - daysAgo * kDaySeconds);
+}
+
+// nameKey：这一行的名字放在哪个键下（用途与模型是 name，日期是 date）
+json usageRow(const char *nameKey, const ModelUsageTotal &total)
+{
+    return {{nameKey, total.name},
+            {"calls", total.calls},
+            {"failures", total.failures},
+            {"input_tokens", total.input_tokens},
+            {"cached_input_tokens", total.cached_input_tokens},
+            {"output_tokens", total.output_tokens}};
 }
 
 json usageRows(const std::vector<ModelUsageTotal> &totals)
 {
     json rows = json::array();
     for (const ModelUsageTotal &total : totals)
-        rows.push_back({{"name", total.name},
-                        {"calls", total.calls},
-                        {"failures", total.failures},
-                        {"input_tokens", total.input_tokens},
-                        {"cached_input_tokens", total.cached_input_tokens},
-                        {"output_tokens", total.output_tokens}});
+        rows.push_back(usageRow("name", total));
+    return rows;
+}
+
+// 最近 days 天每天一行，从早到晚；没有记录的日子补 0，画趋势时才不会漏掉
+json usageRowsByDate(const std::vector<ModelUsageTotal> &recorded, std::time_t now, int days)
+{
+    std::map<std::string, ModelUsageTotal> byDate;
+    for (const ModelUsageTotal &total : recorded)
+        byDate[total.name] = total;
+
+    json rows = json::array();
+    for (int daysAgo = days - 1; daysAgo >= 0; --daysAgo)
+    {
+        const std::string date = dateBefore(now, daysAgo);
+        ModelUsageTotal &total = byDate[date];
+        total.name = date;
+        rows.push_back(usageRow("date", total));
+    }
     return rows;
 }
 }
@@ -597,7 +622,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         response.set_content(json({{"effects", effects}}).dump(), "application/json");
     });
 
-    // 模型用量：最近 days 天（默认 7，1–365，含今天）按用途、按模型的合计。只读按天累加的那张表，
+    // 模型用量：最近 days 天（默认 7，1–365，含今天）每天、按用途、按模型的合计。只读按天累加的那张表，
     // 没有会话标识
     server->Get("/api/usage", [usage](const httplib::Request &request, httplib::Response &response) {
         const std::optional<int> days = usageDaysOf(request);
@@ -615,11 +640,12 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
             return;
         }
         const std::time_t now = std::time(nullptr);
-        const std::string firstDate = firstUsageDate(now, *days);
-        const std::string lastDate = localDateIsoOf(now);
+        const std::string firstDate = dateBefore(now, *days - 1);
+        const std::string lastDate = dateBefore(now, 0);
         const json body = {{"days", *days},
                            {"first_date", firstDate},
                            {"last_date", lastDate},
+                           {"by_date", usageRowsByDate(usage->totalsByDate(firstDate, lastDate), now, *days)},
                            {"by_label", usageRows(usage->totalsByLabel(firstDate, lastDate))},
                            {"by_model", usageRows(usage->totalsByModel(firstDate, lastDate))}};
         response.set_content(body.dump(), "application/json");

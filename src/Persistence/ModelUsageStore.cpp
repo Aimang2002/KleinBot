@@ -60,6 +60,11 @@ constexpr const char *kTotalsByModel =
     "FROM model_usage WHERE local_date BETWEEN ? AND ? "
     "GROUP BY model ORDER BY SUM(input_tokens) DESC, SUM(calls) DESC, model;";
 
+constexpr const char *kTotalsByDate =
+    "SELECT local_date, SUM(calls), SUM(failures), SUM(input_tokens), SUM(cached_input_tokens), SUM(output_tokens) "
+    "FROM model_usage WHERE local_date BETWEEN ? AND ? "
+    "GROUP BY local_date ORDER BY local_date;";
+
 constexpr const char *kConversationTotals =
     "SELECT label, COUNT(*), SUM(ok=0), SUM(input_tokens), SUM(cached_input_tokens), SUM(output_tokens) "
     "FROM model_calls WHERE conversation_id=? AND called_at>=? AND called_at<? "
@@ -188,6 +193,12 @@ std::vector<ModelUsageTotal> ModelUsageStore::totalsByModel(const std::string &f
                                                             const std::string &lastDate)
 {
     return readTotals(kTotalsByModel, firstDate, lastDate);
+}
+
+std::vector<ModelUsageTotal> ModelUsageStore::totalsByDate(const std::string &firstDate,
+                                                           const std::string &lastDate)
+{
+    return readTotals(kTotalsByDate, firstDate, lastDate);
 }
 
 std::vector<ModelUsageTotal> ModelUsageStore::readTotals(const char *sql, const std::string &firstDate,
