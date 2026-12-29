@@ -4,6 +4,7 @@
 #include "../ComputerStatus/ComputerStatus.h"
 #include "../Command/CommandRegistry.h"
 #include "../UserSession/UserSessionService.h"
+#include "../Port/Conversation.h"
 #include "../Port/MessageSenderPort.h"
 #include "../Port/InboundMessage.h"
 #include "../Port/OutboundMessage.h"
@@ -77,6 +78,8 @@ public:
 	// 各一行并入本轮尾注。cards 由组合根持有、须比本对象活得久；启动线程前设置一次
 	void setPersonCards(class PersonCards *cards) { this->personCards = cards; }
 	void setGroupCards(class GroupCards *cards) { this->groupCards = cards; }
+	// 会话标识的写法（Port/Conversation.h）：给用量统计标明每次回复属于哪个会话。同样启动线程前设置一次
+	void setConversationIdOf(ConversationIdOf conversationIdOf) { this->conversationIdOf = std::move(conversationIdOf); }
 
 	// 这条消息会不会被当作 #命令 处理（只匹配不执行）。组合根据此把命令消息排除在
 	// 群内容缓冲与话题会话之外——命令往来是协议层对话，不是群聊内容（2026-10-28 修复：
@@ -133,6 +136,7 @@ private:
     affect::KnowledgeLedger *knowledgeLedger = nullptr;    // 可空：取用（ADR-029）
     class PersonCards *personCards = nullptr;              // 可空：人物卡（ADR-032）
     class GroupCards *groupCards = nullptr;                // 可空：群卡（ADR-036）
+    ConversationIdOf conversationIdOf = noConversationId;
     // 可空：群资产库（ADR-019）。群聊的当前图片进这里（24h），不进发送者个人库；
     // 工具经 ToolContext.shared_scope_id 先查它
     ImageAssetStore *sharedAssets = nullptr;

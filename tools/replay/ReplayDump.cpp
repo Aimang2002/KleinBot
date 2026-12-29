@@ -212,14 +212,14 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
         service.setTools(&tools, {KleinWebSearchToolName, KleinWebFetchToolName});
     service.setSubmitTurn([](std::uint64_t) {});
     service.setOutboundRecorder([](std::uint64_t, const OutboundMessage &, const std::string &) {});
-    service.setWorker([](const std::string &, const std::string &) { return std::string{}; });
+    service.setWorker([](const std::string &, const std::string &, const std::string &) { return std::string{}; });
     service.setDeployerFacts(&facts);
     service.setKnowledgeLedger(&ledger);
     service.setPersonCards(&personCards);
     service.setGroupCards(&groupCardStore.cards);
     service.setMainAgent([&chat, managerId = bot.managerId](const std::string &systemNote,
                                                             const std::vector<ChatMessage> &history,
-                                                            const std::vector<std::string> &toolSchemas)
+                                                            const std::vector<std::string> &toolSchemas, const std::string &)
                          { return chat.requestInCharacter(managerId, systemNote, history, toolSchemas); });
 
     // ---- 把现场喂进去 ----

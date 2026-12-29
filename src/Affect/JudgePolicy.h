@@ -40,8 +40,9 @@ public:
         Worker worker;
         std::string modelLabel; // 模型名，不含端点/密钥
     };
-    // 每次决策开头调用一次，按当前配置（affect.judge_model、models.worker、注册表）解析
-    using TargetResolver = std::function<Target()>;
+    // 每次决策开头调用一次，按当前配置（affect.judge_model、models.worker、注册表）解析。
+    // groupId 是这次决策所在的群，只用来给用量统计标明会话；只问模型名时是 0
+    using TargetResolver = std::function<Target(std::uint64_t groupId)>;
     // 部署者文件来源（经历层 E0/E1）：返回 source/facts.md、source/soul.md 原文，每次决策调用一次
     using FactsSource = std::function<std::string()>;
     static constexpr int kJudgeCallsPerHour = 30; // 资源护栏：每群每小时（滚动窗口）

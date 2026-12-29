@@ -62,6 +62,7 @@
 #include "../../Library/nlohmann/json_fwd.hpp"
 #include "../Port/ChatRequest.h"
 #include "../Port/ChatResponse.h"
+#include "../Port/Conversation.h"
 #include "../Port/MessageSenderPort.h"
 
 #include <cstddef>
@@ -130,14 +131,17 @@ class EngagementService
 {
 public:
     // 主模型会话轮 seam（组合根适配 ChatService::requestInCharacter——人格
-    // system + 调用方 history/tools，单次请求不落库；测试注入 fake）
+    // system + 调用方 history/tools，单次请求不落库；测试注入 fake）。
+    // conversationId（下面的 Worker 同）是这个群的会话标识，只给用量统计用，不进请求
     using MainAgent = std::function<ChatResponse(const std::string &systemNote,
                                                  const std::vector<ChatMessage> &history,
-                                                 const std::vector<std::string> &toolSchemas)>;
+                                                 const std::vector<std::string> &toolSchemas,
+                                                 const std::string &conversationId)>;
     // 杂务模型 seam（组合根适配 ChatService::buildOnceWith——上下文压缩、
     // 情绪基调等后台苦力任务；空/失败返回空串）
     using Worker = std::function<std::string(const std::string &systemPrompt,
-                                             const std::string &userPrompt)>;
+                                             const std::string &userPrompt,
+                                             const std::string &conversationId)>;
     // 任务提交 seam（组合根适配 KeyedTaskScheduler::submit，按群占 lane；
     // 同群串行、不阻塞 worker/polling 线程；测试注入同步执行器）
     using Submit = std::function<void(std::uint64_t groupId)>;
@@ -164,6 +168,8 @@ public:
     //（组合根适配 requestInCharacter(..., serviceContract=false)）。可空 = 用 mainAgent
     void setPlannedAgent(MainAgent plannedAgent) { this->plannedAgent = std::move(plannedAgent); }
     void setWorker(Worker worker) { this->worker = std::move(worker); }
+    // 会话标识的写法（Port/Conversation.h）；启动线程前设置一次
+    void setConversationIdOf(ConversationIdOf conversationIdOf) { this->conversationIdOf = std::move(conversationIdOf); }
     void setSubmitTurn(Submit submitTurn) { this->submitTurn = std::move(submitTurn); }
     void setMemberProvider(MemberProvider memberProvider)
     {
@@ -310,6 +316,7 @@ private:
     MainAgent mainAgent;
     MainAgent plannedAgent;
     Worker worker;
+    ConversationIdOf conversationIdOf = noConversationId;
     Submit submitTurn;
     MemberProvider memberProvider;
     OutboundRecorder outboundRecorder;

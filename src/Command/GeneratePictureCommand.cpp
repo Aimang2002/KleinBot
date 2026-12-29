@@ -24,7 +24,10 @@ CommandResult GeneratePictureCommand::execute(const CommandContext &ctx)
         return {TextMessage{"提示词为空！"}};
     }
 
-    auto response = dock.RequestDraw(currentEndpoint(model), prompt, "生图命令");
+    const std::string conversationId = ctx.message_type == "group"
+                                           ? conversationIdOf(ConversationKind::Multi, ctx.group_id)
+                                           : conversationIdOf(ConversationKind::Direct, ctx.user_id);
+    auto response = dock.RequestDraw(currentEndpoint(model), prompt, "生图命令", conversationId);
 
     if (response.code >= 400)
     {

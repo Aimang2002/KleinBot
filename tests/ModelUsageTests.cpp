@@ -3,6 +3,8 @@
 #include "MessageFixture.h"
 #include "ModelApiCaller/Dock.hpp"
 #include "Persistence/ModelUsageStore.h"
+#include "Tool/GenerateImageTool.h"
+#include "Tool/Tool.h"
 #include "utils/LocalDate.h"
 
 #include <cstdint>
@@ -18,7 +20,8 @@
 #include <utility>
 #include <vector>
 
-// 模型用量：Dock 每次调用报一次，ModelUsageStore 按日期、模型、标签累加；记录出错不影响调用
+// 模型用量：Dock 每次调用报一次，ModelUsageStore 按日期、模型、标签累加，另按次留带会话标识的明细；
+// 记录出错不影响调用
 
 namespace
 {
@@ -134,6 +137,37 @@ ModelUsage usageOf(const std::string &model, const std::string &label, int input
     return usage;
 }
 
+ModelUsage usageIn(const std::string &conversation, const std::string &label, int inputTokens, bool ok = true)
+{
+    ModelUsage usage = usageOf("m", label, inputTokens, inputTokens / 2, 1, ok);
+    usage.conversation_id = conversation;
+    return usage;
+}
+
+// 测试用的会话标识写法：看得出是哪一种、哪个号码
+std::string testConversationId(ConversationKind kind, std::uint64_t number)
+{
+    return (kind == ConversationKind::Multi ? "多人-" : "一对一-") + std::to_string(number);
+}
+
+// 记下执行时拿到的会话标识
+class ConversationRecordingTool final : public Tool
+{
+public:
+    explicit ConversationRecordingTool(std::vector<std::string> &seen) : seen(seen) {}
+    std::string name() const override { return "record_conversation"; }
+    std::string description() const override { return "记下会话"; }
+    std::string parametersSchema() const override { return R"({"type":"object","properties":{}})"; }
+    ToolResult execute(const std::string &, const ToolContext &context) override
+    {
+        seen.push_back(context.conversation_id);
+        return {"好", {}, {}};
+    }
+
+private:
+    std::vector<std::string> &seen;
+};
+
 void expectTotal(const ModelUsageTotal &total, const std::string &name, std::int64_t calls, std::int64_t failures,
                  std::int64_t inputTokens, std::int64_t cachedTokens, std::int64_t outputTokens)
 {
@@ -168,9 +202,11 @@ TEST(ModelUsageReportTest, EveryKindOfCallReportsItsModelLabelAndTokens)
     RecordingUsageReporter reporter;
     fixture.dock.setUsageReporter(&reporter);
 
-    fixture.dock.RequestChat(fixture.model, "chat-model", labelled("甲"));
-    fixture.dock.RequestVision(fixture.model, "vision-model", "看图", "aGVsbG8=", "乙");
-    fixture.dock.RequestDraw(fixture.model, "draw-model", "画图", "丙");
+    ChatRequest inConversation = labelled("甲");
+    inConversation.conversation_id = "会话一";
+    fixture.dock.RequestChat(fixture.model, "chat-model", inConversation);
+    fixture.dock.RequestVision(fixture.model, "vision-model", "看图", "aGVsbG8=", "乙", "会话二");
+    fixture.dock.RequestDraw(fixture.model, "draw-model", "画图", "丙", "会话三");
     fixture.dock.RequestChat(fixture.model, "chat-model", ChatRequest{});
 
     ASSERT_EQ(reporter.usages.size(), 4U);
@@ -188,6 +224,10 @@ TEST(ModelUsageReportTest, EveryKindOfCallReportsItsModelLabelAndTokens)
     EXPECT_EQ(reporter.usages[2].input_tokens, 100);
     EXPECT_EQ(reporter.usages[2].cached_input_tokens, 0);
     EXPECT_EQ(reporter.usages[3].label, "") << "没标的也要报";
+    EXPECT_EQ(reporter.usages[0].conversation_id, "会话一");
+    EXPECT_EQ(reporter.usages[1].conversation_id, "会话二");
+    EXPECT_EQ(reporter.usages[2].conversation_id, "会话三");
+    EXPECT_EQ(reporter.usages[3].conversation_id, "");
 }
 
 TEST(ModelUsageReportTest, EndpointCallsReportOnceWithTheirLabel)
@@ -201,13 +241,15 @@ TEST(ModelUsageReportTest, EndpointCallsReportOnceWithTheirLabel)
     endpoint.apiStandard = "Fake";
 
     fixture.dock.RequestChat(endpoint, labelled("甲"));
-    fixture.dock.RequestVision(endpoint, "看图", "aGVsbG8=", "乙");
-    fixture.dock.RequestDraw(endpoint, "画图", "丙");
+    fixture.dock.RequestVision(endpoint, "看图", "aGVsbG8=", "乙", "会话二");
+    fixture.dock.RequestDraw(endpoint, "画图", "丙", "会话三");
 
     ASSERT_EQ(reporter.usages.size(), 3U);
     EXPECT_EQ(reporter.usages[0].label, "甲");
     EXPECT_EQ(reporter.usages[1].label, "乙");
     EXPECT_EQ(reporter.usages[2].label, "丙");
+    EXPECT_EQ(reporter.usages[1].conversation_id, "会话二");
+    EXPECT_EQ(reporter.usages[2].conversation_id, "会话三");
     for (const ModelUsage &usage : reporter.usages)
         EXPECT_EQ(usage.model, "endpoint-model");
 }
@@ -320,11 +362,13 @@ TEST(ModelUsageStoreTest, ConcurrentCallsAreAllCounted)
         threads.emplace_back(
             [&, index]
             {
-                const std::string label = index % 2 == 0 ? "偶" : "奇";
+                ChatRequest request = labelled(index % 2 == 0 ? "偶" : "奇");
+                request.conversation_id = request.usage_label;
                 for (int call = 0; call < kCallsPerThread; ++call)
                 {
-                    fixture.dock.RequestChat(fixture.model, "m", labelled(label));
+                    fixture.dock.RequestChat(fixture.model, "m", request);
                     store.totalsByLabel(firstDate, lastDate);
+                    store.pruneCalls();
                 }
             });
     for (std::thread &thread : threads)
@@ -336,6 +380,70 @@ TEST(ModelUsageStoreTest, ConcurrentCallsAreAllCounted)
     expectTotal(byModel[0], "m", kCalls, 0, kCalls * 10, kCalls * 4, kCalls);
     for (const ModelUsageTotal &total : store.totalsByLabel(firstDate, lastDate))
         EXPECT_EQ(total.calls, kCalls / 2) << total.name;
+    for (const char *conversation : {"偶", "奇"})
+    {
+        const std::int64_t now = std::time(nullptr);
+        const std::vector<ModelUsageTotal> totals = store.conversationTotals(conversation, now - kDay, now + kDay);
+        ASSERT_EQ(totals.size(), 1U) << conversation;
+        EXPECT_EQ(totals[0].calls, kCalls / 2) << conversation;
+    }
+}
+
+// 以后按“谁在问”限定范围，靠的就是这里：只给所问会话、所问时间段的数
+TEST(ModelUsageStoreTest, ConversationTotalsNeverIncludeOtherConversationsOrTimes)
+{
+    TempDatabase database;
+    std::int64_t now = 1'800'000'000;
+    ModelUsageStore store(database.path(), [&now] { return now; });
+    store.report(usageIn("甲", "回复", 100));
+    now += 10;
+    store.report(usageIn("甲", "回复", 20));
+    store.report(usageIn("甲", "回复", 0, false));
+    store.report(usageIn("甲", "看图", 6));
+    store.report(usageIn("乙", "回复", 7000));
+    store.report(usageIn("", "整理", 90000));
+    now += 10;
+    store.report(usageIn("甲", "回复", 500));
+
+    const std::vector<ModelUsageTotal> middle = store.conversationTotals("甲", now - 10, now);
+    ASSERT_EQ(middle.size(), 2U) << "起点那一刻算，终点那一刻不算";
+    expectTotal(middle[0], "回复", 2, 1, 20, 10, 2);
+    expectTotal(middle[1], "看图", 1, 0, 6, 3, 1);
+
+    const std::vector<ModelUsageTotal> all = store.conversationTotals("甲", 0, now + 1);
+    ASSERT_EQ(all.size(), 2U);
+    expectTotal(all[0], "回复", 4, 1, 620, 310, 4);
+
+    ASSERT_EQ(store.conversationTotals("乙", 0, now + 1).size(), 1U);
+    expectTotal(store.conversationTotals("乙", 0, now + 1)[0], "回复", 1, 0, 7000, 3500, 1);
+    EXPECT_TRUE(store.conversationTotals("", 0, now + 1).empty()) << "没有标识的调用谁也查不到";
+    for (const char *guess : {"%", "_", "丙", "甲' OR '1'='1"})
+        EXPECT_TRUE(store.conversationTotals(guess, 0, now + 1).empty()) << guess;
+}
+
+TEST(ModelUsageStoreTest, PruningDropsOldCallsAndKeepsDailyTotals)
+{
+    TempDatabase database;
+    const std::int64_t start = 1'800'000'000;
+    std::int64_t now = start;
+    ModelUsageStore store(database.path(), [&now] { return now; });
+    store.report(usageIn("甲", "回复", 100));
+    now = start + 1;
+    store.report(usageIn("甲", "回复", 20));
+
+    now = start + ModelUsageStore::kCallKeepSeconds;
+    EXPECT_EQ(store.pruneCalls(), 0U) << "正好满期的还留着";
+    now += 1;
+    EXPECT_EQ(store.pruneCalls(), 1U);
+    const std::vector<ModelUsageTotal> left = store.conversationTotals("甲", 0, now + 1);
+    ASSERT_EQ(left.size(), 1U);
+    expectTotal(left[0], "回复", 1, 0, 20, 10, 1);
+
+    now += 30 * kDay;
+    EXPECT_EQ(store.pruneCalls(), 1U);
+    const std::vector<ModelUsageTotal> daily = store.totalsByLabel(localDateIsoOf(start), localDateIsoOf(start + 1));
+    ASSERT_EQ(daily.size(), 1U);
+    expectTotal(daily[0], "回复", 2, 0, 120, 60, 2);
 }
 
 TEST(ModelUsageStoreTest, UnusableDatabaseLeavesTheCallAlone)
@@ -362,6 +470,24 @@ TEST(ModelUsageStoreTest, UnusableDatabaseLeavesTheCallAlone)
     fixture.dock.setUsageReporter(&broken);
     EXPECT_EQ(fixture.dock.RequestChat(fixture.model, "m", labelled("甲")).content, "好");
     EXPECT_TRUE(broken.totalsByModel("2026-01-01", "2026-12-31").empty());
+    EXPECT_TRUE(broken.conversationTotals("甲", 0, std::time(nullptr) + 1).empty());
+    EXPECT_EQ(broken.pruneCalls(), 0U);
+}
+
+// 两张表一起记：明细写不进时，按天的也不加，免得两边对不上
+TEST(ModelUsageStoreTest, BothTablesAreWrittenOrNeither)
+{
+    TempDatabase database;
+    ModelUsageStore store(database.path());
+    ASSERT_TRUE(store.isOpen());
+    sqlite3 *other = nullptr;
+    ASSERT_EQ(sqlite3_open(database.path().c_str(), &other), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(other, "DROP TABLE model_calls;", nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close(other);
+
+    store.report(usageIn("甲", "回复", 100));
+
+    EXPECT_TRUE(store.totalsByLabel("0000-01-01", "9999-12-31").empty());
 }
 
 // ---------- 对话编排带的标签 ----------
@@ -424,4 +550,88 @@ TEST(ModelUsageLabelTest, OtherChatServiceCallsPassTheCallersLabelThrough)
     for (const ChatRequest &request : fixture.captured)
         labels.push_back(request.usage_label);
     EXPECT_EQ(labels, (std::vector<std::string>{"甲", "乙", "丙", "丁", "戊", "己", ""}));
+}
+
+// ---------- 会话标识 ----------
+
+TEST(ModelUsageConversationTest, MessageNamesTheConversationItIsAnswering)
+{
+    PrivateMessageFixture fixture;
+    fixture.message.setConversationIdOf(testConversationId);
+    fixture.message.handleMessage(privateText(7, "在吗"));
+    fixture.message.handleMessage(groupAt("在吗"));
+
+    ASSERT_EQ(fixture.captured.size(), 2U);
+    EXPECT_EQ(fixture.captured[0].conversation_id, "一对一-7");
+    EXPECT_EQ(fixture.captured[1].conversation_id, "多人-8823");
+}
+
+TEST(ModelUsageConversationTest, ReplyHandsTheConversationToLaterRoundsAndTools)
+{
+    PrivateMessageFixture fixture;
+    std::vector<std::string> seenByTool;
+    fixture.tools.registerTool(std::make_unique<ConversationRecordingTool>(seenByTool));
+    std::vector<std::string> conversations;
+    fixture.dock.registerStandard("Fake", std::make_unique<ScriptedPort>(
+                                              [&conversations](const ChatRequest &request)
+                                              {
+                                                  conversations.push_back(request.conversation_id);
+                                                  ChatResponse response = answered(1, 0, 1);
+                                                  if (conversations.size() == 1)
+                                                  {
+                                                      response.finish_reason = "tool_calls";
+                                                      response.tool_calls = {{"call", "record_conversation", "{}"}};
+                                                  }
+                                                  return response;
+                                              }));
+
+    fixture.chat.reply(7, "在吗", std::nullopt, {}, {}, 0, nullptr, {}, "回复", "会话甲");
+
+    EXPECT_EQ(conversations, (std::vector<std::string>{"会话甲", "会话甲"}));
+    EXPECT_EQ(seenByTool, (std::vector<std::string>{"会话甲"}));
+}
+
+TEST(ModelUsageConversationTest, OtherChatServiceCallsPassTheConversationThrough)
+{
+    PrivateMessageFixture fixture;
+    ModelEndpointOptions endpoint;
+    endpoint.model = "endpoint-model";
+    endpoint.endpoint = "https://example.test/chat";
+    endpoint.apiKey = "k";
+    endpoint.apiStandard = "Fake";
+
+    fixture.chat.replyInCharacter(7, "说句话", "用途", "甲");
+    fixture.chat.requestInCharacter(7, "注记", {{"user", "在吗"}}, {}, true, "用途", "乙");
+    fixture.chat.buildOnce("系统", "用户", "用途", "丙");
+    fixture.chat.buildOnceWith(endpoint, "系统", "用户", 0, "用途", "丁");
+    fixture.chat.buildOnceInOrder({}, "用途", "系统", "用户", 0, "戊");
+    fixture.chat.buildOnceInOrder({LabeledEndpoint{endpoint, "endpoint-model"}}, "用途", "系统", "用户", 0, "己");
+
+    std::vector<std::string> conversations;
+    for (const ChatRequest &request : fixture.captured)
+    {
+        EXPECT_EQ(request.usage_label, "用途") << request.conversation_id;
+        conversations.push_back(request.conversation_id);
+    }
+    EXPECT_EQ(conversations, (std::vector<std::string>{"甲", "乙", "丙", "丁", "戊", "己"}));
+}
+
+TEST(ModelUsageConversationTest, ImageToolReportsTheConversationItRunsIn)
+{
+    PrivateMessageFixture fixture;
+    RecordingUsageReporter reporter;
+    fixture.dock.setUsageReporter(&reporter);
+    fixture.dock.registerStandard("Fake", std::make_unique<ScriptedPort>([](const ChatRequest &) { return failed(503); }));
+    ModelEndpointOptions endpoint;
+    endpoint.model = "draw-model";
+    endpoint.endpoint = "https://example.test/draw";
+    endpoint.apiKey = "k";
+    endpoint.apiStandard = "Fake";
+    GenerateImageTool tool(fixture.dock, fixture.assets, endpoint);
+
+    tool.execute(R"({"prompt":"一只猫"})", ToolContext{7, 0, std::string(), 0, "会话甲"});
+
+    ASSERT_EQ(reporter.usages.size(), 1U);
+    EXPECT_EQ(reporter.usages[0].label, "生图");
+    EXPECT_EQ(reporter.usages[0].conversation_id, "会话甲");
 }

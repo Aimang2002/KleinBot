@@ -271,7 +271,7 @@ TEST(ContextDigestTest, MergeDigestBuildsPromptAndTrimsOutput)
 {
     std::string seenSystem;
     std::string seenUser;
-    const DigestWorker worker = [&](const std::string &system, const std::string &user)
+    const DigestWorker worker = [&](const std::string &system, const std::string &user, const std::string &)
     {
         seenSystem = system;
         seenUser = user;
@@ -288,7 +288,7 @@ TEST(ContextDigestTest, MergeDigestBuildsPromptAndTrimsOutput)
 TEST(ContextDigestTest, MergeDigestFailsOnEmptyOrMissingWorker)
 {
     EXPECT_TRUE(mergeDigest(DigestWorker{}, "SYS", "旧", "x").empty());
-    const DigestWorker blank = [](const std::string &, const std::string &)
+    const DigestWorker blank = [](const std::string &, const std::string &, const std::string &)
     { return std::string(" \n "); };
     EXPECT_TRUE(mergeDigest(blank, "SYS", "旧", "x").empty());
     EXPECT_NE(std::string(kPrivateChatDigestSystem).find("私聊记录压缩器"), std::string::npos);
@@ -321,7 +321,7 @@ TEST(ChatServiceDigestTest, EvictedLinesAreMergedStoredAndInjected)
 {
     PrivateChatFixture fixture;
     std::vector<std::string> workerInputs;
-    fixture.chat.setContextDigestWorker([&](const std::string &system, const std::string &user)
+    fixture.chat.setContextDigestWorker([&](const std::string &system, const std::string &user, const std::string &)
     {
         EXPECT_EQ(system, kPrivateChatDigestSystem);
         workerInputs.push_back(user);
@@ -361,7 +361,7 @@ TEST(ChatServiceDigestTest, EmptyWorkerOutputKeepsOldDigestAndStillReplies)
 {
     PrivateChatFixture fixture;
     int calls = 0;
-    fixture.chat.setContextDigestWorker([&](const std::string &, const std::string &)
+    fixture.chat.setContextDigestWorker([&](const std::string &, const std::string &, const std::string &)
     {
         ++calls;
         return std::string();
@@ -394,7 +394,7 @@ TEST(ChatServiceDigestTest, ReplyInCharacterIgnoresDigestAndAnchor)
 {
     PrivateChatFixture fixture;
     int calls = 0;
-    fixture.chat.setContextDigestWorker([&](const std::string &, const std::string &)
+    fixture.chat.setContextDigestWorker([&](const std::string &, const std::string &, const std::string &)
     {
         ++calls;
         return std::string("不该出现");

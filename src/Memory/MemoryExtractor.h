@@ -7,6 +7,7 @@
 #include "../ModelRegistry/ModelRegistry.h"
 #include "../Port/ChatRequest.h"
 #include "../Port/ChatResponse.h"
+#include "../Port/Conversation.h"
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -43,12 +44,14 @@ public:
     // 发一次请求：默认经 Dock，测试换成假的
     using Requester = std::function<ChatResponse(const ModelEndpointOptions &, const ChatRequest &)>;
 
-    MemoryExtractor(Dock &dock, const ModelRegistry &models)
+    // conversationIdOf：给用量统计标明这次提取的是谁的对话
+    MemoryExtractor(Dock &dock, const ModelRegistry &models, ConversationIdOf conversationIdOf = noConversationId)
         : requester([&dock](const ModelEndpointOptions &endpoint, const ChatRequest &request)
                     { return dock.RequestChat(endpoint, request); }),
-          models(models) {}
-    MemoryExtractor(Requester requester, const ModelRegistry &models)
-        : requester(std::move(requester)), models(models) {}
+          models(models), conversationIdOf(std::move(conversationIdOf)) {}
+    MemoryExtractor(Requester requester, const ModelRegistry &models,
+                    ConversationIdOf conversationIdOf = noConversationId)
+        : requester(std::move(requester)), models(models), conversationIdOf(std::move(conversationIdOf)) {}
 
     // 把一批对话写成发给模型的请求（不调模型）。known（S3c，ADR-038）：这个人已有的主体与相关的已有记忆，
     // 列在对话之前，让模型沿用已有的名字；空 = 不列
@@ -64,6 +67,7 @@ public:
 private:
     Requester requester;
     const ModelRegistry &models;
+    ConversationIdOf conversationIdOf;
 };
 
 #endif // MEMORY_EXTRACTOR_H

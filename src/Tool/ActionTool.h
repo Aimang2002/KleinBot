@@ -33,7 +33,7 @@ public:
         {
             const auto result = action.execute(parseToolArguments(args),
                                                {context.user_id, context.user_message_id,
-                                                context.user_text});
+                                                context.user_text, context.conversation_id});
             return {result.content, result.outbound_messages, result.context_content,
                     result.terminal, false, false};
         }

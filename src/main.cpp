@@ -58,6 +58,7 @@
 #include "MessageQueue/OutboundMessageQueue.h"
 #include "Port/OutboundMessage.h"
 #include "Version/VersionInfo.h"
+#include "Protocol/OneBot/OneBotEventTranslator.h"
 #include "Protocol/OneBot/OneBotMessageEncoder.h"
 #include "Protocol/OneBot/OneBotEventDecoder.h"
 #include "ChatService/ChatService.h"
@@ -168,6 +169,14 @@ struct AlertsWiring
 
 // 配置引用多久查一次（秒）：与启动检查同一口径，注册表为空时这一轮直接跳过
 constexpr std::int64_t kConfigReferenceCheckSeconds = 300;
+// 过期的模型调用明细多久清一次（秒）：保留期按天算，不必每轮都清
+constexpr std::int64_t kModelCallPruneSeconds = 3600;
+
+// 会话标识的写法只在平台边缘定义；别的模块要标明“属于哪个会话”时，拿到的是这个函数或它给出的文字
+std::string conversationIdOf(ConversationKind kind, std::uint64_t number)
+{
+	return number == 0 ? std::string() : onebot::conversationId({kind, number});
+}
 
 // 子线程
 void pollingThread(ChatService &chatService, MessageSenderPort &sender,
@@ -178,12 +187,13 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 				   EngagementService &engagement, ImageAssetStore &groupAssets,
 				   affect::ReflectionService &reflection,
 				   uint64_t managerId, const AlertsWiring &alerts,
-				   const std::atomic<bool> &running)
+				   ModelUsageStore &modelUsage, const std::atomic<bool> &running)
 {
 	// 每个独立步骤各包一层：一步出异常只跳过这一步，后面的照常跑
 	StepGuard guard("定时线程");
 	// 启动后立刻查第一次，之后每 kConfigReferenceCheckSeconds 一次
 	std::int64_t nextConfigCheck = 0;
+	std::int64_t nextModelCallPrune = 0;
 	while (running.load())
 	{
 		std::time_t now = std::time(nullptr);
@@ -229,7 +239,8 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 							  "），请向用户说明这一点并致歉。";
 				LOG_INFO("提醒到期：id=" + std::to_string(due.id) + "，user_id=" +
 						 std::to_string(due.user_id));
-				std::string response = chatService.replyInCharacter(due.user_id, prompt, "提醒");
+				std::string response = chatService.replyInCharacter(
+					due.user_id, prompt, "提醒", conversationIdOf(ConversationKind::Direct, due.user_id));
 				if (response.empty())
 				{
 					LOG_WARNING("提醒渲染失败，兜底直发原文：id=" + std::to_string(due.id));
@@ -247,6 +258,12 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 			guard.run("群内容库清理", [&] { groupContext->prune(nowSeconds()); });
 		// 群资产库清理（ADR-019）：与群内容缓冲同规则——24h TTL + 每群 300 张，文件一并删
 		guard.run("群资产库清理", [&] { groupAssets.prune(nowSeconds(), 24 * 60 * 60, 300); });
+		// 模型调用明细清理：只清过了保留期的按次明细，按天累加的用量不动
+		if (loopNow >= nextModelCallPrune)
+		{
+			nextModelCallPrune = loopNow + kModelCallPruneSeconds;
+			guard.run("模型调用明细清理", [&] { modelUsage.pruneCalls(); });
+		}
 		// 群列表刷新（T7c）：OneBot 就绪后拉取，失败冷却重试；关闭时无服务
 		if (groupList != nullptr)
 			guard.run("群列表刷新", [&] { groupList->poll(static_cast<std::int64_t>(now)); });
@@ -562,7 +579,7 @@ int main(int argc, char **argv)
 	// 记忆参数与开关都持活值：记忆库可用时后台线程常驻，memory.enabled 只决定收不收新的轮次、
 	// 召回查不查长期记忆（ADR-023 稳定外壳）
 	MemoryService memoryService(dbPath, conversationStore, dock, models, liveSettings.memory, backgroundModels,
-	                            &learningBacklog);
+	                            &learningBacklog, conversationIdOf);
 	userSession.setMemoryService(&memoryService);
 	// 人物卡（ADR-032）：卡片存在长期记忆的事实表里（谓词前缀 card.），这里只是带缓存的读写与渲染。
 	// 长期记忆不可用或 memory.enabled 为假时什么都不加、写卡片工具不出现。先于注册表构造、后于它析构
@@ -648,7 +665,7 @@ int main(int argc, char **argv)
 	// 默认模型每次摘录时从活值现取（ADR-023），重载后下一次摘录即用新值
 	WebFetchAction webFetchAction(
 		liveSettings.webFetch, &running, WebFetchAction::HttpGet{},
-		[&dock, &models, &liveSettings](const std::string &prompt)
+		[&dock, &models, &liveSettings](const std::string &prompt, const std::string &conversationId)
 		{
 			const std::string distillModel = liveSettings.chat.get()->defaultModel;
 			const std::optional<ChatModel> modelPtr = models.find(distillModel);
@@ -656,6 +673,7 @@ int main(int argc, char **argv)
 				return std::string{};
 			ChatRequest request;
 			request.usage_label = "网页摘录";
+			request.conversation_id = conversationId;
 			request.system_prompt = "你是网页内容提取器，只输出与问题相关的原文摘录。";
 			request.history.push_back({"user", prompt});
 			const ChatResponse response =
@@ -734,8 +752,12 @@ int main(int argc, char **argv)
 											   long timeoutMs = 0)
 	{
 		return [&chatService, provider = std::move(provider), usageLabel, timeoutMs](
-				   const std::string &systemPrompt, const std::string &userPrompt)
-		{ return chatService.buildOnceWith(provider(), systemPrompt, userPrompt, timeoutMs, usageLabel); };
+				   const std::string &systemPrompt, const std::string &userPrompt,
+				   const std::string &conversationId)
+		{
+			return chatService.buildOnceWith(provider(), systemPrompt, userPrompt, timeoutMs, usageLabel,
+											 conversationId);
+		};
 	};
 	// 事实卡（经历层 E0，ADR-026）：部署者写的 source/facts.md（可选，与 soul.md 同目录），每次用时现读，
 	// 改了下一次请求即生效。affect.enabled 为真时进判定器与两条群聊路径（部署者事实进 system，
@@ -754,17 +776,19 @@ int main(int argc, char **argv)
 	// 调用目标每次决策时按当前配置解析一次（affect.judge_model、models.worker、注册表都现取），
 	// 调用的端点与记录的模型标签出自同一份解析，二者成对一致
 	affect::JudgePolicy judgePolicy(
-		[&liveSettings, &models, &chatService]() -> affect::JudgePolicy::Target
+		[&liveSettings, &models, &chatService](std::uint64_t groupId) -> affect::JudgePolicy::Target
 		{
 			// 注册了的 judge_model；否则 worker 端点；worker 也没配时 buildOnceWith 回退默认对话模型
 			const LabeledEndpoint target = resolveLabeledEndpoint(
 				liveSettings.affect.get()->judgeModel, *liveSettings.workerModel.get(),
 				liveSettings.chat.get()->defaultModel, models);
-			return {[&chatService, endpoint = target.endpoint](const std::string &systemPrompt,
-															   const std::string &userPrompt)
+			return {[&chatService, endpoint = target.endpoint,
+					 conversationId = conversationIdOf(ConversationKind::Multi, groupId)](
+						const std::string &systemPrompt, const std::string &userPrompt)
 					{
 						return chatService.buildOnceWith(endpoint, systemPrompt, userPrompt,
-														 affect::JudgePolicy::kTimeoutMs, "判定器");
+														 affect::JudgePolicy::kTimeoutMs, "判定器",
+														 conversationId);
 					},
 					target.modelLabel};
 		});
@@ -812,7 +836,8 @@ int main(int argc, char **argv)
 			if (managerId == 0)
 				return std::string();
 			// 现在用她口吻渲染的来源只有每日早安；以后多了，按 request.sourceId 分开标
-			return chatService.replyInCharacter(managerId, request.prompt, "早安");
+			return chatService.replyInCharacter(managerId, request.prompt, "早安",
+												conversationIdOf(ConversationKind::Direct, managerId));
 		});
 	// 配置引用的周期自检（ADR-043）：记住上一轮报过失败的键，修好后报一次 ok
 	ConfigReferenceHealth configReferenceHealth(healthAggregator);
@@ -851,7 +876,7 @@ int main(int argc, char **argv)
 	commandRegistry.registryCommand(std::make_unique<ModelListCommand>(models));
 	commandRegistry.registryCommand(std::make_unique<SearchSongsCommand>());
 	commandRegistry.registryCommand(std::make_unique<QueryModelCommand>(getCurrentModelAction));
-	commandRegistry.registryCommand(std::make_unique<GeneratePictureCommand>(dock, drawingEndpoint));
+	commandRegistry.registryCommand(std::make_unique<GeneratePictureCommand>(dock, drawingEndpoint, conversationIdOf));
 	commandRegistry.registryCommand(std::make_unique<ResetChatCommand>(userSession));
 	commandRegistry.registryCommand(std::make_unique<ResetContextCommand>(userSession));
 	commandRegistry.registryCommand(std::make_unique<SetSoulCommand>(userSession));
@@ -881,8 +906,12 @@ int main(int argc, char **argv)
 	GroupContextService groupContextService(groupListService.get(), liveSettings.bot,
 											groupContextStore.get(), &messageSender);
 	groupContextService.setSummarizer([&chatService](const std::string &systemPrompt,
-													 const std::string &userPrompt)
-		{ return chatService.buildOnce(systemPrompt, userPrompt, "群聊摘要"); });
+													 const std::string &userPrompt,
+													 std::uint64_t groupId)
+		{
+			return chatService.buildOnce(systemPrompt, userPrompt, "群聊摘要",
+										 conversationIdOf(ConversationKind::Multi, groupId));
+		});
 	groupContextService.setSharedAssets(&groupImageAssets);
 	// 群聊瞥视（R1.1，ADR-020）：群图异步瞥视成一行派生描述写回群缓冲占位符，
 	// 零行为变化（只丰富文本、不触发回应）。视觉复用 models.vision。
@@ -901,7 +930,8 @@ int main(int argc, char **argv)
 			if (base64.empty())
 				return {};
 			const VisionResponse response = dock.RequestVision(
-				visionEndpoint(), GlanceService::visionPrompt(hint), base64, "群图瞥视");
+				visionEndpoint(), GlanceService::visionPrompt(hint), base64, "群图瞥视",
+				conversationIdOf(ConversationKind::Multi, asset.user_id)); // 群资产库里 user_id 是群号
 			if (response.cancelled)
 				return {};
 			if (response.code != 200)
@@ -946,21 +976,22 @@ int main(int argc, char **argv)
 		engagementService.setMainAgent(
 			[&chatService, engagementUsageLabel, managerId = settings.bot.managerId](
 				const std::string &systemNote, const std::vector<ChatMessage> &history,
-				const std::vector<std::string> &toolSchemas)
+				const std::vector<std::string> &toolSchemas, const std::string &conversationId)
 			{
 				return chatService.requestInCharacter(managerId, systemNote, history, toolSchemas,
-													  true, engagementUsageLabel(history));
+													  true, engagementUsageLabel(history), conversationId);
 			});
 		// 计划 v2 生效的会话轮（经历层 E1）：同一人格，不追加服务契约
 		engagementService.setPlannedAgent(
 			[&chatService, engagementUsageLabel, managerId = settings.bot.managerId](
 				const std::string &systemNote, const std::vector<ChatMessage> &history,
-				const std::vector<std::string> &toolSchemas)
+				const std::vector<std::string> &toolSchemas, const std::string &conversationId)
 			{
 				return chatService.requestInCharacter(managerId, systemNote, history, toolSchemas,
-													  false, engagementUsageLabel(history));
+													  false, engagementUsageLabel(history), conversationId);
 			});
 	}
+	engagementService.setConversationIdOf(conversationIdOf);
 	engagementService.setWorker(makeWorkerSeam(workerEndpoint, "话题会话杂务"));
 	// 私聊滚动摘要（2026-11-08）：锚点前移时把移出窗口的原文合并进摘要。
 	// 20 秒短超时（理由同 judge：在回复路径上，别拖住用户），失败即退化为丢弃那段
@@ -994,16 +1025,17 @@ int main(int argc, char **argv)
 	affect::ReflectionService reflectionService(
 		decisionStore, decisionRecorder, knowledgeLedger, groupContextStore.get(), liveSettings.affect,
 		liveSettings.bot,
-		[&liveSettings, &chatService, &backgroundModels]() -> affect::ReflectionService::Target
+		[&liveSettings, &chatService, &backgroundModels](std::uint64_t groupId) -> affect::ReflectionService::Target
 		{
 			EndpointChain chain = backgroundModels();
 			std::string primary = chain.empty() ? liveSettings.chat.get()->defaultModel : chain.front().modelLabel;
-			return {[&chatService, chain = std::move(chain)](const std::string &systemPrompt,
-															 const std::string &userPrompt,
-															 const std::string &purpose)
+			return {[&chatService, chain = std::move(chain),
+					 conversationId = conversationIdOf(ConversationKind::Multi, groupId)](
+						const std::string &systemPrompt, const std::string &userPrompt, const std::string &purpose)
 					{
 						const ChatService::OnceAnswer answer = chatService.buildOnceInOrder(
-							chain, purpose, systemPrompt, userPrompt, affect::ReflectionRules::kTimeoutMs);
+							chain, purpose, systemPrompt, userPrompt, affect::ReflectionRules::kTimeoutMs,
+							conversationId);
 						return affect::ReflectionService::Answer{answer.text, answer.modelLabel};
 					},
 					std::move(primary)};
@@ -1023,6 +1055,7 @@ int main(int argc, char **argv)
 		&deployerFacts, &knowledgeLedger);
 	messageClass.setPersonCards(&personCards);
 	messageClass.setGroupCards(&groupCards);
+	messageClass.setConversationIdOf(conversationIdOf);
 	// notice/request 事件路由（v2.4.1 T4）+ 好友申请通报（T6）：
 	// handler 在 worker 内执行（事件按 user_id 占 lane），生命周期由 main 作用域保证
 	FriendRequestNotifier friendRequestNotifier(
@@ -1070,7 +1103,7 @@ int main(int argc, char **argv)
 	const AlertsWiring alertsWiring{healthAggregator,       outbox,
 									configReferenceHealth, configStore,
 									models,               liveSettings.alerts};
-	std::thread timingThread(pollingThread, std::ref(chatService), std::ref(messageSender), std::ref(reminderService), std::ref(capabilityBroker), std::ref(perceptionChannel), groupContextStore.get(), groupListService.get(), std::ref(groupContextService), std::ref(engagementService), std::ref(groupImageAssets), std::ref(reflectionService), settings.bot.managerId, std::cref(alertsWiring), std::cref(running));
+	std::thread timingThread(pollingThread, std::ref(chatService), std::ref(messageSender), std::ref(reminderService), std::ref(capabilityBroker), std::ref(perceptionChannel), groupContextStore.get(), groupListService.get(), std::ref(groupContextService), std::ref(engagementService), std::ref(groupImageAssets), std::ref(reflectionService), settings.bot.managerId, std::cref(alertsWiring), std::ref(modelUsageStore), std::cref(running));
 
 	std::thread transportThread;
 	switch (transportConfig.mode)

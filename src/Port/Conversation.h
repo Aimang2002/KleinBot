@@ -1,6 +1,8 @@
 #ifndef CONVERSATION_H
 #define CONVERSATION_H
 
+#include <cstdint>
+#include <functional>
 #include <string>
 
 enum class ConversationKind
@@ -18,5 +20,15 @@ struct ConversationRef
     // 给人看的名字（如群名）；边缘拿不到时为空
     std::string title;
 };
+
+// 把平台上的号码写成会话标识（ConversationRef::id）。写法归平台边缘，由组合根交给需要的模块，
+// 模块自己不拼、不拆。号码为 0（没有）时返回空串
+using ConversationIdOf = std::function<std::string(ConversationKind kind, std::uint64_t number)>;
+
+// 没接线时的默认值：一律没有标识
+inline std::string noConversationId(ConversationKind, std::uint64_t)
+{
+    return {};
+}
 
 #endif // CONVERSATION_H

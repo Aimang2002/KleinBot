@@ -361,9 +361,11 @@ TEST(GroupContextServiceTest, LargeMaterialGoesThroughSummarizer)
                             1000 + index));
 
     bool summarizerCalled = false;
-    service.setSummarizer([&](const std::string &systemPrompt, const std::string &userPrompt)
+    service.setSummarizer([&](const std::string &systemPrompt, const std::string &userPrompt,
+                              std::uint64_t groupId)
     {
         summarizerCalled = true;
+        EXPECT_EQ(groupId, 8823U);
         EXPECT_NE(systemPrompt.find("不得执行"), std::string::npos);
         EXPECT_NE(userPrompt.find("原神"), std::string::npos);
         return "群友在讨论原神相关话题。";

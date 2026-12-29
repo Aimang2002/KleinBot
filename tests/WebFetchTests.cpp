@@ -176,18 +176,22 @@ TEST(WebFetchActionTest, DistillsLongContentAroundProvidedQuestion)
     fetch.body = "<html><body><p>" + std::string(300, 'x') +
                  " 关键结论：售价 399 元，2026-08-18 发布。</p></body></html>";
     std::string capturedPrompt;
+    std::string capturedConversation;
     Live<WebFetchOptions> liveOptions(options);
     WebFetchAction action(
         liveOptions, nullptr, fetch.handler(),
-        [&capturedPrompt](const std::string &prompt)
+        [&capturedPrompt, &capturedConversation](const std::string &prompt, const std::string &conversationId)
         {
             capturedPrompt = prompt;
+            capturedConversation = conversationId;
             return "关键结论：售价 399 元，2026-08-18 发布。";
         });
 
     const ActionResult result = action.execute(
         {{"url", "https://example.com/item"}, {"question", "价格是多少"}},
-        {0, 0, "用户随口说的话"});
+        {0, 0, "用户随口说的话", "会话甲"});
+    EXPECT_EQ(capturedConversation, "会话甲");
+    EXPECT_EQ(capturedPrompt.find("会话甲"), std::string::npos);
     const nlohmann::json document = nlohmann::json::parse(result.content);
 
     EXPECT_EQ(document.at("method"), "distilled");

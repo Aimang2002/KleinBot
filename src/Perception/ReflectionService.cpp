@@ -624,7 +624,7 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     report.experiences = experiences.size();
 
     // ---- 调模型（锁外）----
-    const Target target = resolver ? resolver() : Target{};
+    const Target target = resolver ? resolver(groupId) : Target{};
     report.modelLabel = target.modelLabel;
     if (!target.worker)
     {
@@ -727,7 +727,7 @@ ReflectionReport ReflectionService::replayDue()
     prepared.systemPrompt = entry->systemPrompt;
     prepared.userPrompt = entry->userPrompt;
     report.experiences = prepared.experiences;
-    const Target target = resolver ? resolver() : Target{};
+    const Target target = resolver ? resolver(groupId) : Target{};
     report.modelLabel = target.modelLabel;
     if (!target.worker)
     {
@@ -1025,7 +1025,7 @@ ConsolidationReport ReflectionService::proposeNow()
         return fail("没有可整理的条目");
 
     // ---- 调模型（锁外）----
-    const Target target = resolver ? resolver() : Target{};
+    const Target target = resolver ? resolver(0) : Target{};
     report.modelLabel = target.modelLabel;
     if (!target.worker)
         return fail("模型未接入");

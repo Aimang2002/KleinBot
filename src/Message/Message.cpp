@@ -386,7 +386,9 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			current_data.user_id, conversationText, std::move(currentImage),
 			situationNote, requestContext, isGroup ? current_data.group_id : 0,
 			enforcedPolicy ? &constraints : nullptr, tailNote,
-			isGroup ? "群聊回复" : "私聊回复"); // 用量统计里的用途标签
+			isGroup ? "群聊回复" : "私聊回复", // 用量统计里的用途标签
+			isGroup ? conversationIdOf(ConversationKind::Multi, current_data.group_id)
+					: conversationIdOf(ConversationKind::Direct, current_data.user_id));
 		const std::string &llm_text = chatReply.text;
 		const std::string programError = failureText(chatReply);
 		// 她自己的回复已在 ChatService 里核对过，偏差随回复带回。程序出错时她没开口，沿用

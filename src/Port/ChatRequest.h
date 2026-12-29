@@ -55,6 +55,10 @@ struct ChatRequest
 
     // 用途标签：调用方自己起的短名字，只给用量统计分组用，不进请求体。空 = 没标
     std::string usage_label;
+
+    // 会话标识：这次调用属于哪个会话，调用方给的不透明文字（见 Conversation.h），同样只随用量上报、
+    // 不进请求体。空 = 不属于哪个会话，或分不清
+    std::string conversation_id;
 };
 
 #endif // CHATREQUEST_H

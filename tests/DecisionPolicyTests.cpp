@@ -658,8 +658,10 @@ TEST(JudgePolicyTest, TargetIsResolvedPerDecisionAndLabelTravelsWithDecision)
 {
     std::string model = "first";
     std::vector<std::string> called;
-    JudgePolicy policy([&model, &called]() -> JudgePolicy::Target
+    std::vector<std::uint64_t> resolvedFor;
+    JudgePolicy policy([&model, &called, &resolvedFor](std::uint64_t groupId) -> JudgePolicy::Target
                        {
+                           resolvedFor.push_back(groupId);
                            const std::string current = model;
                            return {[current, &called](const std::string &, const std::string &)
                                    {
@@ -668,8 +670,10 @@ TEST(JudgePolicyTest, TargetIsResolvedPerDecisionAndLabelTravelsWithDecision)
                                    },
                                    current};
                        });
-    const SituationCard card = cardFor("engagement_turn", "lull");
+    SituationCard card = cardFor("engagement_turn", "lull");
+    card.groupId = 8823;
     EXPECT_EQ(policy.decide(card, "m").modelLabel, "first");
+    EXPECT_EQ(resolvedFor, (std::vector<std::uint64_t>{8823}));
     model = "second";
     EXPECT_EQ(policy.modelLabel(), "second");
     EXPECT_EQ(policy.decide(card, "m").modelLabel, "second");

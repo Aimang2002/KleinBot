@@ -177,8 +177,8 @@ public:
         std::string modelLabel; // 首选的模型名，不含端点/密钥
     };
     // 每次回想开头调用一次：按当前配置（memory.model → chat.default_model → models.worker、注册表）
-    // 解析调用目标
-    using TargetResolver = std::function<Target()>;
+    // 解析调用目标。groupId 是这次处理的群，只用来给用量统计标明会话；整理不挂群，是 0
+    using TargetResolver = std::function<Target(std::uint64_t groupId)>;
     using TextSource = std::function<std::string()>;
 
     // store / recorder / ledger 由组合根持有、须比本对象活得久；groups 可空（观察通道关着：没有现场，

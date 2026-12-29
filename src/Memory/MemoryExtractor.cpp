@@ -117,6 +117,7 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
     request.temperature = 0.1;
     request.max_tokens = 1600;
     request.usage_label = kPurpose;
+    request.conversation_id = conversationIdOf(ConversationKind::Direct, user_id);
     request.system_prompt = extraction.systemPrompt;
     request.history.push_back({"user", extraction.userPrompt});
     const int64_t sourceStartId = extraction.sourceStartId;

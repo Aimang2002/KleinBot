@@ -42,7 +42,8 @@ public:
         this->usageReporter = reporter != nullptr ? reporter : &nullModelUsageReporter();
     }
 
-    // 三种调用都可以带一个用途标签（聊天在 ChatRequest::usage_label），只随用量上报，不交给适配器
+    // 三种调用都可以带用途标签与会话标识（聊天在 ChatRequest 的 usage_label、conversation_id），
+    // 只随用量上报，不交给适配器
     ChatResponse RequestChat(const ChatModel &model, const std::string &model_name, const ChatRequest &request)
     {
         ChatResponse response;
@@ -52,18 +53,18 @@ public:
             LOG_ERROR("错误的API规范");
             response.code = -1;
             response.error_message = "你的服务API规范为：" + model.api_standard + "，当前并未支持";
-            reportOutcome(model, model_name, request.usage_label, response);
+            reportOutcome(model, model_name, request.usage_label, request.conversation_id, response);
             return response;
         }
         response = LLM->second->request_chat(model, model_name, request);
         // 调用方给的短超时到点掐掉是预期内的快速失败，与 cancelled 一样不报给健康汇总（用量照样记一次失败）
-        reportOutcome(model, model_name, request.usage_label, response,
+        reportOutcome(model, model_name, request.usage_label, request.conversation_id, response,
                       model_health::isExpectedLocalTimeout(request, response));
         return response;
     }
 
     VisionResponse RequestVision(const ChatModel &model, const std::string &model_name, const std::string &prompt, const std::string &base64,
-                                 const std::string &usageLabel = {})
+                                 const std::string &usageLabel = {}, const std::string &conversationId = {})
     {
         VisionResponse response;
         auto LLM = this->registryLLM.find(model.api_standard);
@@ -72,16 +73,16 @@ public:
             LOG_ERROR("错误的API规范");
             response.code = -1;
             response.error_message = "你的服务API规范为：" + model.api_standard + "，当前并未支持";
-            reportOutcome(model, model_name, usageLabel, response);
+            reportOutcome(model, model_name, usageLabel, conversationId, response);
             return response;
         }
         response = LLM->second->request_vision(model, model_name, prompt, base64);
-        reportOutcome(model, model_name, usageLabel, response);
+        reportOutcome(model, model_name, usageLabel, conversationId, response);
         return response;
     }
 
     ImageResponse RequestDraw(const ChatModel &model, const std::string &model_name, const std::string &prompt,
-                              const std::string &usageLabel = {})
+                              const std::string &usageLabel = {}, const std::string &conversationId = {})
     {
         ImageResponse response;
         auto LLM = this->registryLLM.find(model.api_standard);
@@ -90,11 +91,11 @@ public:
             LOG_ERROR("错误的API规范");
             response.code = -1;
             response.error_message = "你的服务API规范为：" + model.api_standard + "，当前并未支持";
-            reportOutcome(model, model_name, usageLabel, response);
+            reportOutcome(model, model_name, usageLabel, conversationId, response);
             return response;
         }
         response = LLM->second->request_image(model, model_name, prompt);
-        reportOutcome(model, model_name, usageLabel, response);
+        reportOutcome(model, model_name, usageLabel, conversationId, response);
         return response;
     }
 
@@ -106,15 +107,15 @@ public:
     }
 
     VisionResponse RequestVision(const ModelEndpointOptions &endpoint, const std::string &prompt, const std::string &base64,
-                                 const std::string &usageLabel = {})
+                                 const std::string &usageLabel = {}, const std::string &conversationId = {})
     {
-        return RequestVision(toChatModel(endpoint), endpoint.model, prompt, base64, usageLabel);
+        return RequestVision(toChatModel(endpoint), endpoint.model, prompt, base64, usageLabel, conversationId);
     }
 
     ImageResponse RequestDraw(const ModelEndpointOptions &endpoint, const std::string &prompt,
-                              const std::string &usageLabel = {})
+                              const std::string &usageLabel = {}, const std::string &conversationId = {})
     {
-        return RequestDraw(toChatModel(endpoint), endpoint.model, prompt, usageLabel);
+        return RequestDraw(toChatModel(endpoint), endpoint.model, prompt, usageLabel, conversationId);
     }
 
     // 按 APIStandard 名注册（或替换）一个适配器：扩展点，也是测试注入 Fake 适配器的 seam
@@ -134,18 +135,19 @@ private:
     template <typename Response>
     // model.source 一并上报：同名模型可能来自不同的配置，警报要指到真正要改的那一处
     void reportOutcome(const ChatModel &model, const std::string &model_name,
-                       const std::string &usageLabel, const Response &response,
+                       const std::string &usageLabel, const std::string &conversationId, const Response &response,
                        bool expectedLocalTimeout = false)
     {
         model_health::reportCallResult(*this->healthReporter, model_name, response.code,
                                        response.cancelled, response.error_message,
                                        expectedLocalTimeout, model.source);
-        reportUsage(model_name, usageLabel, response);
+        reportUsage(model_name, usageLabel, conversationId, response);
     }
 
     // 取消的调用不记：没有结果，也不算失败
     template <typename Response>
-    void reportUsage(const std::string &model_name, const std::string &usageLabel, const Response &response)
+    void reportUsage(const std::string &model_name, const std::string &usageLabel,
+                     const std::string &conversationId, const Response &response)
     {
         if (response.cancelled)
             return;
@@ -154,6 +156,7 @@ private:
             ModelUsage usage;
             usage.model = model_name;
             usage.label = usageLabel;
+            usage.conversation_id = conversationId;
             usage.ok = response.code == 200;
             usage.input_tokens = response.input_tokens;
             usage.cached_input_tokens = response.cached_input_tokens;

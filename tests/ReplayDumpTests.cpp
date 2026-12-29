@@ -131,12 +131,12 @@ TEST(ReplayDumpTest, RequestIsWhatTheRealTurnAssemblyProduces)
     service.setDeployerFacts(&facts);
     service.setSubmitTurn([](std::uint64_t) {});
     service.setOutboundRecorder([](std::uint64_t, const OutboundMessage &, const std::string &) {});
-    service.setWorker([](const std::string &, const std::string &) { return std::string{}; });
+    service.setWorker([](const std::string &, const std::string &, const std::string &) { return std::string{}; });
     std::string contract;
     std::vector<ChatMessage> history;
     std::vector<std::string> schemas;
     service.setMainAgent([&](const std::string &note, const std::vector<ChatMessage> &messages,
-                             const std::vector<std::string> &tools)
+                             const std::vector<std::string> &tools, const std::string &)
                          {
                              contract = note;
                              history = messages;

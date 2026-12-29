@@ -77,6 +77,7 @@ struct Harness
     std::vector<std::string> systems;
     std::vector<std::string> users;
     std::vector<std::string> purposes;
+    std::vector<std::uint64_t> resolvedFor; // 每次解析调用目标时给的群号
     std::string reply; // 模型回什么
     bool workerAvailable = true;
     std::string answeredBy; // 实际回答的模型（按顺序换模型，ADR-037）；空 = 就是首选
@@ -87,8 +88,9 @@ struct Harness
                                       &groups,
                                       affect,
                                       identity,
-                                      [this]() -> affect::ReflectionService::Target
+                                      [this](std::uint64_t groupId) -> affect::ReflectionService::Target
                                       {
+                                          resolvedFor.push_back(groupId);
                                           if (!workerAvailable)
                                               return {};
                                           return {[this](const std::string &system, const std::string &user,
@@ -335,6 +337,7 @@ TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
     const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
     ASSERT_TRUE(report.ran);
     EXPECT_EQ(harness.purposes, (std::vector<std::string>{"回想"}));
+    EXPECT_EQ(harness.resolvedFor, (std::vector<std::uint64_t>{kGroup}));
     EXPECT_EQ(report.experiences, 1u);
     ASSERT_EQ(harness.users.size(), 1u);
     const std::string &prompt = harness.users.front();
@@ -1185,6 +1188,7 @@ TEST(ConsolidationTest, ProposesFirstAndAppliesOnlyAfterTheDeployerHasSeenIt)
     const affect::ConsolidationReport proposed = harness.service.proposeNow();
     ASSERT_TRUE(proposed.ran) << proposed.skipped;
     EXPECT_EQ(harness.purposes, (std::vector<std::string>{"整理"}));
+    EXPECT_EQ(harness.resolvedFor, (std::vector<std::uint64_t>{0})) << "整理不属于哪个群";
     EXPECT_EQ(proposed.entries, 5u) << "a b c d 与 fine；关于群、人的、教导的和说话方式不在待整理的里面";
     EXPECT_EQ(proposed.merged, 2u);
     EXPECT_EQ(proposed.retired, 4u) << "a b c 并入新的，d 放下";

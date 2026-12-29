@@ -26,7 +26,8 @@ class WebFetchAction : public Action
 public:
     using HttpGet = std::function<PageHttpResponse(const std::string &url)>;
     // 把提取提示词交给廉价模型蒸馏；返回空串表示蒸馏不可用，由调用方降级
-    using Distiller = std::function<std::string(const std::string &prompt)>;
+    // conversationId 只给用量统计用，不进提示词
+    using Distiller = std::function<std::string(const std::string &prompt, const std::string &conversationId)>;
 
     // options：组合根的活值（ADR-023），每次执行开头取一份快照，传给下面的缓存与抓取。
     // 缓存按插入时的配置算过期时间、按当前上限淘汰

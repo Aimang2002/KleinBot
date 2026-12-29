@@ -151,7 +151,7 @@ JudgePolicy::JudgePolicy(TargetResolver resolver, std::function<std::int64_t()> 
 
 JudgePolicy::JudgePolicy(Worker worker, std::string modelLabel,
                          std::function<std::int64_t()> clock)
-    : JudgePolicy(TargetResolver([target = Target{std::move(worker), std::move(modelLabel)}]()
+    : JudgePolicy(TargetResolver([target = Target{std::move(worker), std::move(modelLabel)}](std::uint64_t)
                                  { return target; }),
                   std::move(clock))
 {
@@ -159,7 +159,7 @@ JudgePolicy::JudgePolicy(Worker worker, std::string modelLabel,
 
 std::string JudgePolicy::modelLabel() const
 {
-    return resolver ? resolver().modelLabel : std::string();
+    return resolver ? resolver(0).modelLabel : std::string();
 }
 
 std::string JudgePolicy::systemPrompt()
@@ -369,7 +369,7 @@ Decision JudgePolicy::decideFor(const SituationCard &card, const std::string &tr
 {
     Decision result{BaselinePolicy::planFor(card), {}, 0, {}};
     // 一次决策解析一次调用目标：调用的模型与记录的标签出自同一份配置
-    const Target target = resolver ? resolver() : Target{};
+    const Target target = resolver ? resolver(card.groupId) : Target{};
     result.modelLabel = target.modelLabel;
     const Worker &worker = target.worker;
     if (!worker)

@@ -207,7 +207,7 @@ TEST(AtReplyBaselineTest, AtRequestCarriesAskersPersonalDigest)
 
     PrivateMessageFixture fixture;
     Lines digestInputs;
-    fixture.chat.setContextDigestWorker([&](const std::string &, const std::string &input)
+    fixture.chat.setContextDigestWorker([&](const std::string &, const std::string &input, const std::string &)
     {
         digestInputs.push_back(input);
         return digest;

@@ -610,10 +610,11 @@ TEST(ModelVisionRequestTest, LabelsTheImageByItsOwnHeader)
     }
 }
 
-// 用途标签只给自己统计用：对方收到的请求体，带不带标签逐字节相同
-TEST(ModelUsageLabelTest, LabelNeverReachesTheProvider)
+// 用途标签与会话标识只给自己统计用：对方收到的请求体，带不带它们逐字节相同
+TEST(ModelUsageLabelTest, LabelAndConversationNeverReachTheProvider)
 {
     const std::string label = "用途标签";
+    const std::string conversation = "会话标识";
     std::atomic<bool> running{true};
     Live<DockOptions> network{DockOptions{}};
     Dock dock(network, &running);
@@ -626,6 +627,7 @@ TEST(ModelUsageLabelTest, LabelNeverReachesTheProvider)
     plain.tools = {R"({"type":"function","function":{"name":"get_time","description":"现在几点","parameters":{}}})"};
     ChatRequest labelled = plain;
     labelled.usage_label = label;
+    labelled.conversation_id = conversation;
 
     for (const char *standard : {"OpenAI", "Anthropic"})
     {
@@ -641,15 +643,16 @@ TEST(ModelUsageLabelTest, LabelNeverReachesTheProvider)
             EXPECT_EQ(withLabel(), 200) << standard;
             EXPECT_EQ(server.lastRequestBody(), expected) << standard;
             EXPECT_EQ(server.lastRequestBody().find(label), std::string::npos) << standard;
+            EXPECT_EQ(server.lastRequestBody().find(conversation), std::string::npos) << standard;
         };
 
         expectSameBody([&] { return dock.RequestChat(model, "m", plain).code; },
                        [&] { return dock.RequestChat(model, "m", labelled).code; });
         expectSameBody([&] { return dock.RequestVision(model, "m", "看图", "aGVsbG8=").code; },
-                       [&] { return dock.RequestVision(model, "m", "看图", "aGVsbG8=", label).code; });
+                       [&] { return dock.RequestVision(model, "m", "看图", "aGVsbG8=", label, conversation).code; });
         if (std::string(standard) == "OpenAI") // Anthropic 不能生图，不发请求
             expectSameBody([&] { return dock.RequestDraw(model, "m", "画图").code; },
-                           [&] { return dock.RequestDraw(model, "m", "画图", label).code; });
+                           [&] { return dock.RequestDraw(model, "m", "画图", label, conversation).code; });
     }
 }
 

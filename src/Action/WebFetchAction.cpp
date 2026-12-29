@@ -446,7 +446,8 @@ ActionResult WebFetchAction::execute(const nlohmann::json &arguments,
         if (distiller)
         {
             const std::string distilled = trim(distiller(buildDistillPrompt(
-                question, truncateUtf8(page.text, kMaxDistillInputChars))));
+                question, truncateUtf8(page.text, kMaxDistillInputChars)),
+                context.conversation_id));
             if (!distilled.empty())
             {
                 method = "distilled";

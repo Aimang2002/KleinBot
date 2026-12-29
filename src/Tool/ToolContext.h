@@ -15,6 +15,8 @@ struct ToolContext
     // 图片类工具据此先查该作用域的短时资产库（24h），再回退 user_id 的个人永久库；
     // 生成结果在作用域非 0 时存进作用域库，不进个人库
     uint64_t shared_scope_id = 0;
+    // 这次对话的会话标识（Port/Conversation.h）：不透明文字，工具自己调模型时原样带给用量统计
+    std::string conversation_id;
 };
 
 // 一次对话所在的场合（工具按 Tool::offeredIn 声明自己适用哪里）。

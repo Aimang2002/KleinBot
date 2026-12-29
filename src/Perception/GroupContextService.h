@@ -43,9 +43,10 @@ class GroupContextService
 {
 public:
     // summarizer：单次独立调用 seam（组合根适配 ChatService::buildOnce，
-    // 测试注入 fake）；空/失败时装配退回截断原文
+    // 测试注入 fake）；空/失败时装配退回截断原文。groupId 只用来给用量统计标明会话
     using Summarizer = std::function<std::string(const std::string &systemPrompt,
-                                                  const std::string &userPrompt)>;
+                                                  const std::string &userPrompt,
+                                                  std::uint64_t groupId)>;
 
     // state：观察状态（总开关 + 监控群集）唯一真值来源，逐步查询以支持即时生效。
     // bot：组合根的活值（ADR-023），每次操作开头取一份快照（bot.name/aliases 重载即生效；

@@ -323,7 +323,7 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     const std::string digestAnswer = textOf(scene, "context_digest");
     json digestRequests = json::array();
     chat.setContextDigestWorker(
-        [&digestRequests, &digestAnswer](const std::string &systemPrompt, const std::string &material)
+        [&digestRequests, &digestAnswer](const std::string &systemPrompt, const std::string &material, const std::string &)
         {
             digestRequests.push_back({{"system", systemPrompt}, {"user", material}});
             return digestAnswer;
@@ -348,7 +348,7 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     GroupContextService groupContext(&groupList, identity, &groupStore);
     bool groupSummaryNeeded = false;
     groupContext.setSummarizer(
-        [&groupSummaryNeeded](const std::string &, const std::string &)
+        [&groupSummaryNeeded](const std::string &, const std::string &, std::uint64_t)
         {
             groupSummaryNeeded = true;
             return std::string{};

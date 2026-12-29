@@ -241,7 +241,8 @@ TEST(ModelFailoverTest, MemoryExtractionRequestCanBeStoredAndSentAgainVerbatim)
             received.push_back(request);
             return endpoint.model == "down" ? failed(502) : answered(kExtraction);
         },
-        registry);
+        registry, [](ConversationKind kind, std::uint64_t number)
+        { return (kind == ConversationKind::Direct ? "一对一-" : "多人-") + std::to_string(number); });
     const ExtractionRequest request = extractor.buildRequest(10, {turn});
     EXPECT_EQ(request.sourceStartId, 7);
     EXPECT_EQ(request.sourceEndId, 8);
@@ -255,6 +256,7 @@ TEST(ModelFailoverTest, MemoryExtractionRequestCanBeStoredAndSentAgainVerbatim)
     ASSERT_EQ(received[1].history.size(), 1u);
     EXPECT_EQ(received[1].history[0].content, received[0].history[0].content);
     EXPECT_EQ(received[0].usage_label, "长期记忆提取");
+    EXPECT_EQ(received[0].conversation_id, "一对一-10");
     EXPECT_EQ(outcome.status, ExtractionOutcome::Status::Done);
     ASSERT_EQ(outcome.mutations.size(), 1u);
     EXPECT_EQ(outcome.mutations.front().item.source_start_id, 7);

@@ -159,6 +159,7 @@ struct Harness
     std::vector<std::string> agentContracts; // 主 Agent 每次请求的 system 注记
     std::vector<std::vector<ChatMessage>> agentHistories;
     std::vector<std::vector<std::string>> agentSchemas; // 主 Agent 每次请求的工具表
+    std::vector<std::string> agentConversations;         // 主 Agent 每次请求带的会话标识
     std::vector<std::string> workerSystems; // 杂务模型调用记录
     std::vector<std::string> workerUsers;
 
@@ -189,8 +190,9 @@ struct Harness
             });
         service->setMainAgent(
             [this](const std::string &contract, const std::vector<ChatMessage> &history,
-                   const std::vector<std::string> &schemas)
+                   const std::vector<std::string> &schemas, const std::string &conversationId)
             {
+                agentConversations.push_back(conversationId);
                 agentContracts.push_back(contract);
                 agentHistories.push_back(history);
                 agentSchemas.push_back(schemas);
@@ -201,7 +203,7 @@ struct Harness
                 return response;
             });
         service->setWorker(
-            [this](const std::string &system, const std::string &user)
+            [this](const std::string &system, const std::string &user, const std::string &)
             {
                 workerSystems.push_back(system);
                 workerUsers.push_back(user);
@@ -641,7 +643,7 @@ TEST(EngagementSessionTest, FollowUpDoesNotConsumeLullHourlyCap)
 TEST(EngagementContextTest, MoodLineUpdatesEveryThreeSpeaksAndFeedsMaterial)
 {
     Harness harness;
-    harness.service->setWorker([](const std::string &, const std::string &)
+    harness.service->setWorker([](const std::string &, const std::string &, const std::string &)
                                { return "有点困但来劲\n"; });
     harness.service->onAtActivated(8823, "话题");
     harness.feed(8823, "群友开场", harness.now); // 快照非空，runTurn 才会装配材料
@@ -659,11 +661,42 @@ TEST(EngagementContextTest, MoodLineUpdatesEveryThreeSpeaksAndFeedsMaterial)
               std::string::npos);
 }
 
+// 会话轮、情绪基调与压缩都标明是哪个群的会话（用量统计用），标识本身不进请求
+TEST(EngagementContextTest, ModelCallsCarryTheConversationIdOutsideTheRequest)
+{
+    Harness harness;
+    harness.service->setConversationIdOf([](ConversationKind kind, std::uint64_t number)
+                                         { return (kind == ConversationKind::Multi ? "多人-" : "一对一-") +
+                                                  std::to_string(number); });
+    std::vector<std::string> workerConversations;
+    harness.service->setWorker(
+        [&workerConversations](const std::string &, const std::string &, const std::string &conversationId)
+        {
+            workerConversations.push_back(conversationId);
+            return "有点困但来劲";
+        });
+    harness.service->onAtActivated(8823, "话题");
+    harness.feed(8823, "群友开场", harness.now);
+    for (int round = 1; round <= 3; ++round)
+    {
+        harness.turnResponses.push_back(sayResponse("第" + std::to_string(round) + "句话"));
+        harness.service->runTurn(8823);
+    }
+
+    EXPECT_EQ(harness.agentConversations, (std::vector<std::string>(3, "多人-8823")));
+    EXPECT_EQ(workerConversations, (std::vector<std::string>{"多人-8823"})) << "第 3 轮后的情绪基调";
+    for (const std::string &contract : harness.agentContracts)
+        EXPECT_EQ(contract.find("多人-8823"), std::string::npos);
+    for (const std::vector<ChatMessage> &history : harness.agentHistories)
+        for (const ChatMessage &message : history)
+            EXPECT_EQ(message.content.find("多人-8823"), std::string::npos);
+}
+
 // 预算内的材料里，情绪基调那一行只出现一次（曾经在这个分支被加了两遍）
 TEST(EngagementContextTest, MoodLineAppearsOnceInTheMaterial)
 {
     Harness harness;
-    harness.service->setWorker([](const std::string &, const std::string &) { return "有点困但来劲"; });
+    harness.service->setWorker([](const std::string &, const std::string &, const std::string &) { return "有点困但来劲"; });
     harness.service->onAtActivated(8823, "话题");
     harness.feed(8823, "群友开场", harness.now);
     for (int round = 1; round <= 4; ++round)
@@ -1140,7 +1173,7 @@ TEST(EngagementContextTest, OverBudgetWindowCompressedToDigestPlusTail)
     for (int index = 0; index < 10; ++index)
         harness.feedRaw(8823, "消息" + std::to_string(index) + repeatUtf8("讨论", 175),
                         harness.now + index);
-    harness.service->setWorker([&harness](const std::string &system, const std::string &user)
+    harness.service->setWorker([&harness](const std::string &system, const std::string &user, const std::string &)
                                {
                                    harness.workerSystems.push_back(system);
                                    harness.workerUsers.push_back(user);
@@ -1824,7 +1857,7 @@ TEST(EngagementIntegrationTest, ObserveFeedsEngagementAndNameMentionActivates)
     EngagementService engagement(liveBot, &store, affect, &sender, [] { return std::int64_t(1000); });
     contextService.setEngagement(&engagement);
     int workerCalls = 0;
-    engagement.setWorker([&workerCalls](const std::string &, const std::string &)
+    engagement.setWorker([&workerCalls](const std::string &, const std::string &, const std::string &)
                          {
                              ++workerCalls;
                              return std::string();
@@ -2300,7 +2333,7 @@ TEST(EngagementDecisionPointTest, AlwaysPresentShellFollowsLiveAffectSwitches)
     std::string judgeModel = "judge-a";
     std::vector<std::string> judgeCalls; // 每次 worker 调用实际用的模型
     affect::JudgePolicy judge(
-        [&judgeModel, &judgeCalls]() -> affect::JudgePolicy::Target
+        [&judgeModel, &judgeCalls](std::uint64_t) -> affect::JudgePolicy::Target
         {
             const std::string model = judgeModel;
             return {[model, &judgeCalls](const std::string &, const std::string &)
@@ -2744,7 +2777,7 @@ void wirePlannedAgent(Harness &harness, int &calls)
 {
     harness.service->setPlannedAgent(
         [&harness, &calls](const std::string &contract, const std::vector<ChatMessage> &history,
-                           const std::vector<std::string> &schemas)
+                           const std::vector<std::string> &schemas, const std::string &)
         {
             ++calls;
             harness.agentContracts.push_back(contract);

@@ -679,7 +679,8 @@ EngagementService::PreparedContext EngagementService::prepareContext(
     for (std::size_t index = compressCount; index < fresh.size(); ++index)
         tailLines += formatGroupLine(bot, fresh[index], replies) + "\n";
     // 合并逻辑与私聊滚动摘要共用（Application/ContextDigest）：失败返回空串
-    const std::string merged = mergeDigest(worker, kCompressSystem, digest, chunkLines);
+    const std::string merged = mergeDigest(worker, kCompressSystem, digest, chunkLines,
+                                           conversationIdOf(ConversationKind::Multi, fresh.front().groupId));
     if (!merged.empty())
     {
         context.digest = merged;
@@ -1077,10 +1078,11 @@ void EngagementService::runTurn(std::uint64_t groupId)
     // 同一回复里的其它调用不执行；只有未知工具时按本拍沉默处理，不再追问
     // 计划 v2 生效时不追加服务契约（plannedAgent）；没接线时退回 mainAgent
     const MainAgent &agent = planInEffect && plannedAgent ? plannedAgent : mainAgent;
+    const std::string conversationId = conversationIdOf(ConversationKind::Multi, groupId);
     ToolLoopHooks hooks;
     hooks.maxRounds = kTurnToolRounds;
-    hooks.request = [&agent, &contract, &schemas](const std::vector<ChatMessage> &turnHistory)
-    { return agent(contract, turnHistory, schemas); };
+    hooks.request = [&agent, &contract, &schemas, &conversationId](const std::vector<ChatMessage> &turnHistory)
+    { return agent(contract, turnHistory, schemas, conversationId); };
     hooks.requireToolCallsFinishReason = false;
     // 定案动词：group_say、send_voice（用语音说，2026-11-16）、leave_topic
     hooks.stopsBeforeExecution = [](const ResponseToolCall &call)
@@ -1170,8 +1172,8 @@ void EngagementService::runTurn(std::uint64_t groupId)
     }
     else
     {
-        ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas), tools,
-                                          ToolContext{0, 0, std::string(), groupId}, hooks);
+        ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas, conversationId), tools,
+                                          ToolContext{0, 0, std::string(), groupId, conversationId}, hooks);
         recallTools.merge(loop.recalled);
         if (loop.stop == ToolLoopStop::ToolCancelled)
             return;
@@ -1212,8 +1214,8 @@ void EngagementService::runTurn(std::uint64_t groupId)
                 std::vector<ChatMessage> retryHistory = history;
                 appendRetryNote(retryHistory, affect::retryNote(first, turn.text));
                 ToolLoopResult again =
-                    runToolLoop(retryHistory, agent(contract, retryHistory, schemas), tools,
-                                ToolContext{0, 0, std::string(), groupId}, hooks);
+                    runToolLoop(retryHistory, agent(contract, retryHistory, schemas, conversationId), tools,
+                                ToolContext{0, 0, std::string(), groupId, conversationId}, hooks);
                 recallTools.merge(again.recalled);
                 if (again.stop == ToolLoopStop::ToolCancelled)
                     return;
@@ -1416,7 +1418,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         const std::string mood = utils::trim(worker(
             "你是情绪观察员。根据助手的最新群聊发言，用不超过 16 个字概括她此刻的情绪基调"
             "（例：有点困但来劲／被夸了有点不好意思／认真干活中）。只输出这一句，不要解释。",
-            "她最新的发言：" + latestSpeech));
+            "她最新的发言：" + latestSpeech, conversationId));
         std::lock_guard<std::mutex> lock(mutex);
         auto moodIt = sessions.find(groupId);
         if (!mood.empty() && moodIt != sessions.end() &&
