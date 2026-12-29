@@ -4,6 +4,7 @@
 #include "../ModelHttp.h"
 #include "../ResponseBody.h"
 #include "../ThinkingText.h"
+#include "../TokenUsage.h"
 #include "../Log/Log.h"
 #include "../../utils/CurlRequestControl.h"
 #include "../../utils/JsonRead.h"
@@ -178,13 +179,7 @@ ChatResponse AnthropicStandard::chat_json_parse(const std::string &response)
 
         responseFormat.finish_reason = unifiedFinishReason(json_read::valueOr(json_data, "stop_reason", ""));
 
-        if (const nlohmann::json *usage = json_read::member(json_data, "usage"))
-        {
-            responseFormat.input_tokens = json_read::valueOr(*usage, "input_tokens", 0);
-            responseFormat.output_tokens = json_read::valueOr(*usage, "output_tokens", 0);
-            // Anthropic 不返回 total，自己加
-            responseFormat.total_tokens = responseFormat.input_tokens + responseFormat.output_tokens;
-        }
+        token_usage::readAnthropic(json_data, responseFormat);
 
         return responseFormat;
     }
@@ -229,12 +224,7 @@ VisionResponse AnthropicStandard::vision_json_parse(const std::string &response)
 
         responseFormat.finish_reason = json_read::valueOr(json_data, "stop_reason", "");
 
-        if (const nlohmann::json *usage = json_read::member(json_data, "usage"))
-        {
-            responseFormat.input_tokens = json_read::valueOr(*usage, "input_tokens", 0);
-            responseFormat.output_tokens = json_read::valueOr(*usage, "output_tokens", 0);
-            responseFormat.total_tokens = responseFormat.input_tokens + responseFormat.output_tokens;
-        }
+        token_usage::readAnthropic(json_data, responseFormat);
     }
     catch (const std::exception &e)
     {

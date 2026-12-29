@@ -34,6 +34,11 @@
  * "content_filter"（被拦下）；其余的值照供应商原样给出，正常结束可能是 "stop"，也可能是 "end_turn"。
  * 看图的 finish_reason 没有调用方判断，不统一。
  *
+ * 用量：input_tokens 是这次输入的总量（含命中提示词缓存的部分），cached_input_tokens 是其中命中缓存的
+ * 那一部分，供应商没给就是 0。各家写法不同，由适配器换算成这一种（ModelApiCaller/TokenUsage.h）：
+ * Anthropic 原始的 input_tokens 不含读写缓存的部分，这里给出的是加上之后的总量；DeepSeek 走 OpenAI 协议时
+ * 同一个命中量会写在两个字段里，只取一个，不相加。生图没有命中量。
+ *
  * 聊天的 content 已去掉开头的 <think>…</think>（ModelApiCaller/ThinkingText.h），看图的不去。
  * 看图只收 base64，图片格式由适配器按文件头认（ModelApiCaller/ImageMimeType.h）。
  */

@@ -22,7 +22,8 @@ struct ChatResponse
 
     std::vector<ResponseToolCall> tool_calls; // finish_reason=="tool_calls" 时非空
 
-    int input_tokens = 0;
+    int input_tokens = 0;        // 输入总量，含命中缓存的部分（约定见 LLMPort.h）
+    int cached_input_tokens = 0; // 其中命中提示词缓存的部分
     int output_tokens = 0;
     int total_tokens = 0;
 

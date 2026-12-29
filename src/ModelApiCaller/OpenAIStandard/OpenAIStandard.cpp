@@ -4,6 +4,7 @@
 #include "../ModelHttp.h"
 #include "../ResponseBody.h"
 #include "../ThinkingText.h"
+#include "../TokenUsage.h"
 #include "../Log/Log.h"
 #include "../../utils/CurlRequestControl.h"
 #include "../../utils/JsonRead.h"
@@ -216,12 +217,7 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
             return response_body::missingReply<ChatResponse>(json_data);
         }
 
-        if (const nlohmann::json *usage = json_read::member(json_data, "usage"))
-        {
-            responseFormat.input_tokens = json_read::valueOr(*usage, "prompt_tokens", 0);
-            responseFormat.output_tokens = json_read::valueOr(*usage, "completion_tokens", 0);
-            responseFormat.total_tokens = json_read::valueOr(*usage, "total_tokens", 0);
-        }
+        token_usage::readOpenAI(json_data, responseFormat);
 
         return responseFormat;
     }
@@ -307,12 +303,7 @@ VisionResponse OpenAIStandard::vision_json_parse(const std::string &response)
         }
 
         // 获取 usage 中的内容
-        if (const nlohmann::json *usage = json_read::member(doc, "usage"))
-        {
-            responseFormat.output_tokens = json_read::valueOr(*usage, "completion_tokens", 0);
-            responseFormat.input_tokens = json_read::valueOr(*usage, "prompt_tokens", 0);
-            responseFormat.total_tokens = json_read::valueOr(*usage, "total_tokens", 0);
-        }
+        token_usage::readOpenAI(doc, responseFormat);
     }
     catch (const std::exception &e)
     {

@@ -1212,7 +1212,7 @@ Anthropic 适配器虽然已注册，但当前 `request_chat` 不读取 `ChatReq
 
 Dock 统一暴露 `RequestChat`、`RequestVision` 和 `RequestDraw`。不支持的 API standard 返回错误结构，不让调用方直接操作适配器。
 
-每种情况下适配器返回什么（成功、供应商报错、本地的 502 / 503 / 504、取消）、重试规则，以及 `finish_reason`、思考内容、图片格式的处理，约定写在 `Port/LLMPort.h` 开头；对照表见[卷 11 §3.1](tech-max/11-模型调用层.md#31-适配器的约定)。
+每种情况下适配器返回什么（成功、供应商报错、本地的 502 / 503 / 504、取消）、重试规则，以及 `finish_reason`、思考内容、图片格式、用量（输入总量与其中命中提示词缓存的部分）的处理，约定写在 `Port/LLMPort.h` 开头；对照表见[卷 11 §3.1](tech-max/11-模型调用层.md#31-适配器的约定)。
 
 ### 13.3 OpenAI 兼容聊天
 
