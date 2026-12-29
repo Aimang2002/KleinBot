@@ -3080,6 +3080,60 @@
       font-size: 13.5px;
     }
 
+    /* ---------- model usage ---------- */
+
+    /* 窄屏放不下七列时表格自己横向滚动，页面不跟着动 */
+    .usage-scroll {
+      margin: 0 calc(-1 * var(--panel-pad));
+      overflow-x: auto;
+    }
+
+    .usage-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--fs-13);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .usage-table th,
+    .usage-table td {
+      padding: 9px 12px;
+      border-top: 1px solid var(--line);
+      text-align: right;
+      font-weight: var(--fw-regular);
+    }
+
+    .usage-table th:first-child {
+      padding-left: var(--panel-pad);
+      text-align: left;
+    }
+
+    .usage-table th:last-child,
+    .usage-table td:last-child {
+      padding-right: var(--panel-pad);
+    }
+
+    .usage-table thead th {
+      font-size: var(--fs-12);
+      color: var(--text-3);
+    }
+
+    .usage-table tfoot th,
+    .usage-table tfoot td {
+      border-top-color: var(--line-strong);
+      font-weight: var(--fw-semibold);
+    }
+
+    #usageDays {
+      height: 32px;
+      padding: 0 8px;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--r-s);
+      background: var(--bg-2);
+      font-size: var(--fs-13);
+    }
+
     /* ---------- banner / notes / empty ---------- */
 
     #banner {
@@ -3674,6 +3728,29 @@
           </header>
           <div id="botInfoBody"></div>
         </section>
+        <section id="usageView" class="view" hidden>
+          <header class="page-head">
+            <div class="page-head-main">
+              <div class="page-meta">概况 / 只读</div>
+              <h1 class="page-title" tabindex="-1">模型用量</h1>
+              <p class="page-hint">每次调用模型都会记一次。命中量是输入里命中供应商提示词缓存的部分，命中率＝命中量÷输入总量。单位是 token；供应商没有返回用量的调用只计次数。</p>
+            </div>
+            <div class="page-head-actions">
+              <select id="usageDays" aria-label="统计时段">
+                <option value="1">今天</option>
+                <option value="7" selected>最近 7 天</option>
+                <option value="30">最近 30 天</option>
+                <option value="90">最近 90 天</option>
+                <option value="365">最近 365 天</option>
+              </select>
+              <button id="usageRefresh" class="btn btn-secondary" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+                <span class="btn-text">刷新</span>
+              </button>
+            </div>
+          </header>
+          <div id="usageBody"></div>
+        </section>
         <section id="perceptionView" class="view" hidden>
           <header class="page-head">
             <div class="page-head-main">
@@ -3754,6 +3831,7 @@
     const MODELS_KEY = "__models__";
     const PERCEPTION_KEY = "__perception__";
     const BOTINFO_KEY = "__botinfo__";
+    const USAGE_KEY = "__usage__";
     let activePane = "";
     let modelsLoaded = false;
     let loadedSchemaVersion; // 原样保留的 schema_version：面板不提供编辑，保存时写回原值
@@ -4638,6 +4716,7 @@
       if (key === MODELS_KEY) return $("modelsView");
       if (key === PERCEPTION_KEY) return $("perceptionView");
       if (key === BOTINFO_KEY) return $("botInfoView");
+      if (key === USAGE_KEY) return $("usageView");
       return document.querySelector('#panes .pane[data-key="' + CSS.escape(key) + '"]');
     }
 
@@ -4661,8 +4740,9 @@
       $("modelsView").hidden = key !== MODELS_KEY;
       $("perceptionView").hidden = key !== PERCEPTION_KEY;
       $("botInfoView").hidden = key !== BOTINFO_KEY;
-      // 基础信息只读、群聊设置即时写入：这两页没有保存栏；配置还没读到时配置页也没有可保存的内容
-      $("saveBar").hidden = key === PERCEPTION_KEY || key === BOTINFO_KEY ||
+      $("usageView").hidden = key !== USAGE_KEY;
+      // 基础信息与模型用量只读、群聊设置即时写入：这几页没有保存栏；配置还没读到时配置页也没有可保存的内容
+      $("saveBar").hidden = key === PERCEPTION_KEY || key === BOTINFO_KEY || key === USAGE_KEY ||
         (key !== MODELS_KEY && !configRendered());
       if (!saving) setButtonText($("save"), key === MODELS_KEY ? "保存模型注册表" : "保存配置");
       $("navToggleLabel").textContent = currentLabel ? "分区：" + currentLabel : "分区";
@@ -4672,6 +4752,7 @@
       if (key === MODELS_KEY && !modelsLoaded) loadModels();
       if (key === PERCEPTION_KEY) loadPerception();
       if (key === BOTINFO_KEY) loadBotInfo();
+      if (key === USAGE_KEY) loadUsage();
       // 横幅不随切页清空：诊断要留到改好或下一次保存成功
       if (opts.focus) {
         window.scrollTo(0, 0);
@@ -5349,6 +5430,102 @@
       applyBotInfoToNav(data);
     }
 
+    // 单元格只放文字；行首的名字用 th，读屏逐格念时带得出是哪一行
+    function usageCell(tag, text, scope) {
+      const cell = document.createElement(tag);
+      if (scope) cell.scope = scope;
+      cell.textContent = text;
+      return cell;
+    }
+
+    function usageRow(name, total) {
+      const count = (value) => value.toLocaleString("en-US");
+      const hitRate = total.input_tokens === 0 ? "—"
+        : (total.cached_input_tokens / total.input_tokens * 100).toFixed(1) + "%";
+      const row = document.createElement("tr");
+      row.append(usageCell("th", name, "row"),
+        usageCell("td", count(total.calls)),
+        usageCell("td", count(total.failures)),
+        usageCell("td", count(total.input_tokens)),
+        usageCell("td", count(total.cached_input_tokens)),
+        usageCell("td", hitRate),
+        usageCell("td", count(total.output_tokens)));
+      return row;
+    }
+
+    function usageCard(title, nameHeading, totals) {
+      const sum = { calls: 0, failures: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+      const head = document.createElement("tr");
+      for (const text of [nameHeading, "调用次数", "失败次数", "输入总量", "命中量", "命中率", "输出量"])
+        head.appendChild(usageCell("th", text, "col"));
+      const tableHead = document.createElement("thead");
+      tableHead.appendChild(head);
+      const tableBody = document.createElement("tbody");
+      for (const total of totals) {
+        tableBody.appendChild(usageRow(total.name || "未标注", total));
+        for (const key of Object.keys(sum)) sum[key] += total[key];
+      }
+      const tableFoot = document.createElement("tfoot");
+      tableFoot.appendChild(usageRow("合计", sum));
+
+      const table = document.createElement("table");
+      table.className = "usage-table";
+      table.append(tableHead, tableBody, tableFoot);
+      const scroll = document.createElement("div");
+      scroll.className = "usage-scroll";
+      scroll.tabIndex = 0; // 窄屏要能用键盘横向滚动
+      scroll.setAttribute("role", "region");
+      scroll.setAttribute("aria-label", title);
+      scroll.appendChild(table);
+
+      const heading = document.createElement("h2");
+      heading.className = "section-title";
+      heading.textContent = title;
+      const section = document.createElement("div");
+      section.className = "section";
+      section.append(heading, scroll);
+      const card = document.createElement("div");
+      card.className = "card";
+      card.appendChild(section);
+      return card;
+    }
+
+    // “模型用量”页：数据来自 GET /api/usage，只有按用途、按模型的总体数
+    async function loadUsage() {
+      const body = $("usageBody");
+      const days = $("usageDays").value;
+      viewState(body, "正在读取……", { busy: true });
+      let data;
+      try {
+        const response = await request("/api/usage?days=" + days, { method: "GET" });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => null);
+          viewState(body, "读取失败（HTTP " + response.status + "）。",
+            { detail: detail && detail.error ? detail.error : "", retry: loadUsage });
+          return;
+        }
+        data = await response.json();
+      } catch (error) {
+        if (error.message !== "unauthorized")
+          viewState(body, CONNECTION_ERROR_TEXT, { detail: error.message, retry: loadUsage });
+        return;
+      }
+      if ($("usageDays").value !== days) return; // 等待时又换了时段：用后一次的结果
+
+      const range = data.first_date === data.last_date ? data.first_date
+        : data.first_date + " 至 " + data.last_date;
+      if (data.by_label.length === 0) {
+        viewState(body, range + " 没有模型调用记录。");
+        return;
+      }
+      const note = document.createElement("p");
+      note.className = "note";
+      note.textContent = "统计时段：" + range + "，按机器人所在机器的日期计。";
+      body.replaceChildren(note, usageCard("按用途", "用途", data.by_label),
+        usageCard("按模型", "模型", data.by_model));
+      body.removeAttribute("aria-busy");
+    }
+
     async function loadPerception() {
       const body = $("perceptionBody");
       clearDiagnostics("perception");
@@ -5624,6 +5801,7 @@
         nav.textContent = "";
         const overview = navGroup("overview", "概况", "只读");
         overview.appendChild(navItem({ key: BOTINFO_KEY, label: "基础信息", sub: "正在读取……", status: true }));
+        overview.appendChild(navItem({ key: USAGE_KEY, label: "模型用量" }));
         const configGroup = navGroup("config", "配置文件", "保存配置后写入 .config.json");
         const panes = $("panes");
         panes.textContent = "";
@@ -5709,7 +5887,7 @@
         // 导航里基础信息的连接状态异步刷新，不阻塞配置面板渲染
         refreshBotInfoNav();
         const known = activePane === MODELS_KEY || activePane === PERCEPTION_KEY ||
-          activePane === BOTINFO_KEY || viewFor(activePane || "-") !== null;
+          activePane === BOTINFO_KEY || activePane === USAGE_KEY || viewFor(activePane || "-") !== null;
         selectPane(known && activePane ? activePane : (firstKey || MODELS_KEY));
         renderBanner();
         refreshDirtyState();
@@ -7049,6 +7227,8 @@
     });
     $("botInfoRefresh").addEventListener("click", () => loadBotInfo());
     $("perceptionRefresh").addEventListener("click", () => loadPerception());
+    $("usageRefresh").addEventListener("click", () => loadUsage());
+    $("usageDays").addEventListener("change", () => loadUsage());
     $("addProvider").addEventListener("click", addProviderAndFocus);
     $("logout").addEventListener("click", async () => {
       refreshDirtyState();

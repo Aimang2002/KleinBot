@@ -10,15 +10,19 @@
 #include "../Network/OneBotApiChannel.h"
 #include "../Network/TransportConfig.h"
 #include "../Perception/GroupListService.h"
+#include "../Persistence/ModelUsageStore.h"
 #include "../Version/VersionInfo.h"
 #include "../utils/JsonRead.h"
+#include "../utils/LocalDate.h"
 #include "../../Library/httplib/httplib.h"
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -361,13 +365,56 @@ json buildBotInfoResponse(const ConfigSnapshotStore &store, OneBotApiChannel *ap
 }
 }
 
+namespace
+{
+constexpr int kDefaultUsageDays = 7;
+constexpr int kMaxUsageDays = 365;
+
+// 用量统计的天数：没写用默认值，写得不对没有值
+std::optional<int> usageDaysOf(const httplib::Request &request)
+{
+    if (!request.has_param("days"))
+        return kDefaultUsageDays;
+    const std::string text = request.get_param_value("days");
+    const std::size_t maxDigits = std::to_string(kMaxUsageDays).size();
+    if (text.empty() || text.size() > maxDigits || text.find_first_not_of("0123456789") != std::string::npos)
+        return std::nullopt;
+    const int days = std::stoi(text);
+    if (days < 1 || days > kMaxUsageDays)
+        return std::nullopt;
+    return days;
+}
+
+// 含今天在内最近 days 天的第一天。从今天正午往回数，夏令时那天差一小时也不会数错日期
+std::string firstUsageDate(std::time_t now, int days)
+{
+    constexpr std::time_t kDaySeconds = 24 * 3600;
+    const std::time_t noon = localDayStart(now) + kDaySeconds / 2;
+    return localDateIsoOf(noon - (days - 1) * kDaySeconds);
+}
+
+json usageRows(const std::vector<ModelUsageTotal> &totals)
+{
+    json rows = json::array();
+    for (const ModelUsageTotal &total : totals)
+        rows.push_back({{"name", total.name},
+                        {"calls", total.calls},
+                        {"failures", total.failures},
+                        {"input_tokens", total.input_tokens},
+                        {"cached_input_tokens", total.cached_input_tokens},
+                        {"output_tokens", total.output_tokens}});
+    return rows;
+}
+}
+
 std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSettings &settings,
                                                                 const std::string &configPath,
                                                                 const ConfigSnapshotStore &store,
                                                                 ConfigReloader &reloader,
                                                                 ModelRegistry &models,
                                                                 GroupListService *groups,
-                                                                OneBotApiChannel *apiChannel)
+                                                                OneBotApiChannel *apiChannel,
+                                                                ModelUsageStore *usage)
 {
     auto server = std::make_unique<httplib::Server>();
     const std::shared_ptr<ConfigWriter> writer = std::make_shared<ConfigWriter>();
@@ -548,6 +595,34 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
             effects[rule.path] =
                 rule.effect.kind() == ConfigEffect::Kind::Applies ? "applies" : "restart";
         response.set_content(json({{"effects", effects}}).dump(), "application/json");
+    });
+
+    // 模型用量：最近 days 天（默认 7，1–365，含今天）按用途、按模型的合计。只读按天累加的那张表，
+    // 没有会话标识
+    server->Get("/api/usage", [usage](const httplib::Request &request, httplib::Response &response) {
+        const std::optional<int> days = usageDaysOf(request);
+        if (!days)
+        {
+            response.status = 400;
+            response.set_content(json({{"error", "days 必须是 1 到 " + std::to_string(kMaxUsageDays) + " 的整数"}}).dump(),
+                                 "application/json");
+            return;
+        }
+        if (usage == nullptr || !usage->isOpen())
+        {
+            response.status = 503;
+            response.set_content(json({{"error", "用量记录不可用（数据库未打开）"}}).dump(), "application/json");
+            return;
+        }
+        const std::time_t now = std::time(nullptr);
+        const std::string firstDate = firstUsageDate(now, *days);
+        const std::string lastDate = localDateIsoOf(now);
+        const json body = {{"days", *days},
+                           {"first_date", firstDate},
+                           {"last_date", lastDate},
+                           {"by_label", usageRows(usage->totalsByLabel(firstDate, lastDate))},
+                           {"by_model", usageRows(usage->totalsByModel(firstDate, lastDate))}};
+        response.set_content(body.dump(), "application/json");
     });
 
     server->Get("/api/models", [&store](const httplib::Request &, httplib::Response &response) {
@@ -961,7 +1036,8 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
 void ConfigPanelServer::run(WebUiSettings settings, std::string configPath,
                             const ConfigSnapshotStore &store, ConfigReloader &reloader,
                             ModelRegistry &models, GroupListService *groups,
-                            const std::atomic<bool> &running, OneBotApiChannel *apiChannel)
+                            const std::atomic<bool> &running, OneBotApiChannel *apiChannel,
+                            ModelUsageStore *usage)
 {
     // 页面是面板唯一入口：缺失时报错并放弃启动，不起一个只会回 500 的空服务；
     // 运行中文件被删的场景仍由 GET / 的 500 分支兜底
@@ -979,7 +1055,7 @@ void ConfigPanelServer::run(WebUiSettings settings, std::string configPath,
     while (running.load())
     {
         std::unique_ptr<httplib::Server> server =
-            buildServer(settings, configPath, store, reloader, models, groups, apiChannel);
+            buildServer(settings, configPath, store, reloader, models, groups, apiChannel, usage);
         std::atomic<bool> serverActive{true};
         // 看门狗：running 置假后调 stop() 让阻塞中的 listen 返回
         std::thread watchdog([&running, &serverActive, &server]() {

@@ -1143,7 +1143,7 @@ int main(int argc, char **argv)
 		panelThread = std::thread(
 			ConfigPanelServer::run,
 			settings.webUi, configPath, std::cref(configStore), std::ref(configReloader),
-			std::ref(models), groupListService.get(), std::cref(running), &activeApiChannel);
+			std::ref(models), groupListService.get(), std::cref(running), &activeApiChannel, &modelUsageStore);
 	}
 
 	// 入站连发合并（R2.2，私聊范围）：纯文本私聊连发先攒桶，静默 1.5s / 满 5 条 / 首条后 10s

@@ -13,12 +13,15 @@ using json = nlohmann::json;
 #include "ModelRegistry/ModelRegistry.h"
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupListService.h"
+#include "Persistence/ModelUsageStore.h"
 #include "WebUI/ConfigPanelServer.h"
 #include "Version/VersionInfo.h"
+#include "utils/LocalDate.h"
 #include "../Library/httplib/httplib.h"
 
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1645,4 +1648,141 @@ TEST_F(PanelServerFixture, PerceptionEndpointsWithoutServiceFailSafely)
         ASSERT_TRUE(response);
         EXPECT_EQ(response->status, 503);
     }
+}
+
+namespace
+{
+class PanelUsageTest : public PanelServerFixture
+{
+protected:
+    void SetUp() override
+    {
+        PanelServerFixture::SetUp();
+        if (HasFatalFailure())
+            return;
+        usage = std::make_unique<ModelUsageStore>((dir / "usage.db").string(), [this] { return now; });
+        serveWith(usage.get());
+    }
+    void TearDown() override
+    {
+        PanelServerFixture::TearDown();
+        usage.reset();
+    }
+
+    void serveWith(ModelUsageStore *usageStore)
+    {
+        server->stop();
+        serverThread->join();
+        server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader, *registry,
+                                                nullptr, nullptr, usageStore);
+        port = server->bind_to_any_port("127.0.0.1");
+        serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
+    }
+
+    void record(const std::string &model, const std::string &label, int inputTokens, int cachedTokens,
+                int outputTokens, bool ok = true)
+    {
+        ModelUsage value;
+        value.model = model;
+        value.label = label;
+        value.conversation_id = "onebot:group:8823";
+        value.ok = ok;
+        value.input_tokens = inputTokens;
+        value.cached_input_tokens = cachedTokens;
+        value.output_tokens = outputTokens;
+        usage->report(value);
+    }
+
+    httplib::Result get(const std::string &path)
+    {
+        httplib::Client client("127.0.0.1", port);
+        return client.Get(path, authHeaders());
+    }
+
+    static constexpr std::int64_t kDay = 24 * 3600;
+    // 今天正午：前后几天的记录不会因为测试恰好跨零点而数错
+    std::int64_t now = static_cast<std::int64_t>(localDayStart(std::time(nullptr))) + kDay / 2;
+    std::unique_ptr<ModelUsageStore> usage;
+};
+} // namespace
+
+TEST_F(PanelUsageTest, ReturnsTotalsByLabelAndModelWithoutConversations)
+{
+    record("m1", "回复", 1000, 800, 30);
+    record("m1", "回复", 0, 0, 0, false);
+    record("m2", "", 50, 0, 5);
+
+    const auto result = get("/api/usage");
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->status, 200);
+    EXPECT_EQ(result->body.find("onebot"), std::string::npos);
+    EXPECT_EQ(result->body.find("8823"), std::string::npos);
+    const json body = json::parse(result->body);
+    EXPECT_EQ(body["days"], 7);
+    EXPECT_EQ(body["last_date"], localDateIsoOf(static_cast<std::time_t>(now)));
+    EXPECT_EQ(body["first_date"], localDateIsoOf(static_cast<std::time_t>(now - 6 * kDay)));
+    EXPECT_EQ(body["by_label"],
+              json::parse(R"([
+                  {"name":"回复","calls":2,"failures":1,"input_tokens":1000,"cached_input_tokens":800,"output_tokens":30},
+                  {"name":"","calls":1,"failures":0,"input_tokens":50,"cached_input_tokens":0,"output_tokens":5}])"));
+    ASSERT_EQ(body["by_model"].size(), 2U);
+    EXPECT_EQ(body["by_model"][0]["name"], "m1");
+    EXPECT_EQ(body["by_model"][1]["name"], "m2");
+}
+
+TEST_F(PanelUsageTest, DaysAreCheckedAndIncludeToday)
+{
+    const std::int64_t today = now;
+    record("m", "今天", 10, 0, 1);
+    now = today - 6 * kDay;
+    record("m", "六天前", 10, 0, 1);
+    now = today - 7 * kDay;
+    record("m", "七天前", 10, 0, 1);
+
+    const auto rowsFor = [this](const std::string &days)
+    {
+        const auto result = get("/api/usage?days=" + days);
+        return result && result->status == 200 ? json::parse(result->body)["by_label"].size() : 0;
+    };
+    EXPECT_EQ(rowsFor("1"), 1U);
+    EXPECT_EQ(rowsFor("6"), 1U);
+    EXPECT_EQ(rowsFor("7"), 2U);
+    EXPECT_EQ(rowsFor("8"), 3U);
+    EXPECT_EQ(rowsFor("365"), 3U);
+
+    for (const char *days : {"0", "366", "-1", "7.5", "abc", "", "99999999999"})
+    {
+        const auto result = get(std::string("/api/usage?days=") + days);
+        ASSERT_TRUE(result) << days;
+        EXPECT_EQ(result->status, 400) << days;
+    }
+}
+
+TEST_F(PanelUsageTest, RequiresTheSameTokenAsOtherEndpoints)
+{
+    record("m", "回复", 10, 0, 1);
+    httplib::Client client("127.0.0.1", port);
+    for (const httplib::Headers &headers : {httplib::Headers{}, authHeaders("wrong-token")})
+    {
+        const auto result = client.Get("/api/usage", headers);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->status, 401);
+        EXPECT_EQ(result->body.find("回复"), std::string::npos);
+    }
+}
+
+TEST_F(PanelUsageTest, SaysSoWhenTheRecordsAreUnavailable)
+{
+    serveWith(nullptr);
+    const auto missing = get("/api/usage");
+    ASSERT_TRUE(missing);
+    EXPECT_EQ(missing->status, 503);
+
+    std::filesystem::create_directories(dir / "unusable");
+    ModelUsageStore unopened((dir / "unusable").string());
+    serveWith(&unopened);
+    const auto closed = get("/api/usage");
+    ASSERT_TRUE(closed);
+    EXPECT_EQ(closed->status, 503);
+    server->stop();
 }
