@@ -5444,19 +5444,20 @@
         : (total.cached_input_tokens / total.input_tokens * 100).toFixed(1) + "%";
       const row = document.createElement("tr");
       row.append(usageCell("th", name, "row"),
-        usageCell("td", count(total.calls)),
-        usageCell("td", count(total.failures)),
+        usageCell("td", hitRate),
         usageCell("td", count(total.input_tokens)),
         usageCell("td", count(total.cached_input_tokens)),
-        usageCell("td", hitRate),
-        usageCell("td", count(total.output_tokens)));
+        usageCell("td", count(total.output_tokens)),
+        usageCell("td", count(total.calls)),
+        usageCell("td", count(total.failures)));
       return row;
     }
 
     function usageCard(title, nameHeading, totals) {
       const sum = { calls: 0, failures: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
       const head = document.createElement("tr");
-      for (const text of [nameHeading, "调用次数", "失败次数", "输入总量", "命中量", "命中率", "输出量"])
+      // 命中率紧跟名字：手机上不用横向滚动就看得到
+      for (const text of [nameHeading, "命中率", "输入总量", "命中量", "输出量", "调用次数", "失败次数"])
         head.appendChild(usageCell("th", text, "col"));
       const tableHead = document.createElement("thead");
       tableHead.appendChild(head);
