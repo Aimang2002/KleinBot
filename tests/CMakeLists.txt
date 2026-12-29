@@ -50,6 +50,7 @@ add_executable(kleinbot_tests
     NonTextLabelsTests.cpp
     ModelReadinessTests.cpp
     ModelRegistryTests.cpp
+    ModelUsageTests.cpp
     MultimodalRoutingTests.cpp
     NetworkAuthTests.cpp
     OneBotApiCallerTests.cpp

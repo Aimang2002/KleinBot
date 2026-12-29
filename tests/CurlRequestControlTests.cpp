@@ -6,6 +6,7 @@
 #include "../Library/httplib/httplib.h"
 #include "Action/WebFetchAction.h"
 #include "ModelApiCaller/AnthropicStandard/AnthropicStandard.h"
+#include "ModelApiCaller/Dock.hpp"
 #include "ModelApiCaller/ModelHttp.h"
 #include "ModelApiCaller/OpenAIStandard/OpenAIStandard.h"
 #include "WebSearch/TavilySearchProvider.h"
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <curl/curl.h>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <string>
@@ -605,6 +607,49 @@ TEST(ModelVisionRequestTest, LabelsTheImageByItsOwnHeader)
                   R"({"max_tokens":4096,"messages":[{"content":[{"source":{"data":")" + image.base64 +
                       R"(","media_type":")" + image.mimeType +
                       R"(","type":"base64"},"type":"image"},{"text":"q","type":"text"}],"role":"user"}],"model":"m"})");
+    }
+}
+
+// 用途标签只给自己统计用：对方收到的请求体，带不带标签逐字节相同
+TEST(ModelUsageLabelTest, LabelNeverReachesTheProvider)
+{
+    const std::string label = "用途标签";
+    std::atomic<bool> running{true};
+    Live<DockOptions> network{DockOptions{}};
+    Dock dock(network, &running);
+    FixedReplyServer server(200, R"({"choices":[{"message":{"content":"ok"}}],"content":[{"type":"text","text":"ok"}]})");
+    ASSERT_GT(server.port, 0);
+
+    ChatRequest plain;
+    plain.system_prompt = "系统";
+    plain.history.push_back({"user", "在吗"});
+    plain.tools = {R"({"type":"function","function":{"name":"get_time","description":"现在几点","parameters":{}}})"};
+    ChatRequest labelled = plain;
+    labelled.usage_label = label;
+
+    for (const char *standard : {"OpenAI", "Anthropic"})
+    {
+        ChatModel model;
+        model.api_standard = standard;
+        model.endpoint = server.url() + "/v1/chat";
+        model.api_key = "test-key";
+        const auto expectSameBody = [&](const std::function<int()> &withoutLabel, const std::function<int()> &withLabel)
+        {
+            EXPECT_EQ(withoutLabel(), 200) << standard;
+            const std::string expected = server.lastRequestBody();
+            EXPECT_FALSE(expected.empty()) << standard;
+            EXPECT_EQ(withLabel(), 200) << standard;
+            EXPECT_EQ(server.lastRequestBody(), expected) << standard;
+            EXPECT_EQ(server.lastRequestBody().find(label), std::string::npos) << standard;
+        };
+
+        expectSameBody([&] { return dock.RequestChat(model, "m", plain).code; },
+                       [&] { return dock.RequestChat(model, "m", labelled).code; });
+        expectSameBody([&] { return dock.RequestVision(model, "m", "看图", "aGVsbG8=").code; },
+                       [&] { return dock.RequestVision(model, "m", "看图", "aGVsbG8=", label).code; });
+        if (std::string(standard) == "OpenAI") // Anthropic 不能生图，不发请求
+            expectSameBody([&] { return dock.RequestDraw(model, "m", "画图").code; },
+                           [&] { return dock.RequestDraw(model, "m", "画图", label).code; });
     }
 }
 

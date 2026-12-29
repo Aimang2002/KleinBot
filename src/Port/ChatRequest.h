@@ -52,6 +52,9 @@ struct ChatRequest
     // 本次 HTTP 请求的连接/总超时（毫秒）；0 = 适配器默认（CurlRequestControl 300 秒）。
     // 只给需要快速失败的后台调用（如 judge）用，不进请求体
     long timeout_ms = 0;
+
+    // 用途标签：调用方自己起的短名字，只给用量统计分组用，不进请求体。空 = 没标
+    std::string usage_label;
 };
 
 #endif // CHATREQUEST_H

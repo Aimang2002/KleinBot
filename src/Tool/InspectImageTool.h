@@ -62,7 +62,7 @@ public:
             if (base64.empty())
                 return {"错误：图片文件不可读。", {}, {}};
 
-            const VisionResponse response = dock.RequestVision(endpoint, question, base64);
+            const VisionResponse response = dock.RequestVision(endpoint, question, base64, "看图");
             if (response.cancelled)
                 return {{}, {}, {}, false, true};
             if (response.code != 200)

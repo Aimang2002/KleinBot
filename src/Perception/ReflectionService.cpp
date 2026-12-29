@@ -765,7 +765,7 @@ std::string ReflectionService::ask(std::uint64_t groupId, const Target &target, 
     std::string raw;
     try
     {
-        const Answer answer = target.worker(prepared.systemPrompt, prepared.userPrompt);
+        const Answer answer = target.worker(prepared.systemPrompt, prepared.userPrompt, "回想");
         raw = answer.text;
         if (!answer.modelLabel.empty())
             report.modelLabel = answer.modelLabel; // 换过模型时记实际回答的那个（ADR-037）
@@ -1033,7 +1033,7 @@ ConsolidationReport ReflectionService::proposeNow()
     std::string raw;
     try
     {
-        const Answer answer = target.worker(consolidationSystemPrompt(), consolidationUserPrompt(input));
+        const Answer answer = target.worker(consolidationSystemPrompt(), consolidationUserPrompt(input), "整理");
         raw = answer.text;
         if (!answer.modelLabel.empty())
             report.modelLabel = answer.modelLabel;

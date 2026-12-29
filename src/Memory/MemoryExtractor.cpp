@@ -8,6 +8,8 @@
 
 namespace
 {
+constexpr const char *kPurpose = "长期记忆提取"; // 换模型的日志与用量统计都用它
+
 double clampScore(double value)
 {
     return std::max(0.0, std::min(1.0, value));
@@ -114,12 +116,13 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
     ChatRequest request;
     request.temperature = 0.1;
     request.max_tokens = 1600;
+    request.usage_label = kPurpose;
     request.system_prompt = extraction.systemPrompt;
     request.history.push_back({"user", extraction.userPrompt});
     const int64_t sourceStartId = extraction.sourceStartId;
     const int64_t sourceEndId = extraction.sourceEndId;
 
-    const FailoverResult result = requestInOrder(chain, "长期记忆提取",
+    const FailoverResult result = requestInOrder(chain, kPurpose,
                                                  [this, &request](const ModelEndpointOptions &endpoint)
                                                  { return requester(endpoint, request); });
     const ChatResponse &response = result.response;

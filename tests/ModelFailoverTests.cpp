@@ -254,6 +254,7 @@ TEST(ModelFailoverTest, MemoryExtractionRequestCanBeStoredAndSentAgainVerbatim)
     EXPECT_EQ(received[1].system_prompt, received[0].system_prompt);
     ASSERT_EQ(received[1].history.size(), 1u);
     EXPECT_EQ(received[1].history[0].content, received[0].history[0].content);
+    EXPECT_EQ(received[0].usage_label, "长期记忆提取");
     EXPECT_EQ(outcome.status, ExtractionOutcome::Status::Done);
     ASSERT_EQ(outcome.mutations.size(), 1u);
     EXPECT_EQ(outcome.mutations.front().item.source_start_id, 7);

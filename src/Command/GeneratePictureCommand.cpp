@@ -24,7 +24,7 @@ CommandResult GeneratePictureCommand::execute(const CommandContext &ctx)
         return {TextMessage{"提示词为空！"}};
     }
 
-    auto response = dock.RequestDraw(currentEndpoint(model), prompt);
+    auto response = dock.RequestDraw(currentEndpoint(model), prompt, "生图命令");
 
     if (response.code >= 400)
     {

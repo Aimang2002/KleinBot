@@ -18,6 +18,10 @@
 
 namespace
 {
+// reply() 的用途标签。第一次请求与后续各轮分开：后续各轮的前缀刚发过一遍，缓存命中的情况不同
+constexpr const char *kReplyUsageLabel = "聊天回复";
+constexpr const char *kFollowUpUsageLabel = "聊天后续"; // 工具结果之后的各轮、轮数到顶的收尾、不合格重说
+
 ChatReply failedReply(ChatReply reply, ReplyFailure failure)
 {
     reply.status = ReplyStatus::Failed;
@@ -144,6 +148,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
 
     // 4. 调用 LLM + 工具调用循环
     std::cout << "Send to model..." << std::endl;
+    bundle.request.usage_label = kReplyUsageLabel;
     ChatResponse response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     if (response.cancelled)
         return resultReply;
@@ -160,6 +165,7 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
             return resultReply;
     }
 
+    bundle.request.usage_label = kFollowUpUsageLabel;
     // 工具循环（Application/ToolLoop，与话题会话轮共用同一实现）：≤max_tool_rounds 轮，
     // 超限时追加收尾注再请求一次；terminal/出站消息结束循环
     ToolLoopHooks hooks;
@@ -290,19 +296,22 @@ ChatReply ChatService::reply(uint64_t user_id, const std::string &text,
     return resultReply;
 }
 
-std::string ChatService::buildOnce(const std::string &systemPrompt, const std::string &userPrompt)
+std::string ChatService::buildOnce(const std::string &systemPrompt, const std::string &userPrompt,
+                                   const std::string &usageLabel)
 {
-    return buildOnceWith(ModelEndpointOptions{}, systemPrompt, userPrompt);
+    return buildOnceWith(ModelEndpointOptions{}, systemPrompt, userPrompt, 0, usageLabel);
 }
 
 namespace
 {
 // 一次性调用的请求（buildOnceWith / buildOnceInOrder 共用）
-ChatRequest onceRequest(const std::string &systemPrompt, const std::string &userPrompt, long timeoutMs)
+ChatRequest onceRequest(const std::string &systemPrompt, const std::string &userPrompt, long timeoutMs,
+                        const std::string &usageLabel)
 {
     ChatRequest request;
     request.temperature = 0.3; // 判断/压缩类任务要稳定，不要创造性
     request.timeout_ms = timeoutMs;
+    request.usage_label = usageLabel;
     request.system_prompt = systemPrompt;
     request.history.push_back({"user", userPrompt});
     return request;
@@ -324,11 +333,11 @@ void logOnceFailure(const std::string &caller, int code, long timeoutMs)
 std::string ChatService::buildOnceWith(const ModelEndpointOptions &worker,
                                        const std::string &systemPrompt,
                                        const std::string &userPrompt,
-                                       long timeoutMs)
+                                       long timeoutMs, const std::string &usageLabel)
 {
     // 本次调用的配置快照（ADR-023）：回退用的默认模型取这一份
     const Live<ChatOptions>::Snapshot chat = this->chatConfig.get();
-    const ChatRequest request = onceRequest(systemPrompt, userPrompt, timeoutMs);
+    const ChatRequest request = onceRequest(systemPrompt, userPrompt, timeoutMs, usageLabel);
 
     ChatResponse response;
     if (worker.configured())
@@ -361,9 +370,9 @@ ChatService::OnceAnswer ChatService::buildOnceInOrder(const EndpointChain &chain
                                                       const std::string &userPrompt, long timeoutMs)
 {
     if (chain.empty())
-        return {buildOnceWith(ModelEndpointOptions{}, systemPrompt, userPrompt, timeoutMs),
+        return {buildOnceWith(ModelEndpointOptions{}, systemPrompt, userPrompt, timeoutMs, purpose),
                 this->chatConfig.get()->defaultModel};
-    const ChatRequest request = onceRequest(systemPrompt, userPrompt, timeoutMs);
+    const ChatRequest request = onceRequest(systemPrompt, userPrompt, timeoutMs, purpose);
     const FailoverResult result = requestInOrder(chain, purpose,
                                                  [this, &request](const ModelEndpointOptions &endpoint)
                                                  { return this->dock.RequestChat(endpoint, request); });
@@ -381,7 +390,7 @@ ChatService::OnceAnswer ChatService::buildOnceInOrder(const EndpointChain &chain
 ChatResponse ChatService::requestInCharacter(uint64_t personaSourceId, const std::string &systemNote,
                                              const std::vector<ChatMessage> &history,
                                              const std::vector<std::string> &toolSchemas,
-                                             bool serviceContract)
+                                             bool serviceContract, const std::string &usageLabel)
 {
     // 历史由调用方给定：不前移该用户的私聊锚点（trimWindow=false）
     auto bundleOpt = this->userSession.buildChatRequest(personaSourceId, false, serviceContract);
@@ -398,11 +407,13 @@ ChatResponse ChatService::requestInCharacter(uint64_t personaSourceId, const std
     bundle.request.history = history;
     bundle.request.tools = toolSchemas;
     bundle.request.system_prompt += systemNote;
+    bundle.request.usage_label = usageLabel;
 
     return this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
 }
 
-std::string ChatService::replyInCharacter(uint64_t user_id, const std::string &prompt)
+std::string ChatService::replyInCharacter(uint64_t user_id, const std::string &prompt,
+                                          const std::string &usageLabel)
 {
     // 单轮、历史清空：不前移私聊锚点，也不注入私聊摘要（trimWindow=false）
     auto bundleOpt = this->userSession.buildChatRequest(user_id, false);
@@ -423,6 +434,7 @@ std::string ChatService::replyInCharacter(uint64_t user_id, const std::string &p
         "\n\n刚才那条不是正式对话，是一个需要你随口回应的小场景：你输出的这句话"
         "会被原样发到QQ里，所以直接说那句话本身——口语、自然，不要前缀、引号、"
         "解释或任何确认语。";
+    bundle.request.usage_label = usageLabel;
 
     ChatResponse response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     if (response.cancelled)

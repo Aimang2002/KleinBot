@@ -168,7 +168,9 @@ public:
         std::string text;
         std::string modelLabel;
     };
-    using Worker = std::function<Answer(const std::string &systemPrompt, const std::string &userPrompt)>;
+    // purpose 说明这次是回想还是整理，给日志与用量统计用，不进提示词
+    using Worker = std::function<Answer(const std::string &systemPrompt, const std::string &userPrompt,
+                                        const std::string &purpose)>;
     struct Target
     {
         Worker worker;

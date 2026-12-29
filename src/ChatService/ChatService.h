@@ -93,19 +93,23 @@ public:
     // 人格化单轮回应（T6）：与 reply() 相同的人格装配（用户人格 / soul 兜底 + 服务契约），
     // 但单轮、不带工具、不写会话不入长期记忆——戳一戳、欢迎、提醒转达等被动场景不值得进记忆。
     // 失败返回空串，调用方决定降级，绝不把错误文案当回复发给用户
-    std::string replyInCharacter(uint64_t user_id, const std::string &prompt);
+    // usageLabel（下同）：这次调用的用途标签，由调用方起，只给用量统计分组用，不进请求体
+    std::string replyInCharacter(uint64_t user_id, const std::string &prompt,
+                                 const std::string &usageLabel = {});
     // 一次性调用（自定 system，低温度）：人格编译等后台任务用。
     // 不写历史、不入记忆队列、无工具；失败返回空串
-    std::string buildOnce(const std::string &systemPrompt, const std::string &userPrompt);
+    std::string buildOnce(const std::string &systemPrompt, const std::string &userPrompt,
+                          const std::string &usageLabel = {});
     // 指定杂务模型的一次性调用（话题判断/上下文压缩等后台苦力任务）：
     // worker 端点已配置则直连该端点，否则回退默认模型。失败（含超时）返回空串。
     // timeoutMs：本次 HTTP 超时（毫秒），0 = 适配器默认 300 秒；judge 用短超时快速失败
     std::string buildOnceWith(const ModelEndpointOptions &worker,
                               const std::string &systemPrompt, const std::string &userPrompt,
-                              long timeoutMs = 0);
+                              long timeoutMs = 0, const std::string &usageLabel = {});
     // 按顺序换模型的一次性调用（ADR-037，回想用）：chain 依次试（见 ModelFailover.h），返回第一个
     // 成功的回复与它的模型名；都没成或取消时 text 为空、modelLabel 是最后试的那个。chain 为空时与
-    // buildOnceWith 未配置端点相同，用默认对话模型。timeoutMs 是每个模型各自的超时
+    // buildOnceWith 未配置端点相同，用默认对话模型。timeoutMs 是每个模型各自的超时。
+    // purpose 是这次调用的用途：换模型时写进日志，同时作用途标签
     struct OnceAnswer
     {
         std::string text;
@@ -121,7 +125,8 @@ public:
     ChatResponse requestInCharacter(uint64_t personaSourceId, const std::string &systemNote,
                                     const std::vector<ChatMessage> &history,
                                     const std::vector<std::string> &toolSchemas,
-                                    bool serviceContract = true);
+                                    bool serviceContract = true,
+                                    const std::string &usageLabel = {});
     // reply() 提供给模型的工具名（决策层情境卡的 available_tools）
     // 这次对话场合下开放的工具名（与 reply() 实际给模型的工具表同一口径）
     std::vector<std::string> toolNamesIn(ToolVenue venue) const { return tools.namesIn(venue); }

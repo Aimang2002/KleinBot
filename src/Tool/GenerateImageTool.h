@@ -58,7 +58,7 @@ public:
             if (prompt.empty())
                 return {"错误：图片提示词不能为空。", {}, {}};
 
-            const ImageResponse response = dock.RequestDraw(endpoint, prompt);
+            const ImageResponse response = dock.RequestDraw(endpoint, prompt, "生图");
             if (response.cancelled)
                 return {{}, {}, {}, false, true};
             if (response.code >= 400 ||

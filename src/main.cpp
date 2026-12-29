@@ -44,6 +44,7 @@
 #include "Affect/SwitchingPolicy.h"
 #include "Persistence/ReminderStore.h"
 #include "Persistence/LearningBacklog.h"
+#include "Persistence/ModelUsageStore.h"
 #include "Reminder/ReminderService.h"
 #include "Perception/PerceptionChannel.h"
 #include "Perception/PerceptionStore.h"
@@ -228,7 +229,7 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 							  "），请向用户说明这一点并致歉。";
 				LOG_INFO("提醒到期：id=" + std::to_string(due.id) + "，user_id=" +
 						 std::to_string(due.user_id));
-				std::string response = chatService.replyInCharacter(due.user_id, prompt);
+				std::string response = chatService.replyInCharacter(due.user_id, prompt, "提醒");
 				if (response.empty())
 				{
 					LOG_WARNING("提醒渲染失败，兜底直发原文：id=" + std::to_string(due.id));
@@ -530,10 +531,13 @@ int main(int argc, char **argv)
 		healthProfiles.registerProfile(outbound);
 	}
 	HealthAggregator healthAggregator(healthProfiles);
+	// 模型用量按日期、模型、用途标签累加进会话库的 model_usage 表。声明在 Dock 之前：Dock 持它的指针，先于它析构
+	ModelUsageStore modelUsageStore(dbPath);
 	// 两个模型适配器每次请求开头从活值取代理（network.proxy 改了下一次请求即用新代理）
 	Dock dock(liveSettings.dock, &running);
 	// 每次模型调用结束上报一次（成功的调用也算，恢复要靠它）
 	dock.setHealthReporter(&healthAggregator);
+	dock.setUsageReporter(&modelUsageStore);
 	// 后台任务按顺序换模型（ADR-037）：回想与长期记忆提取共用这一个顺序——memory.model →
 	// chat.default_model → models.worker，按注册表解析、去重；每次调用前按当前配置现取
 	const EndpointChainProvider backgroundModels = [&liveSettings, &models]()
@@ -651,6 +655,7 @@ int main(int argc, char **argv)
 			if (!modelPtr)
 				return std::string{};
 			ChatRequest request;
+			request.usage_label = "网页摘录";
 			request.system_prompt = "你是网页内容提取器，只输出与问题相关的原文摘录。";
 			request.history.push_back({"user", prompt});
 			const ChatResponse response =
@@ -724,11 +729,13 @@ int main(int argc, char **argv)
 	// 每次调用时解析（热重载即时生效）；显式配置了 endpoint 的旧形态仍直连；名字未注册时
 	// 保持空端点，由 buildOnceWith 回退默认对话模型
 	// timeoutMs：0 = 适配器默认 300 秒（话题会话保持不变）；judge 传自己的短超时
-	const auto makeWorkerSeam = [&chatService](EndpointProvider provider, long timeoutMs = 0)
+	// usageLabel：用量统计里的用途标签
+	const auto makeWorkerSeam = [&chatService](EndpointProvider provider, const std::string &usageLabel,
+											   long timeoutMs = 0)
 	{
-		return [&chatService, provider = std::move(provider), timeoutMs](
+		return [&chatService, provider = std::move(provider), usageLabel, timeoutMs](
 				   const std::string &systemPrompt, const std::string &userPrompt)
-		{ return chatService.buildOnceWith(provider(), systemPrompt, userPrompt, timeoutMs); };
+		{ return chatService.buildOnceWith(provider(), systemPrompt, userPrompt, timeoutMs, usageLabel); };
 	};
 	// 事实卡（经历层 E0，ADR-026）：部署者写的 source/facts.md（可选，与 soul.md 同目录），每次用时现读，
 	// 改了下一次请求即生效。affect.enabled 为真时进判定器与两条群聊路径（部署者事实进 system，
@@ -757,7 +764,7 @@ int main(int argc, char **argv)
 															   const std::string &userPrompt)
 					{
 						return chatService.buildOnceWith(endpoint, systemPrompt, userPrompt,
-														 affect::JudgePolicy::kTimeoutMs);
+														 affect::JudgePolicy::kTimeoutMs, "判定器");
 					},
 					target.modelLabel};
 		});
@@ -804,7 +811,8 @@ int main(int argc, char **argv)
 			const std::uint64_t managerId = liveSettings.bot.get()->managerId;
 			if (managerId == 0)
 				return std::string();
-			return chatService.replyInCharacter(managerId, request.prompt);
+			// 现在用她口吻渲染的来源只有每日早安；以后多了，按 request.sourceId 分开标
+			return chatService.replyInCharacter(managerId, request.prompt, "早安");
 		});
 	// 配置引用的周期自检（ADR-043）：记住上一轮报过失败的键，修好后报一次 ok
 	ConfigReferenceHealth configReferenceHealth(healthAggregator);
@@ -874,7 +882,7 @@ int main(int argc, char **argv)
 											groupContextStore.get(), &messageSender);
 	groupContextService.setSummarizer([&chatService](const std::string &systemPrompt,
 													 const std::string &userPrompt)
-		{ return chatService.buildOnce(systemPrompt, userPrompt); });
+		{ return chatService.buildOnce(systemPrompt, userPrompt, "群聊摘要"); });
 	groupContextService.setSharedAssets(&groupImageAssets);
 	// 群聊瞥视（R1.1，ADR-020）：群图异步瞥视成一行派生描述写回群缓冲占位符，
 	// 零行为变化（只丰富文本、不触发回应）。视觉复用 models.vision。
@@ -893,7 +901,7 @@ int main(int argc, char **argv)
 			if (base64.empty())
 				return {};
 			const VisionResponse response = dock.RequestVision(
-				visionEndpoint(), GlanceService::visionPrompt(hint), base64);
+				visionEndpoint(), GlanceService::visionPrompt(hint), base64, "群图瞥视");
 			if (response.cancelled)
 				return {};
 			if (response.code != 200)
@@ -929,25 +937,34 @@ int main(int argc, char **argv)
 						{ engagementService.leaveTopic(groupId, stepBack, reason); });
 	if (settings.bot.managerId != 0)
 	{
+		// 用途标签：看过工具结果之后的各轮单独一类，它们的前缀刚发过一遍，缓存命中的情况不同
+		const auto engagementUsageLabel = [](const std::vector<ChatMessage> &history)
+		{
+			const bool afterToolResult = !history.empty() && history.back().role == "tool";
+			return afterToolResult ? "话题会话后续" : "话题会话";
+		};
 		engagementService.setMainAgent(
-			[&chatService, managerId = settings.bot.managerId](
-				const std::string &systemNote, const std::vector<ChatMessage> &history,
-				const std::vector<std::string> &toolSchemas)
-			{ return chatService.requestInCharacter(managerId, systemNote, history, toolSchemas); });
-		// 计划 v2 生效的会话轮（经历层 E1）：同一人格，不追加服务契约
-		engagementService.setPlannedAgent(
-			[&chatService, managerId = settings.bot.managerId](
+			[&chatService, engagementUsageLabel, managerId = settings.bot.managerId](
 				const std::string &systemNote, const std::vector<ChatMessage> &history,
 				const std::vector<std::string> &toolSchemas)
 			{
 				return chatService.requestInCharacter(managerId, systemNote, history, toolSchemas,
-													  false);
+													  true, engagementUsageLabel(history));
+			});
+		// 计划 v2 生效的会话轮（经历层 E1）：同一人格，不追加服务契约
+		engagementService.setPlannedAgent(
+			[&chatService, engagementUsageLabel, managerId = settings.bot.managerId](
+				const std::string &systemNote, const std::vector<ChatMessage> &history,
+				const std::vector<std::string> &toolSchemas)
+			{
+				return chatService.requestInCharacter(managerId, systemNote, history, toolSchemas,
+													  false, engagementUsageLabel(history));
 			});
 	}
-	engagementService.setWorker(makeWorkerSeam(workerEndpoint));
+	engagementService.setWorker(makeWorkerSeam(workerEndpoint, "话题会话杂务"));
 	// 私聊滚动摘要（2026-11-08）：锚点前移时把移出窗口的原文合并进摘要。
 	// 20 秒短超时（理由同 judge：在回复路径上，别拖住用户），失败即退化为丢弃那段
-	chatService.setContextDigestWorker(makeWorkerSeam(workerEndpoint, 20000));
+	chatService.setContextDigestWorker(makeWorkerSeam(workerEndpoint, "对话摘要", 20000));
 	// 会话轮可用的注册表工具：群友发图时她能经 inspect_image 看图本身，
 	// 而不止占位符里的瞥视一句话（2026-10-30 真机缺陷）；点名让她画图/重发图时
 	// generate_image/send_image 的图当场发到群里（生图存群库）。看不懂的人名/梗/事件
@@ -982,10 +999,11 @@ int main(int argc, char **argv)
 			EndpointChain chain = backgroundModels();
 			std::string primary = chain.empty() ? liveSettings.chat.get()->defaultModel : chain.front().modelLabel;
 			return {[&chatService, chain = std::move(chain)](const std::string &systemPrompt,
-															 const std::string &userPrompt)
+															 const std::string &userPrompt,
+															 const std::string &purpose)
 					{
 						const ChatService::OnceAnswer answer = chatService.buildOnceInOrder(
-							chain, "回想", systemPrompt, userPrompt, affect::ReflectionRules::kTimeoutMs);
+							chain, purpose, systemPrompt, userPrompt, affect::ReflectionRules::kTimeoutMs);
 						return affect::ReflectionService::Answer{answer.text, answer.modelLabel};
 					},
 					std::move(primary)};
