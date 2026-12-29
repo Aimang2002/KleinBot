@@ -14,6 +14,7 @@
 #include "MessageOptions.h"
 #include "../Affect/AffectOptions.h"
 #include "../utils/Live.h"
+#include "../utils/WallClock.h"
 #include <iostream>
 #include <memory>
 #include <unordered_set>
@@ -42,6 +43,7 @@ public:
     // knowledgeLedger 可空（= 不取用，经历层取用 ADR-029）：非空且当条消息的 affect.enabled 为真时，
     // 群 @ 回复从账本取认识：judge 的 prompt 尾部一份，表达请求并入尾注（与现场事实同一处）；私聊不取。
     // 语音不在这里决定（2026-11-16）：她要用语音时调用 send_voice 工具，语音作为工具出站消息送达
+    // clock：现场的日期与时刻、对照分组的日期、情境卡的钟点都按它算；空 = 系统时钟
     explicit Message(UserSessionService &userSession, ChatService &chatService,
                      MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
                      CommandRegistry &registry, const Live<MessageOptions> &options,
@@ -53,7 +55,8 @@ public:
                      ImageAssetStore *sharedAssets = nullptr,
                      affect::DecisionPolicy *decisionPolicy = nullptr,
                      const affect::DeployerFacts *deployerFacts = nullptr,
-                     affect::KnowledgeLedger *knowledgeLedger = nullptr);
+                     affect::KnowledgeLedger *knowledgeLedger = nullptr,
+                     WallClock clock = {});
 
 	/**
 	 * @brief 消息过滤：群聊触发门槛与私聊放行
@@ -140,6 +143,7 @@ private:
     // 可空：群资产库（ADR-019）。群聊的当前图片进这里（24h），不进发送者个人库；
     // 工具经 ToolContext.shared_scope_id 先查它
     ImageAssetStore *sharedAssets = nullptr;
+    const WallClock clock;
 };
 
 #endif // MESSAGE_H

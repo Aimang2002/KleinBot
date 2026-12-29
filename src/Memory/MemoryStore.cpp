@@ -86,7 +86,8 @@ std::string joinAliases(const std::vector<std::string> &aliases)
 }
 }
 
-MemoryStore::MemoryStore(const std::string &dbPath)
+MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
+    : clock(orSystemClock(std::move(clock)))
 {
     utils::ensureParentDirectories(dbPath);
     if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
@@ -207,7 +208,7 @@ void MemoryStore::upsert(const MemoryItem &item)
     if (db == nullptr || item.memory_key.empty() || item.canonical_text.empty())
         return;
 
-    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const int64_t now = clock();
     const char *sql =
         "INSERT INTO memories (user_id, memory_key, memory_type, canonical_text, search_text,"
         " importance, confidence, source_start_id, source_end_id, active, created_at, updated_at)"
@@ -426,7 +427,7 @@ void MemoryStore::deactivate(uint64_t user_id, const std::string &memoryKey)
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return;
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(std::time(nullptr)));
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(clock()));
     sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(user_id));
     sqlite3_bind_text(stmt, 3, memoryKey.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
@@ -444,7 +445,7 @@ void MemoryStore::deactivateStructuredFact(uint64_t user_id, const std::string &
     sqlite3_stmt *currentStmt = nullptr;
     if (sqlite3_prepare_v2(db, currentSql, -1, &currentStmt, nullptr) == SQLITE_OK)
     {
-        sqlite3_bind_int64(currentStmt, 1, static_cast<sqlite3_int64>(std::time(nullptr)));
+        sqlite3_bind_int64(currentStmt, 1, static_cast<sqlite3_int64>(clock()));
         sqlite3_bind_int64(currentStmt, 2, static_cast<sqlite3_int64>(user_id));
         sqlite3_bind_text(currentStmt, 3, memoryKey.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_step(currentStmt);
@@ -483,7 +484,7 @@ void MemoryStore::deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return;
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(std::time(nullptr)));
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(clock()));
     sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(user_id));
     sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(firstSourceId));
     sqlite3_step(stmt);
@@ -551,7 +552,7 @@ void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSo
             sqlite3_stmt *disableStmt = nullptr;
             if (sqlite3_prepare_v2(db, disableSql, -1, &disableStmt, nullptr) == SQLITE_OK)
             {
-                sqlite3_bind_int64(disableStmt, 1, static_cast<sqlite3_int64>(std::time(nullptr)));
+                sqlite3_bind_int64(disableStmt, 1, static_cast<sqlite3_int64>(clock()));
                 sqlite3_bind_int64(disableStmt, 2, static_cast<sqlite3_int64>(user_id));
                 sqlite3_bind_text(disableStmt, 3, key.first.c_str(), -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(disableStmt, 4, key.second.c_str(), -1, SQLITE_TRANSIENT);
@@ -590,7 +591,7 @@ void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSo
             sqlite3_bind_double(restoreStmt, 7, confidence);
             sqlite3_bind_int64(restoreStmt, 8, static_cast<sqlite3_int64>(sourceStartId));
             sqlite3_bind_int64(restoreStmt, 9, static_cast<sqlite3_int64>(sourceEndId));
-            sqlite3_bind_int64(restoreStmt, 10, static_cast<sqlite3_int64>(std::time(nullptr)));
+            sqlite3_bind_int64(restoreStmt, 10, static_cast<sqlite3_int64>(clock()));
             sqlite3_bind_int64(restoreStmt, 11, static_cast<sqlite3_int64>(user_id));
             sqlite3_bind_text(restoreStmt, 12, key.first.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(restoreStmt, 13, key.second.c_str(), -1, SQLITE_TRANSIENT);
@@ -1043,7 +1044,7 @@ bool MemoryStore::setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write)
     item.confidence = 1.0;
     item.source_start_id = write.sourceId;
     item.source_end_id = write.sourceId;
-    upsertStructuredFact(item, static_cast<int64_t>(std::time(nullptr)));
+    upsertStructuredFact(item, clock());
     return true;
 }
 

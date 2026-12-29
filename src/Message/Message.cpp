@@ -25,7 +25,6 @@
 #include "../Application/NonTextLabels.h"
 #include "../Port/RecallTrace.h"
 #include <algorithm>
-#include <ctime>
 #include <thread>
 #include <chrono>
 
@@ -74,14 +73,14 @@ Message::Message(UserSessionService &userSession, ChatService &chatService,
                  ImageAssetStore *sharedAssets,
                  affect::DecisionPolicy *decisionPolicy,
                  const affect::DeployerFacts *deployerFacts,
-                 affect::KnowledgeLedger *knowledgeLedger)
+                 affect::KnowledgeLedger *knowledgeLedger, WallClock clock)
     : userSession(userSession), chatService(chatService), sender(sender),
       imageAssetStore(imageAssetStore), registry(registry),
       options(options),
       typingIndicator(typingIndicator), perception(perception),
       groupContext(groupContext), decisionRecorder(decisionRecorder), sharedAssets(sharedAssets),
       decisionPolicy(decisionPolicy), affectOptions(affectOptions), deployerFacts(deployerFacts),
-      knowledgeLedger(knowledgeLedger)
+      knowledgeLedger(knowledgeLedger), clock(orSystemClock(std::move(clock)))
 {
 }
 
@@ -226,7 +225,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		if (current_data.message_type != "group" && this->personCards != nullptr)
 		{
 			const std::string privateCard = this->personCards->privateSection(current_data.user_id,
-				current_data.nickname, std::time(nullptr));
+				current_data.nickname, this->clock());
 			if (!privateCard.empty())
 				recallBefore.personCards.push_back(current_data.user_id);
 			situationNote += privateCard;
@@ -256,7 +255,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 稳定文本，接在群聊收敛契约之后进 system；现场事实每分钟都变，并入本轮尾注（请求副本）。
 		// judge 的材料不带现场事实（它自己加“此刻”）
 		const affect::FactsCard facts = isGroup
-			? affect::factsCardFor(affectNow->enabled, this->deployerFacts, std::time(nullptr))
+			? affect::factsCardFor(affectNow->enabled, this->deployerFacts, this->clock())
 			: affect::FactsCard{};
 		situationNote += facts.systemSection;
 		// 取用（经历层，ADR-029）：同样只在群聊、affect 开着且接了账本时有。现场的人 = 群背景里入选的
@@ -270,7 +269,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			? affect::knowledgeCardFor(affectNow->enabled, this->knowledgeLedger,
 				{current_data.group_id, presentPeople},
 				// 对照组的日子只带教导（评测期，ADR-042）
-				affect::holdoutDay(current_data.group_id, currentLocalDateIso()))
+				affect::holdoutDay(current_data.group_id, localDateIsoOf(this->clock())))
 			: affect::KnowledgeCard{};
 		std::string tailNote = facts.sceneNote.empty() ? burstNote
 			: (burstNote.empty() ? facts.sceneNote : burstNote + "\n" + facts.sceneNote);
@@ -291,7 +290,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		std::string peopleLines;
 		if (isGroup && this->personCards != nullptr && this->personCards->enabled())
 		{
-			this->personCards->ensure(current_data.user_id, std::time(nullptr));
+			this->personCards->ensure(current_data.user_id, this->clock());
 			std::vector<PersonPresent> people;
 			people.push_back({current_data.user_id,
 				!current_data.card.empty() ? current_data.card : current_data.nickname});
@@ -319,7 +318,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 				current_data,
 				this->perception != nullptr ? this->perception->topicNoteFor(current_data.group_id)
 											: std::string(),
-				this->chatService.toolNamesIn(ToolVenue::Group), currentLocalHour());
+				this->chatService.toolNamesIn(ToolVenue::Group), localTimeOf(this->clock()).tm_hour);
 			card.knowledgeSection = knowledge.judgeSection;
 			card.knowledgeIds = knowledge.judgeIds;
 			card.peopleSection = peopleLines;

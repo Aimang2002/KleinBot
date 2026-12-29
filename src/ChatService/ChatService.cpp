@@ -118,7 +118,7 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
         if (const std::optional<std::string> schema = this->tools.schemaFor(name))
             bundle.request.tools.push_back(*schema);
     bundle.request.system_prompt += composeToolGuidance(
-        this->tools, offeredToolNames, GuidanceScene::Conversation, {currentLocalDateIso()});
+        this->tools, offeredToolNames, GuidanceScene::Conversation, {localDateIsoOf(this->clock())});
     if (imageRoute == CurrentImageRoute::NativeMultimodal)
     {
         // 每轮互斥的路由指令必须注入消息尾部而不是 system：

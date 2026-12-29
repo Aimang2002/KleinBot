@@ -17,8 +17,8 @@ constexpr std::size_t kFlushThresholdDeltas = 100;
 constexpr std::time_t kHourSeconds = 60 * 60;
 } // namespace
 
-PerceptionChannel::PerceptionChannel(GroupListService *state, PerceptionStore *store)
-    : state(state), store(store)
+PerceptionChannel::PerceptionChannel(GroupListService *state, PerceptionStore *store, WallClock clock)
+    : state(state), store(store), clock(orSystemClock(std::move(clock)))
 {
 }
 
@@ -47,7 +47,7 @@ void PerceptionChannel::observe(const InboundMessage &message, bool interaction)
     const std::vector<std::string> ngrams = extractNgrams(message.plain_text);
     const std::time_t eventTime = message.message_timestamp > 0
                                       ? message.message_timestamp
-                                      : std::time(nullptr);
+                                      : clock();
 
     std::lock_guard<std::mutex> lock(mutex);
     HeatWindow &window = windows[message.group_id];

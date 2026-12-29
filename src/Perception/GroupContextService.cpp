@@ -10,7 +10,6 @@
 #include "../utils/Utils.hpp"
 
 #include <algorithm>
-#include <ctime>
 #include <map>
 
 namespace
@@ -25,8 +24,9 @@ constexpr std::size_t kDirectInjectChars = 2500; // 直灌/摘要分层门槛
 }
 
 GroupContextService::GroupContextService(GroupListService *state, const Live<BotIdentity> &bot,
-                                         GroupContextStore *store, MessageSenderPort *sender)
-    : state(state), botIdentity(bot), store(store), sender(sender)
+                                         GroupContextStore *store, MessageSenderPort *sender,
+                                         WallClock clock)
+    : state(state), botIdentity(bot), store(store), sender(sender), clock(orSystemClock(std::move(clock)))
 {
 }
 
@@ -76,7 +76,7 @@ void GroupContextService::observe(const InboundMessage &message)
     if (record.text.empty())
         record.text = atMentioned ? ("[@" + bot.name + "]") : std::string("[非文本消息]");
     record.timestamp = message.message_timestamp > 0 ? message.message_timestamp
-                                                     : std::time(nullptr);
+                                                     : clock();
     // 点名 = @ 她，或正文含 bot.name / bot.aliases（ASCII 不区分大小写）
     record.mentionsBot = atMentioned || mentionsBotName(bot, message.plain_text);
     record.messageId = !message.message_id_raw.empty()
@@ -136,7 +136,7 @@ void GroupContextService::recordOutbound(std::uint64_t groupId, const OutboundMe
         record.text = !voice->transcript.empty() ? voice->transcript : std::string("[语音]");
     else if (std::holds_alternative<MusicMessage>(outbound))
         record.text = "[音乐]";
-    record.timestamp = std::time(nullptr);
+    record.timestamp = clock();
     record.isSelf = true;
     store->append(record);
     // 只管入库。她这句话算应答还是主动、对跟进有什么影响，由说这句话的路径

@@ -21,6 +21,7 @@
 #include "GroupListService.h"
 #include "../Port/BotIdentity.h"
 #include "../utils/Live.h"
+#include "../utils/WallClock.h"
 #include "../Asset/ImageAsset.h"
 #include "../Port/InboundMessage.h"
 #include "../Port/OutboundMessage.h"
@@ -51,8 +52,10 @@ public:
     // state：观察状态（总开关 + 监控群集）唯一真值来源，逐步查询以支持即时生效。
     // bot：组合根的活值（ADR-023），每次操作开头取一份快照（bot.name/aliases 重载即生效；
     // 已入库的她的发言保留当时的昵称，不回改）
+    // clock：她发言的时刻按它记，别人的消息自己没带时间时也用它；空 = 系统时钟
     GroupContextService(GroupListService *state, const Live<BotIdentity> &bot,
-                        GroupContextStore *store, MessageSenderPort *sender = nullptr);
+                        GroupContextStore *store, MessageSenderPort *sender = nullptr,
+                        WallClock clock = {});
 
     void setSummarizer(Summarizer summarizer) { this->summarizer = std::move(summarizer); }
     // 话题会话服务（组合根注入；观察入库/@ 激活/出站活动都喂给它）
@@ -123,6 +126,7 @@ private:
     ImageAssetStore *sharedAssets = nullptr;
     ImageImporter imageImporter;
     GlanceService *glance = nullptr;
+    const WallClock clock;
 };
 
 #endif // GROUP_CONTEXT_SERVICE_H

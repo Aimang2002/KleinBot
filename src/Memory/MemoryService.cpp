@@ -62,8 +62,8 @@ bool coveredByStructuredFact(const TimestampedMessage &message,
 MemoryService::MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                              Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
                              EndpointChainProvider modelChain, LearningBacklog *backlog,
-                             ConversationIdOf conversationIdOf)
-    : store(dbPath), conversationStore(conversationStore),
+                             ConversationIdOf conversationIdOf, WallClock clock)
+    : store(dbPath, std::move(clock)), conversationStore(conversationStore),
       extractor(dock, models, std::move(conversationIdOf)), config(config),
       modelChain(std::move(modelChain)), backlog(backlog)
 {

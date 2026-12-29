@@ -42,10 +42,10 @@ std::string defaultPersonality(const BotIdentity &bot)
 
 UserSessionService::UserSessionService(const ModelRegistry &mr, ConversationStore &store,
                                        const Live<BotIdentity> &bot, const Live<ChatOptions> &chat,
-                                       const std::string &soulFile)
+                                       const std::string &soulFile, WallClock clock)
     : registry(mr), botIdentity(bot), chatOptions(chat),
       user_messages(std::make_unique<std::unordered_map<uint64_t, Person>>()),
-      soul_file(soulFile), store(store)
+      soul_file(soulFile), store(store), clock(orSystemClock(std::move(clock)))
 {
 }
 
@@ -260,7 +260,7 @@ int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::str
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
     this->ensureUserExistsUnlock(user_id, *bot);
-    const time_t ts = std::time(nullptr);
+    const time_t ts = this->clock();
     // 锁内：先改内存，再写库，保证两者一致；行 id 回填镜像，
     // 供 resetChat 计算上下文起点边界
     auto &history = this->user_messages->find(user_id)->second.user_chatHistory;
@@ -344,7 +344,7 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const Request
     //   3. 被移出窗口的那段原文格式化进 bundle.evicted_lines，由 ChatService 在锁外
     //      交杂务模型合并进 Person::context_digest（不在锁内调模型）
     // 注意：裁切不回写 user_chatHistory，原始历史保持完整
-    const time_t now = std::time(nullptr);
+    const time_t now = this->clock();
     const time_t survival = chat->messageSurvivalSeconds;
 
     std::vector<ChatMessage> filtered;

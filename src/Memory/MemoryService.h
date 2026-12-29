@@ -28,10 +28,11 @@ public:
     // modelChain（ADR-037）：提取用的换模型顺序，每批提取前取一次；没给或取到空 = 只用 memory.model、不换。
     // backlog（ADR-037）：学习积压，可空 = 没成的那批照旧丢掉；须比本对象活得久
     // conversationIdOf：给用量统计标明提取的是谁的对话。后台线程在构造时就起，所以从构造参数给
+    // clock：交给记忆库，见 MemoryStore
     MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                   Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
                   EndpointChainProvider modelChain = {}, LearningBacklog *backlog = nullptr,
-                  ConversationIdOf conversationIdOf = noConversationId);
+                  ConversationIdOf conversationIdOf = noConversationId, WallClock clock = {});
     // 学习积压里私聊长期记忆提取的种类；owner 是 QQ 号
     static constexpr const char *kBacklogKind = "memory";
     ~MemoryService();

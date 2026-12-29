@@ -134,26 +134,29 @@ struct PrivateMessageFixture
 {
     // recorder / policy 可空（默认）：给了就走群聊决策点（配置实时生效的 enforce 用例）；
     // facts 可空（默认）：给了就是组合根同款的事实卡接线（经历层 E0）；
-    // groupContext 可空（默认）：给了就把她的群聊发言记进群缓冲
+    // groupContext 可空（默认）：给了就把她的群聊发言记进群缓冲；
+    // clock 可空（默认 = 系统时钟）：给了就整条回复路径都按它算时间
     explicit PrivateMessageFixture(affect::DecisionRecorder *recorder = nullptr,
                                    affect::DecisionPolicy *policy = nullptr,
                                    const affect::DeployerFacts *facts = nullptr,
                                    affect::KnowledgeLedger *ledger = nullptr,
-                                   GroupContextService *groupContext = nullptr)
+                                   GroupContextService *groupContext = nullptr,
+                                   const WallClock &clock = {})
         : store(directory.path() + "/conversation.db"),
           registry(writeRegistry()),
           dock(network),
           liveMemory(memoryOptions()),
-          memory(directory.path() + "/conversation.db", store, dock, registry, liveMemory),
+          memory(directory.path() + "/conversation.db", store, dock, registry, liveMemory, {}, nullptr,
+                 noConversationId, clock),
           liveChat(chatOptions()),
-          session(registry, store, bot, liveChat),
-          chat(dock, session, registry, tools, memory, liveChat, 1),
+          session(registry, store, bot, liveChat, "source/soul.md", clock),
+          chat(dock, session, registry, tools, memory, liveChat, 1, clock),
           assets(directory.path() + "/assets.db", directory.path() + "/assets"),
           commands(1),
           liveMessage(messageOptions()),
           message(session, chat, sender, assets, commands, liveMessage,
                   liveAffect, nullptr, nullptr,
-                  groupContext, recorder, nullptr, policy, facts, ledger)
+                  groupContext, recorder, nullptr, policy, facts, ledger, clock)
     {
         dock.registerStandard("Fake", std::make_unique<CountingChatPort>(&captured, &script));
     }

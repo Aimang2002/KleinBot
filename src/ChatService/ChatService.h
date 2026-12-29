@@ -11,6 +11,7 @@
 #include "../Port/ChatRequest.h"
 #include "../Application/ContextDigest.h"
 #include "../utils/Live.h"
+#include "../utils/WallClock.h"
 #include "../Port/RecallTrace.h"
 #include "ConversationScope.h"
 #include <optional>
@@ -63,11 +64,12 @@ class ChatService
 {
 public:
     // chatConfig：活值（ADR-023），每次操作开头取一份快照，重载后下一次操作即用新值
+    // clock：工具使用规则里的“今天”按它算；空 = 系统时钟
     ChatService(Dock &dock, UserSessionService &USS, const ModelRegistry &models,
                 const ToolRegistry &tools, MemoryService &memoryService,
-                const Live<ChatOptions> &chatConfig, uint64_t managerId)
+                const Live<ChatOptions> &chatConfig, uint64_t managerId, WallClock clock = {})
         : dock(dock), userSession(USS), models(models), tools(tools), memoryService(memoryService),
-          chatConfig(chatConfig), managerId(managerId) {}
+          chatConfig(chatConfig), managerId(managerId), clock(orSystemClock(std::move(clock))) {}
     // scope：这次回复的边界（谁在说话、历史与人格各取谁的），见 ConversationScope.h
     // situationNote：单轮情境注记（如新朋友第一句话），追加在 system prompt 内——
     // 行为约束归 system 而非用户文本（约束力更强）；仅影响注入的那一轮，
@@ -148,6 +150,7 @@ private:
     MemoryService &memoryService;
     const Live<ChatOptions> &chatConfig;
     uint64_t managerId;
+    const WallClock clock;
     DigestWorker digestWorker;
 
     static constexpr int max_tool_rounds = 5; // 防工具调用死循环

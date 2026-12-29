@@ -3,6 +3,7 @@
 
 #include "MemoryItem.h"
 #include "StructuredFact.h"
+#include "../utils/WallClock.h"
 #include <cstddef>
 #include <mutex>
 #include <sqlite3.h>
@@ -26,7 +27,8 @@ struct SubjectSlotWrite
 class MemoryStore
 {
 public:
-    explicit MemoryStore(const std::string &dbPath);
+    // clock：记忆的写入时间按它记（召回时同分的新的在前）；空 = 系统时钟
+    explicit MemoryStore(const std::string &dbPath, WallClock clock = {});
     ~MemoryStore();
 
     MemoryStore(const MemoryStore &) = delete;
@@ -78,6 +80,7 @@ private:
     void deactivateStructuredFact(uint64_t user_id, const std::string &memoryKey,
                                   int64_t validToSourceId, const std::string &status);
     void restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSourceId);
+    const WallClock clock;
     sqlite3 *db = nullptr;
     mutable std::mutex dbMutex;
 };

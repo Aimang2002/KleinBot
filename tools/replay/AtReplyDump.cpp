@@ -1,7 +1,6 @@
 #include "AtReplyDump.h"
 
 #include "ReplayParts.h"
-#include "SceneClock.h"
 
 #include "Affect/AffectOptions.h"
 #include "Affect/FactsCard.h"
@@ -24,6 +23,7 @@
 #include "Tool/ToolRegistry.h"
 #include "UserSession/UserSessionService.h"
 #include "utils/Live.h"
+#include "utils/WallClock.h"
 
 #include <memory>
 #include <vector>
@@ -144,9 +144,9 @@ std::vector<std::int64_t> seedHistory(const json &scene, std::uint64_t asker, st
 }
 
 void seedMemories(const json &scene, std::uint64_t asker, const std::vector<std::int64_t> &historyIds,
-                  const std::string &dbPath)
+                  const std::string &dbPath, const WallClock &clock)
 {
-    MemoryStore store(dbPath);
+    MemoryStore store(dbPath, clock);
     int index = 0;
     for (const json &memory : listOf(scene, "memories"))
     {
@@ -224,8 +224,9 @@ InboundMessage groupMessage(std::uint64_t user, const std::string &nickname, con
     return message;
 }
 
-// 群里先前说过的话：别人的经 observe 入库，她自己的经 recordOutbound 入库，都是线上的入口
-void replayGroupLines(const json &scene, std::int64_t triggerTime, SceneClock &clock,
+// 群里先前说过的话：别人的经 observe 入库，她自己的经 recordOutbound 入库，都是线上的入口。
+// now 是场景时钟的当前时刻，逐行拨到说话的时候，最后停在被 @ 那一刻
+void replayGroupLines(const json &scene, std::int64_t triggerTime, std::int64_t &now,
                       GroupContextService &groupContext, PerceptionChannel &perception)
 {
     std::int64_t offset = kEarliestOffset;
@@ -236,7 +237,7 @@ void replayGroupLines(const json &scene, std::int64_t triggerTime, SceneClock &c
         const std::string text = requiredText(line, "text", "lines 每一行");
         offset = offsetOf(line, offset, "lines 每一行");
         const std::int64_t saidAt = triggerTime + offset;
-        clock.set(saidAt); // recordOutbound 用当前时间记她说话的时刻
+        now = saidAt; // recordOutbound 用当前时间记她说话的时刻
         if (line.value("self", false))
         {
             groupContext.recordOutbound(kSceneGroup, TextMessage{text});
@@ -255,7 +256,7 @@ void replayGroupLines(const json &scene, std::int64_t triggerTime, SceneClock &c
         else
             perception.observeMessage(message);
     }
-    clock.set(triggerTime);
+    now = triggerTime;
 }
 } // namespace
 
@@ -271,7 +272,8 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     const json at = scene.value("at", json::object());
     const std::string question = atTextOf(at);
     const std::int64_t triggerTime = triggerTimeOf(scene);
-    SceneClock clock(triggerTime);
+    std::int64_t now = triggerTime;
+    const WallClock clock = [&now] { return now; };
 
     MessageOptions messageOptions;
     BotIdentity &bot = messageOptions.bot;
@@ -293,7 +295,7 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     writeFile(factsPath, textOf(scene, "facts"));
     ConversationStore conversations(dbPath);
     const std::vector<std::int64_t> historyIds = seedHistory(scene, askerId, triggerTime, conversations);
-    seedMemories(scene, askerId, historyIds, dbPath);
+    seedMemories(scene, askerId, historyIds, dbPath, clock);
     if (const std::string persona = textOf(asker, "persona"); !persona.empty())
         conversations.savePersona(askerId, persona);
 
@@ -318,16 +320,16 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     MemoryOptions memoryOptions;
     memoryOptions.model = kDefaultModel;
     const Live<MemoryOptions> liveMemory{memoryOptions};
-    MemoryService memory(dbPath, conversations, dock, registry, liveMemory);
+    MemoryService memory(dbPath, conversations, dock, registry, liveMemory, {}, nullptr, noConversationId, clock);
     ChatOptions chatOptions;
     chatOptions.defaultModel = kDefaultModel;
     const Live<ChatOptions> liveChat{chatOptions};
-    UserSessionService sessions(registry, conversations, identity, liveChat, soulPath);
+    UserSessionService sessions(registry, conversations, identity, liveChat, soulPath, clock);
     if (!askerModel.empty())
         sessions.switchModel(askerId, askerModel);
     ToolRegistry tools;
     tools.registerTool(std::make_unique<RecallConversationTool>(memory));
-    ChatService chat(dock, sessions, registry, tools, memory, liveChat, bot.managerId);
+    ChatService chat(dock, sessions, registry, tools, memory, liveChat, bot.managerId, clock);
     // 合并摘要的模型调用换成场景里写好的回答；要它合并的材料记下来一起导出，里面也有个人会话的原文
     const std::string digestAnswer = textOf(scene, "context_digest");
     json digestRequests = json::array();
@@ -353,8 +355,8 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     groupList.setMonitored(kSceneGroup, scene.value("group_monitored", true));
     GroupContextStore groupStore(dbPath);
     PerceptionStore perceptionStore(dbPath);
-    PerceptionChannel perception(&groupList, &perceptionStore);
-    GroupContextService groupContext(&groupList, identity, &groupStore);
+    PerceptionChannel perception(&groupList, &perceptionStore, clock);
+    GroupContextService groupContext(&groupList, identity, &groupStore, nullptr, clock);
     bool groupSummaryNeeded = false;
     groupContext.setSummarizer(
         [&groupSummaryNeeded](const std::string &, const std::string &, std::uint64_t)
@@ -369,12 +371,12 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir)
     CommandRegistry commands(bot.managerId);
     const Live<AffectOptions> affectOptions{AffectOptions{true}}; // 开着、影子期：与线上一致
     Message message(sessions, chat, sender, images, commands, liveMessage, affectOptions, nullptr, &perception,
-                    &groupContext, nullptr, nullptr, nullptr, &facts);
+                    &groupContext, nullptr, nullptr, nullptr, &facts, nullptr, clock);
     message.setPersonCards(&personCards);
     message.setGroupCards(&groupCards);
 
     // ---- 群里先说着话，然后有人 @ 她：入库、过滤、处理的顺序与 main.cpp 的 workingThread 相同 ----
-    replayGroupLines(scene, triggerTime, clock, groupContext, perception);
+    replayGroupLines(scene, triggerTime, now, groupContext, perception);
     InboundMessage trigger = groupMessage(askerId, askerName, question, triggerTime);
     trigger.message_id_raw = textOf(at, "id", "at-trigger");
     trigger.reply_to_message_id_raw = textOf(at, "reply_to");

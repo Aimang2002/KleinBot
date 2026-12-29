@@ -5,7 +5,6 @@
 
 #include "../tools/replay/AtReplyDump.h"
 #include "../tools/replay/ReplayDump.h"
-#include "../tools/replay/SceneClock.h"
 
 #include "Action/WebToolGuidance.h"
 #include "Affect/AffectOptions.h"
@@ -30,6 +29,7 @@
 #include "UserSession/UserSessionService.h"
 #include "utils/Live.h"
 #include "utils/LocalDate.h"
+#include "utils/WallClock.h"
 
 #include <algorithm>
 #include <chrono>
@@ -559,7 +559,7 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
 
     TemporaryDirectory directory;
     const std::int64_t now = replay::sceneBaseTime();
-    const replay::SceneClock clock(now);
+    const WallClock clock = [now] { return now; };
     const std::string dbPath = directory.path() + "/conversation.db";
     std::ofstream(directory.path() + "/soul.md") << "她话不多，接话先接情绪。";
     std::ofstream(directory.path() + "/facts.md") << "她住在海边的小城。";
@@ -587,10 +587,10 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
     ChatOptions chatOptions;
     chatOptions.defaultModel = "test-model";
     const Live<ChatOptions> liveChat{chatOptions};
-    UserSessionService sessions(registry, conversations, identity, liveChat, directory.path() + "/soul.md");
+    UserSessionService sessions(registry, conversations, identity, liveChat, directory.path() + "/soul.md", clock);
     ToolRegistry tools;
     tools.registerTool(std::make_unique<RecallConversationTool>(memory));
-    ChatService chat(dock, sessions, registry, tools, memory, liveChat, replay::kSceneManager);
+    ChatService chat(dock, sessions, registry, tools, memory, liveChat, replay::kSceneManager, clock);
     NoopApiChannel api;
     GroupListService groupList(dbPath, api);
     groupList.setFeatureEnabled(true);
@@ -603,7 +603,7 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
     CommandRegistry commands(replay::kSceneManager);
     const Live<AffectOptions> affectOptions{AffectOptions{true}};
     Message message(sessions, chat, sender, images, commands, liveMessage, affectOptions, nullptr, nullptr,
-                    &groupContext, nullptr, nullptr, nullptr, &facts);
+                    &groupContext, nullptr, nullptr, nullptr, &facts, nullptr, clock);
     groupContext.observe(groupLine(1002, "老余", "周四谁有空吃饭", now - 30, "m1"));
     InboundMessage at = groupLine(1001, "阿青", "周四我有空吗", now, "m2");
     at.mentioned_ids.push_back(replay::kSceneBot);
@@ -782,16 +782,4 @@ TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)
     scene = atScene("at-04-rolling-digest");
     scene.erase("context_digest");
     EXPECT_THROW(dumpAt(scene), replay::DumpError);
-}
-
-TEST(AtReplyDumpTest, SceneClockFixesTimeOnlyWhileItExists)
-{
-    {
-        replay::SceneClock clock(replay::sceneBaseTime());
-        EXPECT_EQ(std::time(nullptr), replay::sceneBaseTime());
-        clock.set(replay::sceneBaseTime() + 60);
-        EXPECT_EQ(std::time(nullptr), replay::sceneBaseTime() + 60);
-    }
-    const std::time_t real = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    EXPECT_LE(std::abs(static_cast<long>(std::time(nullptr) - real)), 5);
 }

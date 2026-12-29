@@ -14,6 +14,7 @@
 #include "ChatOptions.h"
 #include "../Port/ChatRequest.h"
 #include "../utils/Live.h"
+#include "../utils/WallClock.h"
 
 class ConversationStore;
 class MemoryService;
@@ -55,8 +56,10 @@ public:
     // soul.md 原文直接作为 system prompt（人格编译链路已于 2026-09-18 移除）
     // chat、bot：活值（ADR-023），每次操作开头在业务锁外各取一份快照，重载后下一次操作即用新值
     //（bot 只用名字：内置默认人格、滚动摘要里她的发言人标签；id、manager_id 只能重启）
+    // clock：历史行的时间与历史有没有过期按它算；空 = 系统时钟
     UserSessionService(const ModelRegistry &mr, ConversationStore &store, const Live<BotIdentity> &bot,
-                       const Live<ChatOptions> &chat, const std::string &soulFile = "source/soul.md");
+                       const Live<ChatOptions> &chat, const std::string &soulFile = "source/soul.md",
+                       WallClock clock = {});
     void setMemoryService(MemoryService *service);
     void setImageAssetStore(ImageAssetStore *store);
     void ensureUserExists(const uint64_t user_id);
@@ -123,6 +126,7 @@ private:
     ConversationStore &store;
     MemoryService *memoryService = nullptr;
     ImageAssetStore *imageAssetStore = nullptr;
+    const WallClock clock;
 };
 
 #endif // USERSESSIONSERVICE_H

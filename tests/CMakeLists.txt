@@ -66,6 +66,7 @@ add_executable(kleinbot_tests
     ReceiptHealthSinkTests.cpp
     ReminderTests.cpp
     ReplyCheckTests.cpp
+    ReplyClockTests.cpp
     ReplyConstraintsTests.cpp
     ReplyContextRoutingTests.cpp
     ShadowDecisionTests.cpp

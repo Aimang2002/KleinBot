@@ -11,6 +11,7 @@
 #include "GroupListService.h"
 #include "PerceptionStore.h"
 #include "../Port/InboundMessage.h"
+#include "../utils/WallClock.h"
 
 #include <cstdint>
 #include <ctime>
@@ -27,7 +28,8 @@ class PerceptionChannel
 public:
     // state：观察状态（总开关 + 监控群集）唯一真值来源，逐步查询以支持即时生效；
     // store 允许为空：无库时所有入口一律 no-op
-    PerceptionChannel(GroupListService *state, PerceptionStore *store = nullptr);
+    // clock：消息自己没带时间时用它；空 = 系统时钟
+    PerceptionChannel(GroupListService *state, PerceptionStore *store = nullptr, WallClock clock = {});
 
     // 非 @ 群消息（workingThread 过滤失败路径）
     void observeMessage(const InboundMessage &message);
@@ -66,6 +68,7 @@ private:
 
     GroupListService *const state;
     PerceptionStore *const store;
+    const WallClock clock;
 
     mutable std::mutex mutex;
     std::unordered_map<std::uint64_t, HeatWindow> windows;
