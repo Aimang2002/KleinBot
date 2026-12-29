@@ -279,6 +279,8 @@ ToolResult{
 
 `ToolContext` 新增 `uint64_t shared_scope_id`（群聊=群号，私聊/无=0），由 `ChatService::reply(..., sharedScopeId)` 原样放入，`ChatService` 不解释其含义（仍不碰群/私聊概念）。图片三工具据此选择资产库（卷16 附）；其他工具忽略。
 
+`ToolContext::conversation_id`（ADR-047）是这次对话的会话标识，不透明文字，由调用工具循环的一方填；工具自己调模型时原样带给用量统计，别的用途没有。`ActionTool` 把它转进 `ActionContext::conversation_id`。
+
 ## 8. 本章文件清单
 
 | 文件 | 内容 |

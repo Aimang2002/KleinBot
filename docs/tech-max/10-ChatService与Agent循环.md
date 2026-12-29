@@ -44,7 +44,7 @@ flowchart TD
 
 - user 消息先**写穿**（内存与 SQLite 同步落库，锁内先内存后库，id 回填）——**模型调用失败时会留下没有对应 assistant 回复的 user 行**，这是有意的取舍（保证持久化账目的完整性）。上下文模式对所有用户开放（2026-09-19 缺陷修正：曾以管理员身份为唯一门槛，非管理员始终单轮、不落库不入记忆）。
 - `requestContext` 是请求级临时上下文（群背景等），只由 `appendTransientUserContext` 附在请求副本最后一条 user 消息尾部；`text` 才是落库、`recallForMessage` 和 `enqueueTurn` 的输入（M0 边界，2026-10-25）。
-- `buildChatRequest`（[卷12 §4](12-用户会话与上下文.md#4-buildchatrequesttoken-水位裁切与滚动摘要)）返回 `ChatCallBundle{model, model_name, request, evicted_lines, digest_before}` 快照：锚点这一轮前移时，`evicted_lines` 是被移出窗口的原文。`ChatService` 在锁外交 `digestWorker`（组合根 `makeWorkerSeam(workerEndpoint, 20000)` 注入）经 `mergeDigest` 合并成新摘要并写回；之后在自动召回之后用 `attachDigestContext` 把摘要前插到最后一条 user 消息（位于召回块之前）。`replyInCharacter`/`requestInCharacter` 以 `trimWindow=false` 调用，不前移锚点、不注入摘要。history 是**值拷贝**，之后外部 HTTP 期间不持有 USS 锁。
+- `buildChatRequest`（[卷12 §4](12-用户会话与上下文.md#4-buildchatrequesttoken-水位裁切与滚动摘要)）返回 `ChatCallBundle{model, model_name, request, evicted_lines, digest_before}` 快照：锚点这一轮前移时，`evicted_lines` 是被移出窗口的原文。`ChatService` 在锁外交 `digestWorker`（组合根 `makeWorkerSeam(workerEndpoint, "对话摘要", 20000)` 注入）经 `mergeDigest` 合并成新摘要并写回；之后在自动召回之后用 `attachDigestContext` 把摘要前插到最后一条 user 消息（位于召回块之前）。`replyInCharacter`/`requestInCharacter` 以 `trimWindow=false` 调用，不前移锚点、不注入摘要。history 是**值拷贝**，之后外部 HTTP 期间不持有 USS 锁。
 - 模型未注册（`resolveModelName` 解析出的模型不在注册表——手动选的模型已被删时先回落默认，默认模型也缺才走到这里）→ 提示返回（**这条 user 消息已落库**，见上）。
 
 ## 3. 系统提示词的组装规则（工具自带规则 + composeToolGuidance，掌握 Agent 行为的关键）
@@ -203,6 +203,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 ## 附：R1 决策层对 ChatService 的接口（2026-11-01，分支 `feat/v2.4.2-r1-judge`）
 
 - `toolNames()`：`reply()` 提供给模型的工具名（决策层情境卡的 `available_tools`）；2026-11-15（L2.a）起只含当前可用的工具（[卷09 §3](09-Action与Tool体系.md#3-tool-接口与-toolregistrytoolh--toolregistryh)），`reply()` 每次把可用工具名取一次，工具表与使用规则用同一份。
+- 会话标识：同样这几个入口末尾都有可选的 `conversationId`，原样放进 `ChatRequest.conversation_id`；`reply` 另把它交给 `ToolContext` 与滚动摘要的杂务调用。`ChatService` 不解释它。
 - 用途标签：`reply`、`replyInCharacter`、`buildOnce`、`buildOnceWith`、`requestInCharacter` 末尾都有可选的 `usageLabel`，原样放进 `ChatRequest.usage_label`；`buildOnceInOrder` 用它的 `purpose`；`reply` 第一次请求之后的各轮在标签后面加“后续”，没给标签时仍是空。标签不进请求体，全部标签见[卷11 §3.3](11-模型调用层.md)。
 - `buildOnceWith(worker, system, user, timeoutMs = 0)`：`timeoutMs` 写进 `ChatRequest.timeout_ms`，judge 用 60 秒（2026-11-24 由 15 秒放宽）；0 = 适配器默认 300 秒。
 - `reply(..., sharedScopeId = 0, const ReplyConstraints *constraints = nullptr)`（R1.c）：非空时 `planNote(*constraints)` 接在 `situationNote` 之后；`request.tools` 与 `ToolLoopHooks.offered` 用 `filterToolNames(tools.names(), toolPolicy, allowedTools)` 的同一名单；长度只提示、不截断；工具使用规则也按同一份收窄名单组装（约束为空时仍是全量名单）。唯一调用点 `Message::handleMessage`，`enforce=false` 时传 `nullptr`。

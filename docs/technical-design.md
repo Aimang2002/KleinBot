@@ -103,7 +103,7 @@ QQ / OneBot 协议端
 - `GroupCards`：群卡（关于一个群的几项事实）的读写、缓存与渲染，与人物卡同一套存储，属主记为 0、主体是 `group:<群号>`（ADR-036，§11.9）；
 - `KnowledgeLedger` / `ReflectionService`：认识账本（ADR-028）与回想（ADR-030）——账本存她从经历里整理出的认识（新写的一律是不挂群、不挂人的“当…时，我…”，ADR-035；另有一类说话方式 kind=style，ADR-044），取用每轮把其中相关的几条带进群聊判定与表达（ADR-029），回想定时让她把最近的决策连同之后的现场想一遍，读法记成反馈、认识的增改写回账本、关于这个群的事实写进群卡；回想服务自有一条工作线程（§4.2、§10.8）；
 - `LearningBacklog`：学习积压（ADR-037）——回想与长期记忆提取换过的模型都没成时，这次发给模型的请求原样存进会话库的 `learning_backlog`，10 分钟重发一次、至多 3 次，用完等模型恢复（任何一次学习调用成功）后全部补上，存满 7 天丢弃；两个服务共用这一张表；
-- `ModelUsageStore`：模型用量的累计——`Dock` 每次调用结束后经 `Port/ModelUsageReporter.h` 报一次，按日期、模型、用途标签累加次数、输入、缓存命中与输出（§10.9、§13.5）；
+- `ModelUsageStore`：模型用量的累计——`Dock` 每次调用结束后经 `Port/ModelUsageReporter.h` 报一次，按日期、模型、用途标签累加次数、输入、缓存命中与输出，另按次留 14 天带会话标识的明细（§10.9、§13.5）；
 - `ReminderStore` / `ReminderService`：提醒的 SQLite 持久化与内存到期队列调度；
 - `Log`：错误、警告和重要信息的异步文件日志；
 - `ModelRegistry`：从 `ModelsName.json` 注册模型名称到供应商配置的映射；另提供全部已注册模型名（`modelNames()`），供配置引用检查（`Configuration/ModelReferenceCheck`）与面板保存时对照。
@@ -408,7 +408,7 @@ flowchart TB
 | `ConversationStore` | `main` 栈对象 | USS 和记忆服务持引用 | 必须早于 USS 创建、晚于 USS 析构 |
 | `UserSessionService` | `main` 栈对象 | ChatService、Message、Command 持引用 | 消息任务退出前不可析构 |
 | `Dock` | `main` 栈对象 | ChatService、MemoryExtractor、图片工具与 `#生成图片` 持引用 | 模型调用和记忆线程退出前不可析构 |
-| `ModelUsageStore`（模型用量） | `main` 栈对象，紧接在 `Dock` 之前 | `Dock` 经端口持指针 | 晚于 `Dock` 析构 |
+| `ModelUsageStore`（模型用量） | `main` 栈对象，紧接在 `Dock` 之前 | `Dock` 经端口持指针，面板线程持指针（读），`pollingThread` 持引用（清理明细） | 晚于 `Dock`、面板线程与定时线程 |
 | `MemoryService` | `main` 栈对象 | ChatService、USS、Recall tool 使用 | 消息线程完成后再 shutdown |
 | `PersonCards`（人物卡，ADR-032） | `main` 栈对象，紧随 `MemoryService` | `Message`、`EngagementService` 持指针，`UpdatePersonCardAction` 持引用 | 先于工具注册表构造、后于它析构 |
 | `GroupCards`（群卡，ADR-036） | `main` 栈对象，紧随 `PersonCards` | `Message`、`EngagementService`、`ReflectionService` 持指针；写群卡工具与 `ForgetGuidanceAction` 的删除回调是捕获它引用的 lambda | 先于工具注册表构造、后于它析构 |
@@ -525,7 +525,7 @@ flowchart TB
 | [ADR-044](adr/ADR-044.md) | 学说话：群卡记这个群的说话形态，说话方式（kind=style）记可以带走的具体写法；有多人证据才记、按现场信号带 |
 | [ADR-045](adr/ADR-045.md) | 模块分层与包含方向由依赖检查机检 |
 | [ADR-046](adr/ADR-046.md) | 核心入站契约（草案）：平台无关的事件类型，由边缘分两段翻译 |
-| [ADR-047](adr/ADR-047.md) | 模型用量在统一出口上报，按日期、模型、用途标签累加 |
+| [ADR-047](adr/ADR-047.md) | 模型用量在统一出口上报：按天累加，另按次留 14 天带会话标识的明细 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -856,7 +856,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 3. 高低水位裁切（2026-11-08 起按 token 计量）：`Person.history_anchor` 记录当前窗口在存活消息列表中的起始下标；窗口（含滚动摘要）累计 token（`utils::estimateTokens` 启发式）不超过 `kContextHighTokens=32000` 时锚点不动；一旦超过，锚点一次性前移到"从该点到末尾 ≤ `kContextLowTokens=16000`"的最小下标，落在 assistant 上则后挪到下一条 user；被移出的原文格式化进 `ChatCallBundle::evicted_lines`；
 4. 将窗口内 `TimestampedMessage` 转换为不带时间戳的 `ChatMessage`。
 
-窗口以 user 消息开头，但不保证 tool 调用结构完整（会话镜像只有 user/assistant 文本）；token 为启发式估算，不是供应商计价。被移出窗口的原文由 `ChatService::reply` 在锁外交杂务模型（`makeWorkerSeam(workerEndpoint, 20000)`）经 `Application/ContextDigest::mergeDigest` 合并进 `Person::context_digest`（与群会话轮滚动摘要共用同一合并实现），再经 `attachDigestContext` 前插到最后一条 user 消息，与召回证据同一注入点，位于召回块之前。摘要只在内存，重启即空（用户 2026-11-08 决定不落库）；`#重置对话`/`#重置上下文`/`#人格还原` 清空，`#删除上条对话` 不动；合并失败或未注入 worker 时保留旧摘要，被移出的那段丢弃。原始历史和 SQLite 数据保持完整，只有发给模型的临时 history 被裁切。
+窗口以 user 消息开头，但不保证 tool 调用结构完整（会话镜像只有 user/assistant 文本）；token 为启发式估算，不是供应商计价。被移出窗口的原文由 `ChatService::reply` 在锁外交杂务模型（`makeWorkerSeam(workerEndpoint, "对话摘要", 20000)`）经 `Application/ContextDigest::mergeDigest` 合并进 `Person::context_digest`（与群会话轮滚动摘要共用同一合并实现），再经 `attachDigestContext` 前插到最后一条 user 消息，与召回证据同一注入点，位于召回块之前。摘要只在内存，重启即空（用户 2026-11-08 决定不落库）；`#重置对话`/`#重置上下文`/`#人格还原` 清空，`#删除上条对话` 不动；合并失败或未注入 worker 时保留旧摘要，被移出的那段丢弃。原始历史和 SQLite 数据保持完整，只有发给模型的临时 history 被裁切。
 
 裁切必须保持"跳变式"：两次截断之间历史头部逐字节不变，供应商前缀缓存才能跨请求命中。头部每变化一次，整个前缀缓存作废，因此禁止改成逐轮滑动的滑窗——那会让长对话的每一轮请求都全额 miss。锚点必须持久在 `Person` 里而不是每次按"存活总数是否超限"重新判断：完整历史只增不减，逐次判断会让首次截断之后的每一轮都重新触发截断，退化为滑窗。截断那一轮付一次全量 miss，随后新头部稳定约 10 轮对话（高水位与低水位之差 20 条）后再付下一次。时间裁切只作用于隔天等缓存本已过期的场景（供应商缓存 TTL 仅数分钟），不构成额外的缓存损失。
 
@@ -988,18 +988,23 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 评测期冻结（ADR-042）时出方案、看方案照常，执行一律不做（回“评测期内不执行整理”），方案留着。
 **整理（经历层 S5，ADR-041）**：同一个服务另有一种运行，只由部署者在私聊里经 `tidy_guidance` 触发，没有自动调度。分两步：先出方案（和回想共用工作线程、一次只排一个；方案只存在内存里，账本不动），部署者看过之后再执行。出方案时把账本里在用的、不是教导的做法（kind 为 habit，全局的与早先挂在某个群上的）连同检验记录交给她理一遍：说同一件事的几条合成一条，单独一条没写成模板或挂在某个群上的改写成全局的“当…时，我…”，改写不成做法的放下；教导的只供对照，关于群、关于人的旧条目与说话方式（kind=style，ADR-044）不交给她。prompt 与解析是纯函数（`src/Affect/Consolidation`）。方案由代码排版后原样发给部署者，不经她转述。执行的护栏在代码里：方案没给部署者看过、或执行与给他看在同一轮对话里，一律不执行；方案放 24 小时作废。执行不再调模型，写入仍经 `KnowledgeLedger::apply`（来源 `consolidation`，只能 `merge` 与 `retire`）：合并新增一条全局的习惯（强度取被合并条目里最高的，检验记录从零数），被合并的记 `retired` 并在历史里写明去向；一次整理一个事务、一个运行号。执行过的最近一次可以撤回（`KnowledgeLedger::undoRun`：只恢复那一次动过的条目，别的不碰，只追加历史），只能撤一次。模型没返回或输出不可用时没有方案，不进学习积压。
 
-### 10.9 模型用量 model_usage 表（ADR-047）
+### 10.9 模型用量 model_usage 与 model_calls 表（ADR-047）
 
-`ModelUsageStore` 按“本地日期、模型名、用途标签”一行累加：调用次数、失败次数、输入总量、其中命中提示词缓存的量、输出量。建表语句与读写见[卷 13](tech-max/13-持久化层.md)。只存数字，不存任何请求或回复内容。
+`ModelUsageStore` 每次模型调用记两份，在同一个事务里：
+
+- `model_usage`：按“本地日期、模型名、用途标签”一行累加调用次数、失败次数、输入总量、其中命中提示词缓存的量、输出量。一直保留；
+- `model_calls`：一次调用一行，记时刻、会话标识、模型名、用途标签、是否成功与三个用量。只保留 14 天（`kCallKeepSeconds`），`pollingThread` 每小时清一次。
+
+建表语句与读写见[卷 13](tech-max/13-持久化层.md)。只存数字与这几个名字，不存任何请求或回复内容。按会话的查询 `conversationTotals` 一次只能问一个会话、一段时间，标识为空时返回空；谁能问哪个会话由调用方用代码限定。目前没有代码调用它，是为以后的工具备的。
 
 按 §22.6 逐条回答：
 
-- 版本与升级：全新的一张表，用 `CREATE TABLE IF NOT EXISTS` 建，旧库启动时补上，不改任何已有的表，也没有旧数据要迁移。以后要加列，得另写 `ALTER TABLE`；
-- 回滚：退回旧版本时旧程序不读它，留着无害，也可以直接 `DROP TABLE model_usage`；
-- 索引：主键 `(local_date, model, label)` 就是写入时定位那一行、读取时按日期范围取的索引；
-- 数据库不可用：打不开时不记，写不了时丢掉那一次的数，都只记日志，模型调用照常；
-- 重置与删除：都不涉及它，里面没有任何人的内容；
-- 多连接：独立连接、WAL、每次调用一条自动提交的语句。busy timeout 是 1 秒：记录发生在回复交给调用方之前，不值得为统计等 5 秒。
+- 版本与升级：两张全新的表，用 `CREATE TABLE IF NOT EXISTS` 建，旧库启动时补上，不改任何已有的表，也没有旧数据要迁移。以后要加列，得另写 `ALTER TABLE`；
+- 回滚：退回旧版本时旧程序不读它们，留着无害，也可以直接 `DROP TABLE`；
+- 索引：`model_usage` 的主键 `(local_date, model, label)` 就是写入时定位那一行、读取时按日期范围取的索引；`model_calls` 有 `(conversation_id, called_at)` 索引供按会话查询，每小时一次的清理走全表扫描；
+- 数据库不可用：打不开时不记，写不了时两份一起丢掉那一次的数，都只记日志，模型调用照常；
+- 重置与删除：都不涉及它们。`model_usage` 没有任何人的内容；`model_calls` 的会话标识能对应到群或人，目前靠 14 天保留期自然过期，没有接进 `#重置上下文` 与按群清除；
+- 多连接：独立连接、WAL、每次调用一个很短的写事务。busy timeout 是 1 秒：记录发生在回复交给调用方之前，不值得为统计等 5 秒。
 
 ## 11. 长期记忆系统
 
@@ -1260,7 +1265,7 @@ GPT-SoVITS 是独立能力路径，不等同于通用聊天模型：
 
 ### 13.5 用量与用途标签（ADR-047）
 
-`Dock` 是全部模型调用的唯一出口，每次调用结束后经 `Port/ModelUsageReporter.h` 报一次用量，取消的不报。标签由调用方给（`ChatRequest::usage_label`，或 `RequestVision` / `RequestDraw` 的可选参数），对 `Dock`、端口和存储来说只是一段不透明的文字：不解释、不列枚举、不交给适配器，所以请求体里没有它。哪个调用点用哪个标签见[卷 11 §3.3](tech-max/11-模型调用层.md)。统计是旁路，出任何错都不影响调用。
+`Dock` 是全部模型调用的唯一出口，每次调用结束后经 `Port/ModelUsageReporter.h` 报一次用量，取消的不报。用途标签与会话标识由调用方给（`ChatRequest` 的 `usage_label`、`conversation_id`，或 `RequestVision` / `RequestDraw` 的可选参数），对 `Dock`、端口和存储来说都只是一段不透明的文字：不解释、不列枚举、不交给适配器，所以请求体里没有它们。会话标识的写法只在平台边缘（`onebot::conversationId`），组合根把写好的标识或 `ConversationIdOf`（`Port/Conversation.h`）交给需要的模块。哪个调用点给什么见[卷 11 §3.3](tech-max/11-模型调用层.md)。统计是旁路，出任何错都不影响调用。
 
 ## 14. 视觉、图片、语音和音乐
 
@@ -1382,6 +1387,8 @@ Token 和 API key 接受 `{"literal": "..."}` 或 `{"from_env": "ENV_NAME"}`。�
 
 密钥边界：`maskSecrets` 按键名（`api_key` / `access_token` / `secret`）递归掩码，浏览器端永远拿不到明文和 secret 的原始结构；面板对密钥字段提供“留空保持原值”语义。鉴权复用 `BearerAuth`（常数时间比较），`/api/*` 统一要求 `webui.access_token`，面板页本身不含数据可匿名下发。`webui.enabled` 且令牌缺失时加载器发 FeatureDisabled 诊断并关闭面板；绑定非回环地址发 Warning/Security 诊断。
 
+“概况”组的“模型用量”页只读，数据来自 `GET /api/usage?days=N`（默认 7，1–365，含今天；写得不对返回 400，用量库没打开返回 503）：按用途、按模型的合计，取自按天累加的 `model_usage`，不带会话标识。鉴权与其他 `/api/*` 相同。
+
 接口契约：`GET /api/config` 返回掩码后的完整配置 JSON；`POST /api/config` 提交完整候选文档，写盘前先用 `Configuration/ModelReferenceCheck` 对照当前注册表的模型名：只有本次改动了的硬引用（对比当前快照同一键的旧值）返回 422，值没变、原本就失效的降为 Warning，注册表一个模型都没有时全部降为 Warning、不拒绝，软引用进 `warnings[]`；随后校验失败（含上述 Type 诊断）返回 422 与诊断数组（severity/path/message，path 可映射到表单字段；`category` 与 `modelReference` 标记一并下发，面板据此挑出模型引用提示），成功时这批提示另记一条日志（有 Error 记 ERROR，否则 WARNING）；成功返回 reload 的 diff 列表、影响等级计数和诊断。两条保存路径（`POST /api/config` 与 `POST /api/models`）共用一把 `saveMutex`，检查、写盘、重载整段串行；保存成功时若 `warnings[]` 里有 `modelReference=true` 的提示，面板另弹一条通知（含配置键与说明，不自动消失、手动关闭），不再静默丢失。前端另有两道：数组文本框 JSON 解析失败时标红并回传渲染时的原值（不产出 null），`saveConfig` 见到标红字段即在横幅列出并中止、不发请求。`bot.aliases` 是单个名字字符串（2026-11-08 起，旧数组形态读取时取第一项并告警），走普通文本框。模型注册表走独立接口：`GET /api/models` 返回注册表路径、文件是否存在与掩码后的注册表（文件缺失时返回空骨架）；`POST /api/models` 提交候选注册表，经结构校验（Models 数组、模型名非空且全局唯一、端点非空、APIStandard ∈ {OpenAI, Anthropic}）后，再用新表里的全部模型名对照当前生效配置的引用：只有本次保存弄坏的硬引用（保存前在进程内注册表、保存后不在）返回 422、不写盘也不重载；保存前就已失效的硬引用降为 Warning 照常保存（消息说明本次保存没有修复它），软引用也并入响应的 `warnings`；新表模型名由 `registryModelNames` 取（与 `ModelRegistry::reload` 共用同一规则：有条目 `ModelName` 数组就只读它、否则读 `name`）；通过后原子写回，随后调用 `ModelRegistry::reload()` 热重载进程内副本并响应 `hotReloaded`（写盘成功但重载失败时为 `false`，旧表继续服务，需重启恢复）。另有面板代理的 `POST /api/models/available`：入参 `{api_endpoint, APIStandard, index?, api_key?}`，密钥明文优先、掩码/缺省时按 `index` 从已存注册表回退；`ModelCatalog::deriveModelsUrl` 从对话端点推导列表地址（去结尾 `/chat/completions` 或 `/messages` 拼 `/models`），curl 短超时外呼（仅 http/https、限响应大小），上游失败 502 带原因，成功返回去重排序的 `{models[]}`——该接口只读端点、不写任何文件。`POST /api/models/check-vision` 同理代理视觉探测：向指定模型发 1x1 图片多模态请求，响应分类为 `vision`/`no-vision`/`unknown` 三态（失败不算"不支持"，`detail` 带原因），恒 200 返回。`webui` 节自身四个字段在规则表中均为 `restart()`。保存成功后的重载经注入的 `ConfigReloader`（与 `#刷新配置文件` 同一入口，面板只持 `ConfigSnapshotStore` 的 const 引用）。`GET /api/config/effects`（2026-11-15 L2.e）按产品规则表逐键返回生效方式 `{"effects": {路径: "applies" | "restart"}}`，面板先取它再渲染：字段说明末尾写“保存后立即生效”或“需重启生效”，分区里的键一致时分区说明补一句；页面里的说明表不再手写生效方式（`ConfigPanelServerTests` 机检“重启”“生效”不出现在说明表里、`FIELD_HINTS` 的路径都对得上规则表）。保存后的通知按 `counts` 写“N 项已生效，M 项需重启后生效”，与规则表同源；重载失败时写“尚未生效”。旧配置里残留的 `chat.top_p` 面板不显示（`HIDDEN_KEYS`），保存后随收集从文件里消失。
 
 ### 16.4 推送门（已移除）
@@ -1465,7 +1472,7 @@ KleinBot/
 
 日志文件位于当前工作目录的 `logs/`，按日期命名。消息超过最大长度时做粗略截断。错误日志可能包含请求内容、模型响应或 URL，因此生产环境应避免 DEBUG 构建，并进一步脱敏 API key、用户内容和图片地址。
 
-当前没有结构化 trace ID、请求耗时指标、队列长度指标、模型费用指标或健康检查接口。模型用量有按天的累计（§10.9），没有逐次的明细，也不折算费用。
+当前没有结构化 trace ID、请求耗时指标、队列长度指标、模型费用指标或健康检查接口。模型用量有按天的累计与 14 天的按次明细（§10.9），面板的“模型用量”页可看总体；不折算费用。
 
 ## 18. 安全和数据边界
 
@@ -1725,7 +1732,7 @@ lock → 判断 empty → move front → pop → unlock
 | 人物卡缓存 | `PersonCards` 的 mutex（只护缓存；读写库经记忆库自己的 `dbMutex`） | 消息工作线程、群 lane |
 | 群卡缓存 | `GroupCards` 的 mutex（只护按群的缓存；调后端读写库时不持它，库经记忆库自己的 `dbMutex`） | 消息工作线程（@ 回复、写群卡工具、`forget_guidance`）、群 lane、回想线程 |
 | 群缓冲镜像 | `GroupContextStore::mutex`（SQLite 写在锁外） | 消息工作线程、定时线程、群 lane、瞥视 worker（findText/updateText） |
-| 模型用量连接 | `ModelUsageStore::dbMutex`（叶子锁：持有时除日志队列锁外不取别的锁） | 全部会调模型的线程 |
+| 模型用量连接 | `ModelUsageStore::dbMutex`（叶子锁：持有时除日志队列锁外不取别的锁） | 全部会调模型的线程（写）、面板线程（读）、定时线程（清理明细） |
 | 定时提醒队列与 reminders 连接 | `ReminderService::queueMutex` + `ReminderStore::dbMutex` | 消息工作线程（工具调用）、定时线程 |
 | 主动消息出口的队列 | `OutreachOutbox::queueMutex_`（只护入队、取走整批与把未发完的放回队首；`flush` 先 swap 再在锁外处理） | 任意线程 `post`（模型 worker、事件 worker、定时线程）；定时线程 `flush` |
 | 主动消息出口的去重与每小时计数 | `OutreachOutbox::stateMutex_`（叶子锁：只护 (来源,主题)→上次发送时刻与冷却、计入上限的发送时刻表、名额耗尽告警位，锁内不做渲染、不发消息） | 定时线程 `flush`（`post` 不取它） |
