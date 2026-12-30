@@ -183,7 +183,7 @@ struct ChatReply {
 };
 ```
 
-程序的报错不放进 `text`（#25）。`Failed` 与 `NoContent` 由 `Message` 换成固定句，供应商返回的原文不进聊天：
+程序的报错不放进 `text`（#25）。`Failed` 与 `NoContent` 由调用方换成固定句（`failureText`，下面的 `noticeText` 同在 `ReplyStatusText`，`Message` 与 `DirectConversation` 共用），供应商返回的原文不进聊天：
 
 | 情况 | 用户看到的 |
 | --- | --- |
@@ -192,7 +192,7 @@ struct ChatReply {
 | `ModelServiceError` | 系统提示：模型服务暂时不可用，请稍后再试。 |
 | `NoContent` | 系统提示：模型无返回内容！ |
 
-`notice` 有值时，`Message` 在她的话发完之后另发一条：
+`notice` 有值时，调用方在她的话发完之后另发一条：
 
 | 情况 | 另发的一条 |
 | --- | --- |
@@ -214,6 +214,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 | --- | --- |
 | `src/ChatService/ChatService.h/.cpp` | reply/replyInCharacter/buildOnce/buildOnceWith/requestInCharacter 全部 |
 | `src/ChatService/ConversationScope.h` | 一次回复的边界（§1.1，ADR-048） |
+| `src/ChatService/ReplyStatusText.h/.cpp` | 程序的状况给用户看的固定句（§8） |
 | `src/UserSession/ChatOptions.h` | 默认模型/采样/长度/存活秒（组合根以 `Live<ChatOptions>` 持有，L1.a 起全部重载即生效；`top_p` 于 2026-11-15 L2.e 删除，它从未送进请求） |
 | `src/Application/CurrentImageRouting.h/.cpp` | 三态路由 + removeRequestImages |
 | `src/Application/RecallContextInjection.h/.cpp` | attachRecallContext / attachDigestContext（前插）/ appendContextNote（尾插） |

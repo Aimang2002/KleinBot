@@ -48,7 +48,7 @@ struct ChatReply
 {
     ReplyStatus status = ReplyStatus::Silent;
     std::string text;                    // 只放她的话：只有 Spoke 时非空
-    std::optional<ReplyFailure> failure; // 只有 Failed 时有值；给用户看的句子由调用方按种类写
+    std::optional<ReplyFailure> failure; // 只有 Failed 时有值；给用户看的句子见 ReplyStatusText.h
     std::optional<ReplyNotice> notice;   // 只有 Spoke 时可能有值；由调用方另发一条，不接在她的话后面
     std::vector<OutboundMessage> outbound_messages;
     int64_t user_message_id = 0; // 这句话在会话历史里的行号；没留历史时为 0

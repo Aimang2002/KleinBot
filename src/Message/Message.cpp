@@ -18,6 +18,7 @@
 #include "../Application/AtReplySituation.h"
 #include "../Application/ReplyConstraints.h"
 #include "../Application/ShadowDecision.h"
+#include "../ChatService/ReplyStatusText.h"
 #include "../utils/LocalDate.h"
 #include "Message.h"
 #include "ConversationReach.h"
@@ -31,38 +32,6 @@
 
 namespace
 {
-// 程序出错或模型没给内容时给用户看的固定句，其余情况为空。只由种类决定，不带供应商返回的文字
-std::string failureText(const ChatReply &reply)
-{
-	if (reply.status == ReplyStatus::NoContent)
-		return "系统提示：模型无返回内容！";
-	if (!reply.failure)
-		return {};
-	switch (*reply.failure)
-	{
-	case ReplyFailure::ModelNotRegistered:
-		return "系统提示：当前模型未注册，请管理员检查 ModelsName.json。";
-	case ReplyFailure::ToolRoundsExhausted:
-		return "系统提示：处理超时，请重试。";
-	case ReplyFailure::ModelServiceError:
-		return "系统提示：模型服务暂时不可用，请稍后再试。";
-	}
-	return {};
-}
-
-// 她的话发完之后另发的一条
-std::string noticeText(ReplyNotice notice)
-{
-	switch (notice)
-	{
-	case ReplyNotice::Truncated:
-		return "系统提示：模型已超出最大长度限制，回答可能不全。";
-	case ReplyNotice::ContentFiltered:
-		return "系统提示：模型返回内容被AI morality filter拦截...";
-	}
-	return {};
-}
-
 // 她这一轮说出口的话：有文字就是文字，用语音说的取原话，发了图只留一个标签
 std::string spokenWords(const ChatReply &reply, bool textWillSend)
 {

@@ -265,7 +265,7 @@ WS 模式整体 toJson().dump() 后作为一帧文本发出；HTTP 模式 action
 
 ### 8.4 第二段翻译（OneBotEventTranslator.cpp，ADR-046，未接入运行路径）
 
-`namespace onebot` 下的一组纯函数，把 `InboundMessage` 变成平台无关的 `InboundEvent`（类型见[卷06](06-消息模型与队列.md)），目前只有测试在用：
+`namespace onebot` 下的一组纯函数，把 `InboundMessage` 变成平台无关的 `InboundEvent`（类型见[卷06](06-消息模型与队列.md)），目前只有测试在用；命令行那条路收的是同一种事件，由命令行插头自己填（[卷07](07-消息调度与路由.md)）：
 
 - **编号**：会话 `onebot:group:<群号>` / `onebot:dm:<对方号>`，参与者 `onebot:user:<号>`，号码是不带前导零的正整数。`conversationId` / `parseConversationId`、`participantId` / `parseParticipantId` 成对，解析失败返回 nullopt。
 - **`toInboundEvent(message, bot)`**：只翻译 `post_type == "message"`；缺群号或发送者号的也返回 nullopt。内容块固定按文字、图片、表情、附件的顺序放（第一段没有保留原本的先后）。

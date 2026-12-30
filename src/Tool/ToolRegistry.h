@@ -19,6 +19,13 @@ public:
         tools.push_back(std::move(tool));
     }
 
+    // 一次放进一批（如平台带来的工具）
+    void registerTools(std::vector<std::unique_ptr<Tool>> batch)
+    {
+        for (std::unique_ptr<Tool> &tool : batch)
+            registerTool(std::move(tool));
+    }
+
     // 返回每个当前可用工具的完整 OpenAI tool 定义（JSON 字符串），供 ChatRequest.tools 使用
     std::vector<std::string> allSchemas() const
     {

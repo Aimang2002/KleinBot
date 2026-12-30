@@ -15,6 +15,7 @@ CORE_DIRECTORIES = {
     "ModelApiCaller",
     "Network",
     "Perception",
+    "Platform",
     "Tool",
     "UserSession",
 }
@@ -62,7 +63,7 @@ LAYERS = (
         "Affect",
     ),
     ("Tool", "Action", "Application", "ChatService", "Perception", "Command", "Event"),
-    ("Message",),
+    ("Message", "Platform", "Console"),
     ("Bootstrap",),
     ("WebUI",),
     ("main",),
@@ -77,7 +78,7 @@ KNOWN_UPWARD_INCLUDES = {
 
 # 平台的代码只许边缘包含（ADR-051）。默认禁止：没列进 PLATFORM_ALLOWED_OWNERS 的模块都不许，
 # 新模块不用登记就受管
-PLATFORM_MODULES = {"Network", "Protocol"}
+PLATFORM_MODULES = {"Network", "Protocol", "Console"}
 PLATFORM_ALLOWED_OWNERS = PLATFORM_MODULES | {"Event", "Bootstrap", "WebUI", "main"}
 # 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同，同样只减不增
 KNOWN_PLATFORM_INCLUDES = {

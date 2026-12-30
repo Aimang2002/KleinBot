@@ -62,6 +62,7 @@ add_executable(kleinbot_tests
     OutreachTests.cpp
     PerceptionChannelTests.cpp
     PersonCardTests.cpp
+    PlatformTests.cpp
     ReflectionDumpTests.cpp
     ReflectionTests.cpp
     ReplayDumpTests.cpp
@@ -138,6 +139,21 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/architecture_dependency_test.py
             --self-test
+    )
+    add_test(
+        NAME ConsoleSymbolsPython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/console_symbols_test.py
+            --nm ${CMAKE_NM}
+            --console $<TARGET_FILE:kleinbot_console>
+            --bot $<TARGET_FILE:KleinBot>
+    )
+    add_test(
+        NAME ConsoleDialoguePython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/console_dialogue_test.py
+            --console $<TARGET_FILE:kleinbot_console>
+            --config-example ${PROJECT_SOURCE_DIR}/config.example.json
     )
     add_test(
         NAME AffectEvalStylePython

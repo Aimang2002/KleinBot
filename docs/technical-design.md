@@ -384,6 +384,8 @@ flowchart TB
 
 反方向的约束：`Bootstrap/`（运行时设置映射、规则表、活值集合、重载入口）只允许组合根 `src/main.cpp` 与面板 `WebUI/` 包含，任何业务模块都不得包含（ADR-023，2026-11-15 起由 `ArchitectureDependencyPython` 机检）。
 
+平台的代码（`Network/`、`Protocol/`、`Console/`）只许边缘模块包含，其余模块默认禁止，同样机检；现有三处例外登记在 `KNOWN_PLATFORM_INCLUDES`（ADR-051）。
+
 更一般的约束是下层模块不得包含上层模块，同层可以互相包含，同样由 `ArchitectureDependencyPython` 机检（ADR-045）。模块属于哪一层，以 `tests/architecture_dependency_test.py` 里的 `LAYERS` 为准，新增模块必须登记；暂时没理顺的反向包含逐条登记在同一文件的 `KNOWN_UPWARD_INCLUDES`，现有一条：`Persistence/ConversationStore.cpp` 包含 `Memory/TextRecall.h`。
 
 取本地时间统一走 `utils/LocalDate.h` 的 `localTimeOf`（线程安全）。`src/` 里直接调用 `localtime`、`gmtime`、`ctime`、`asctime` 会被同一项检查拒绝：它们返回进程内共享的静态缓冲，多线程同时调用是数据竞争（#44）。
@@ -455,6 +457,8 @@ flowchart TB
 | `OneBotHttpTransport` | HTTP API/Webhook、两类队列、OneBot codec | HTTP action 或 `InboundMessage` | 连接状态和两类队列 | 协议/鉴权错误返回状态码，网络错误记录日志 |
 | `OneBotEventDecoder` | OneBot JSON | `InboundMessage` 或忽略结果 | 无 | 非法 JSON 抛异常，由传输边缘捕获；标量字段类型宽容（数字字段字符串化可解析、垃圾值回退默认值，JS 系实现端差异不丢事件） |
 | `OneBotEventTranslator`（未接入运行路径，ADR-046） | `InboundMessage`、`BotIdentity` | 平台无关的 `InboundEvent`；会话引用、消息引用与现有出站结构的互换 | 无 | 非 message 事件、指不出会话或发送者的消息、解析不了的编号返回空，不抛异常 |
+| `Platform`（插座，ADR-051） | 由各平台实现；现在只有命令行 `ConsolePlatform` | 能力、收到的 `InboundEvent`、往会话里送一条、多带来的工具、关于人与会话的事实 | 由实现决定 | 由实现决定 |
+| `DirectConversation`（只有 `kleinbot_console` 在用，ADR-051） | `Platform`、`ChatService`、参与者 → 内部编号的函数 | 收到一条就回一条，送回同一个会话 | 无（历史由 `ChatService` 写） | 按 `ChatReply` 的状态给固定句；出异常时记日志并告诉对方，不影响下一条；多人会话只记日志 |
 | `CapabilityBroker` | `poll(now)` 周期调用 | 能力位（`supports(BotFeature)`）与端点摘要 | 探测状态机（互斥锁） | 探测失败 60s 冷却重试；未就绪/不支持一律 false（保守关闭） |
 | `Message` | `InboundMessage` | 调用 sender | 无用户持久状态；仅持全局开关和适配器资源 | 单消息异常不得终止进程 |
 | `CommandRegistry` | 文本、`CommandContext` | `optional<CommandResult>` | 无 | 未匹配返回 nullopt；权限失败返回文本结果 |
@@ -531,6 +535,7 @@ flowchart TB
 | [ADR-048](adr/ADR-048.md) | 一次回复的边界由调用方填好，历史、人格、说话人各取各的 |
 | [ADR-049](adr/ADR-049.md) | 长期记忆记下来自哪个会话，召回够得着哪些由调用方定 |
 | [ADR-050](adr/ADR-050.md) | 群里被 @ 用群自己的边界，私聊的内容只有她自己去翻才看得到 |
+| [ADR-051](adr/ADR-051.md) | 平台像插头一样接到核心上，核心只认 `Platform` 接口；第一个插头是命令行 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -2184,7 +2189,9 @@ cmake --build --preset windows-mingw-release
 
 当前 CMake 将生产源码构建为 `kleinbot_core`，主程序和 `kleinbot_tests` 分别链接该核心库。GoogleTest 不存在时跳过测试目标，不影响主程序构建。
 
-测试与评测工具（`tests/`、`tools/replay`）由 `BUILD_TESTING` 控制，默认值跟着 `DEBUG` 走：Debug 默认编译，发布版默认不编译，不走预设、手动 `cmake -DDEBUG=OFF ..` 时也一样。命令行或预设里明确给了值的，以给的为准：想在发布版里编测试就加 `-DBUILD_TESTING=ON`，或改用 debug 预设。默认值只在第一次配置时起作用，已有的构建目录缓存着旧值，重新 `cmake ..` 或只改 `DEBUG` 都不会变；要换成不编译，执行一次 `cmake -DBUILD_TESTING=OFF ..`，或清掉缓存重新配置。
+测试与工具（`tests/`、`tools/replay`、`tools/console`）由 `BUILD_TESTING` 控制，默认值跟着 `DEBUG` 走：Debug 默认编译，发布版默认不编译，不走预设、手动 `cmake -DDEBUG=OFF ..` 时也一样。命令行或预设里明确给了值的，以给的为准：想在发布版里编测试就加 `-DBUILD_TESTING=ON`，或改用 debug 预设。默认值只在第一次配置时起作用，已有的构建目录缓存着旧值，重新 `cmake ..` 或只改 `DEBUG` 都不会变；要换成不编译，执行一次 `cmake -DBUILD_TESTING=OFF ..`，或清掉缓存重新配置。
+
+`tools/console` 的 `kleinbot_console` 是命令行对话：最小装配加命令行插头，不接任何 QQ 的东西，由 `ConsoleSymbolsPython` 对着编出来的程序查符号守住（ADR-051）。
 
 离线评测留在生产边缘：`tools/replay` 经真实会话轮导出第一份模型请求，默认不接注册表工具；`--web-tools` 只接联网搜索、抓取的真实定义与群会话轮使用说明，执行端用离线假件。`scripts/affect_eval/probe.py` 复用回放脚本做多次采样，只记录第一步动作、不执行工具；在库外 `replay.sqlite` 的 `probes` 表逐条提交，按场景、变体与模型补足样本并输出计数汇总，不写生产库。对应 C++ 回归与 `AffectEvalProbePython` 的覆盖见 tech-max 卷21。
 

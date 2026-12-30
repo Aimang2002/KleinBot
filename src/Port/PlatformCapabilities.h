@@ -12,7 +12,8 @@ struct PlatformCapabilities
     std::string platformName;   // 提示词里需要提到平台时用的显示名
     bool rendersMarkup = false; // 加粗、列表、公式这类标记会不会被渲染
 
-    // 单条文字上限，按 UTF-8 字符计（不是字节），与 utils/TextSplit.h 的 splitTextWhole 同一单位
+    // 单条文字上限，按 UTF-8 字符计（不是字节），与 utils/TextSplit.h 的 splitTextWhole 同一单位；
+    // 0 = 没有上限
     std::size_t maxDirectTextChars = 0;
     std::size_t maxMultiTextChars = 0;
 

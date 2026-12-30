@@ -202,6 +202,8 @@ if(BUILD_TESTING)
     kleinbot_configure_test_dependencies()
     # 离线回放的请求导出（评测工具，tools/replay）：只在开着测试的构建里编，不进发布包
     add_subdirectory(tools/replay)
+    # 命令行对话（tools/console）：同样只在这里编
+    add_subdirectory(tools/console)
     if(TARGET GTest::gtest_main)
         add_subdirectory(tests)
     else()
