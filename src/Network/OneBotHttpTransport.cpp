@@ -2,6 +2,7 @@
 #include "../utils/CurlRequestControl.h"
 
 #include "BearerAuth.h"
+#include "TransportRetry.h"
 #include "VoiceAttachmentCleanup.h"
 #include "WebhookSignature.h"
 #include "WebSocketHead.h"
@@ -14,6 +15,7 @@
 #include <curl/curl.h>
 
 #include <chrono>
+#include <list>
 #include <memory>
 #include <thread>
 
@@ -113,6 +115,209 @@ private:
     const std::string correlationId;
     bool sent = false;
 };
+
+// 一条已连上的事件上报连接：读完一个请求、答复、关闭
+struct EventConnection
+{
+    explicit EventConnection(tcp::socket socket) : stream(std::move(socket)) {}
+
+    beast::tcp_stream stream;
+    beast::flat_buffer buffer;
+    beast::http::request_parser<beast::http::string_body> parser;
+    beast::error_code readError;
+    bool readCompleted = false;
+    const std::chrono::steady_clock::time_point acceptedAt = std::chrono::steady_clock::now();
+};
+
+// 事件服务的一个监听周期。构造时开始监听；serve 一直服务到收到停止信号（返回）
+// 或监听器出错（抛出，由调用方等一会儿再建一个新的）。
+//
+// 多条连接同时读：连上不发数据、或发得极慢的，只占着自己那一条，到时限关掉。
+// 处理仍按连上的先后，保住消息的先后；但为先到的最多等 eventOrderGrace。
+class EventServer
+{
+public:
+    EventServer(const TransportConfig &config, InboundMessageQueue &inboundQueue,
+                const OneBotEventDecoder &eventDecoder, const std::atomic<bool> &running);
+    void serve();
+
+private:
+    // 同时保留的连接数；再多就断开最早的，免得占光描述符。协议端正常只用一两条
+    static constexpr std::size_t kMaxConnections = 64;
+
+    void startReading(tcp::socket socket);
+    void answerReadyRequests();
+    void answer(EventConnection &connection);
+
+    const TransportConfig &config;
+    InboundMessageQueue &inboundQueue;
+    const OneBotEventDecoder &eventDecoder;
+    const std::atomic<bool> &running;
+    // 声明在连接之前、析构在连接之后：没执行的回调随它销毁，不会再碰已经没了的连接
+    net::io_context ioContext{1};
+    tcp::acceptor acceptor{ioContext};
+    std::list<EventConnection> connections; // 按连上的先后；回调持有元素地址，所以用 list
+};
+
+EventServer::EventServer(const TransportConfig &config, InboundMessageQueue &inboundQueue,
+                         const OneBotEventDecoder &eventDecoder, const std::atomic<bool> &running)
+    : config(config), inboundQueue(inboundQueue), eventDecoder(eventDecoder), running(running)
+{
+    acceptor.open(tcp::v4());
+    acceptor.set_option(tcp::acceptor::reuse_address(true));
+    acceptor.bind({net::ip::make_address(config.http.eventBindHost), config.http.eventBindPort});
+    acceptor.listen();
+}
+
+void EventServer::serve()
+{
+    tcp::socket socket{ioContext};
+    beast::error_code acceptError;
+    bool acceptCompleted = false;
+    const auto acceptNext = [&]() {
+        acceptCompleted = false;
+        acceptor.async_accept(socket, [&](beast::error_code error) {
+            acceptError = error;
+            acceptCompleted = true;
+        });
+    };
+
+    acceptNext();
+    // 监听器出错后不再接新的，但先把已经连上的答完再重建：每条都有时限，不会一直等
+    while (running.load() && !(acceptError && connections.empty()))
+    {
+        ioContext.run_one_for(std::chrono::milliseconds(50));
+        ioContext.restart();
+        if (acceptCompleted && !acceptError)
+        {
+            startReading(std::move(socket));
+            acceptNext();
+        }
+        answerReadyRequests();
+    }
+
+    if (running.load())
+    {
+        throw beast::system_error(acceptError);
+    }
+}
+
+void EventServer::startReading(tcp::socket socket)
+{
+    if (connections.size() >= kMaxConnections)
+    {
+        connections.front().stream.close(); // 它的读随即以错误结束，由 answerReadyRequests 收走
+    }
+    EventConnection &connection = connections.emplace_back(std::move(socket));
+    connection.stream.expires_after(std::chrono::milliseconds(config.requestTimeoutMs));
+    connection.parser.body_limit(config.maxBodyBytes);
+    beast::http::async_read(connection.stream, connection.buffer, connection.parser,
+        [&connection](beast::error_code error, std::size_t) {
+            connection.readError = error;
+            connection.readCompleted = true;
+        });
+}
+
+void EventServer::answerReadyRequests()
+{
+    const auto now = std::chrono::steady_clock::now();
+    for (auto connection = connections.begin(); connection != connections.end();)
+    {
+        if (!connection->readCompleted)
+        {
+            if (now - connection->acceptedAt < config.http.timing.eventOrderGrace)
+            {
+                return; // 它刚连上、多半马上就发完：后到的先等着，不抢在它前面
+            }
+            ++connection;
+            continue;
+        }
+
+        try
+        {
+            answer(*connection);
+        }
+        catch (const std::exception &error)
+        {
+            LOG_ERROR("OneBot HTTP事件处理失败，只影响这一个请求：" + std::string(error.what()));
+        }
+        connection = connections.erase(connection);
+    }
+}
+
+void EventServer::answer(EventConnection &connection)
+{
+    beast::tcp_stream &stream = connection.stream;
+    if (connection.readError)
+    {
+        const auto status = connection.readError == beast::http::error::body_limit
+            ? beast::http::status::payload_too_large
+            : beast::http::status::bad_request;
+        sendHttpResponse(stream, 11, status);
+        return;
+    }
+
+    const auto request = connection.parser.release();
+    if (request.method() != beast::http::verb::post)
+    {
+        sendHttpResponse(stream, request.version(), beast::http::status::method_not_allowed);
+        return;
+    }
+    if (request.target() != config.http.eventPath)
+    {
+        sendHttpResponse(stream, request.version(), beast::http::status::not_found);
+        return;
+    }
+
+    const auto contentType = request[beast::http::field::content_type];
+    if (contentType.substr(0, std::string_view("application/json").size()) != "application/json")
+    {
+        sendHttpResponse(stream, request.version(), beast::http::status::bad_request);
+        return;
+    }
+
+    const auto authorization = request[beast::http::field::authorization];
+    const auto signature = request["X-Signature"];
+    const bool authenticationConfigured =
+        !config.http.eventAuthToken.empty() ||
+        !config.http.eventSignatureSecret.empty();
+    const bool bearerAuthorized =
+        !config.http.eventAuthToken.empty() &&
+        BearerAuth::isAuthorized(
+            std::string_view(authorization.data(), authorization.size()),
+            config.http.eventAuthToken);
+    const bool signatureAuthorized =
+        !config.http.eventSignatureSecret.empty() &&
+        WebhookSignature::isAuthorized(
+            std::string_view(signature.data(), signature.size()),
+            request.body(), config.http.eventSignatureSecret);
+    if (authenticationConfigured && !bearerAuthorized && !signatureAuthorized)
+    {
+        sendHttpResponse(stream, request.version(), beast::http::status::unauthorized);
+        LOG_WARNING("OneBot HTTP事件认证失败，已拒绝请求");
+        return;
+    }
+
+    try
+    {
+        const nlohmann::json payload = nlohmann::json::parse(request.body());
+        if (!payload.is_object() || !payload.contains("post_type"))
+        {
+            sendHttpResponse(stream, request.version(), beast::http::status::bad_request);
+            return;
+        }
+
+        if (auto event = eventDecoder.decode(request.body()))
+        {
+            inboundQueue.push(std::move(*event));
+        }
+        sendHttpResponse(stream, request.version(), beast::http::status::no_content);
+    }
+    catch (const std::exception &)
+    {
+        sendHttpResponse(stream, request.version(), beast::http::status::bad_request);
+    }
+}
 }
 
 void OneBotHttpTransport::run(
@@ -268,164 +473,35 @@ void OneBotHttpTransport::runEventServer(
 {
     const std::string endpoint =
         config.http.eventBindHost + ":" + std::to_string(config.http.eventBindPort);
-    try
+    RetryLog retryLog;
+    while (running.load())
     {
-        net::io_context ioContext{1};
-        tcp::acceptor acceptor{ioContext};
-        acceptor.open(tcp::v4());
-        acceptor.set_option(tcp::acceptor::reuse_address(true));
-        acceptor.bind({net::ip::make_address(config.http.eventBindHost), config.http.eventBindPort});
-        acceptor.listen();
-        LOG_INFO("OneBot HTTP事件服务已启动");
-
-        while (running.load())
+        std::string failure;
+        try
         {
-            tcp::socket socket{ioContext};
-            beast::error_code acceptError;
-            bool acceptCompleted = false;
-            acceptor.async_accept(socket, [&](beast::error_code error) {
-                acceptError = error;
-                acceptCompleted = true;
-            });
-
-            while (running.load() && !acceptCompleted)
-            {
-                ioContext.run_for(std::chrono::milliseconds(50));
-                ioContext.restart();
-            }
-            if (!running.load())
-            {
-                beast::error_code ignoredError;
-                acceptor.cancel(ignoredError);
-                ioContext.run();
-                break;
-            }
-            if (acceptError)
-            {
-                throw beast::system_error(acceptError);
-            }
-
-            beast::tcp_stream stream{std::move(socket)};
-            stream.expires_after(std::chrono::milliseconds(config.requestTimeoutMs));
-            beast::flat_buffer buffer;
-            beast::http::request_parser<beast::http::string_body> parser;
-            parser.body_limit(config.maxBodyBytes);
-            beast::error_code readError;
-            bool readCompleted = false;
-            beast::http::async_read(stream, buffer, parser,
-                [&](beast::error_code error, std::size_t) {
-                    readError = error;
-                    readCompleted = true;
-                });
-
-            while (running.load() && !readCompleted)
-            {
-                ioContext.run_for(std::chrono::milliseconds(50));
-                ioContext.restart();
-            }
-            if (!running.load())
-            {
-                beast::error_code ignoredError;
-                stream.socket().cancel(ignoredError);
-                ioContext.run();
-                stream.socket().close(ignoredError);
-                break;
-            }
-
-            if (readError)
-            {
-                const auto status = readError == beast::http::error::body_limit
-                    ? beast::http::status::payload_too_large
-                    : beast::http::status::bad_request;
-                sendHttpResponse(stream, 11, status);
-                continue;
-            }
-
-            const auto request = parser.release();
-            if (request.method() != beast::http::verb::post)
-            {
-                sendHttpResponse(stream, request.version(), beast::http::status::method_not_allowed);
-                continue;
-            }
-            if (request.target() != config.http.eventPath)
-            {
-                sendHttpResponse(stream, request.version(), beast::http::status::not_found);
-                continue;
-            }
-
-            const auto contentType = request[beast::http::field::content_type];
-            if (contentType.substr(0, std::string_view("application/json").size()) != "application/json")
-            {
-                sendHttpResponse(stream, request.version(), beast::http::status::bad_request);
-                continue;
-            }
-
-            const auto authorization = request[beast::http::field::authorization];
-            const auto signature = request["X-Signature"];
-            const bool authenticationConfigured =
-                !config.http.eventAuthToken.empty() ||
-                !config.http.eventSignatureSecret.empty();
-            const bool bearerAuthorized =
-                !config.http.eventAuthToken.empty() &&
-                BearerAuth::isAuthorized(
-                    std::string_view(authorization.data(), authorization.size()),
-                    config.http.eventAuthToken);
-            const bool signatureAuthorized =
-                !config.http.eventSignatureSecret.empty() &&
-                WebhookSignature::isAuthorized(
-                    std::string_view(signature.data(), signature.size()),
-                    request.body(), config.http.eventSignatureSecret);
-            if (authenticationConfigured && !bearerAuthorized && !signatureAuthorized)
-            {
-                sendHttpResponse(stream, request.version(), beast::http::status::unauthorized);
-                LOG_WARNING("OneBot HTTP事件认证失败，已拒绝请求");
-                continue;
-            }
-
-            try
-            {
-                const nlohmann::json payload = nlohmann::json::parse(request.body());
-                if (!payload.is_object() || !payload.contains("post_type"))
-                {
-                    sendHttpResponse(stream, request.version(), beast::http::status::bad_request);
-                    continue;
-                }
-
-                if (auto event = eventDecoder.decode(request.body()))
-                {
-                    inboundQueue.push(std::move(*event));
-                }
-                sendHttpResponse(stream, request.version(), beast::http::status::no_content);
-            }
-            catch (const std::exception &)
-            {
-                sendHttpResponse(stream, request.version(), beast::http::status::bad_request);
-            }
+            EventServer server(config, inboundQueue, eventDecoder, running);
+            retryLog.succeeded("OneBot HTTP事件服务已启动（监听 " + endpoint + "）");
+            server.serve();
         }
-    }
-    catch (const boost::system::system_error &error)
-    {
-        if (running.load())
+        catch (const boost::system::system_error &error)
         {
             // 系统错误消息是本地 ANSI 编码（中文 Windows 为 GBK），转 UTF-8 后再进日志
+            failure = utils::localToUtf8(error.what());
             if (error.code() == boost::asio::error::address_in_use)
             {
-                LOG_ERROR("OneBot HTTP事件服务监听失败：监听地址 " + endpoint +
-                          " 已被占用（" + utils::localToUtf8(error.what()) + "）");
-            }
-            else
-            {
-                LOG_ERROR("OneBot HTTP事件服务异常（监听 " + endpoint + "）：" +
-                          utils::localToUtf8(error.what()));
+                failure = "监听地址已被占用（" + failure + "）";
             }
         }
-    }
-    catch (const std::exception &error)
-    {
+        catch (const std::exception &error)
+        {
+            failure = error.what();
+        }
+
         if (running.load())
         {
-            LOG_ERROR("OneBot HTTP事件服务异常（监听 " + endpoint + "）：" +
-                      std::string(error.what()));
+            retryLog.failed("OneBot HTTP事件服务异常（监听 " + endpoint + "）：" + failure +
+                            "；稍后自动重新监听");
+            waitBeforeRetry(running, config.http.timing.relistenDelay);
         }
     }
 

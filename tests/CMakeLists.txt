@@ -82,6 +82,7 @@ add_executable(kleinbot_tests
     ToolLoopTests.cpp
     ToolPolicyFilterTests.cpp
     TransportConfigTests.cpp
+    TransportRetryTests.cpp
     TypingIndicatorTests.cpp
     VersionInfoTests.cpp
     VoiceTests.cpp
@@ -126,6 +127,12 @@ if(Python3_Interpreter_FOUND)
         NAME TransportContractPython
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/transport_contract_test.py
+            --driver $<TARGET_FILE:transport_contract_driver>
+    )
+    add_test(
+        NAME TransportRecoveryPython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/transport_recovery_test.py
             --driver $<TARGET_FILE:transport_contract_driver>
     )
     add_test(

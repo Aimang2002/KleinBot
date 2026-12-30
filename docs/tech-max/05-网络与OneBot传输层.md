@@ -24,6 +24,18 @@ flowchart TB
 
 配置数据结构（`TransportConfig.h`）：`TransportMode` 枚举 + 三个模式各自的 Config 结构 + 公共 `connectTimeoutMs=5000 / requestTimeoutMs=15000 / maxBodyBytes=1MB`（来自 communication.defaults）。
 
+### 时限（`TransportTiming`）
+
+三种传输的时限与重试间隔都在 `TransportConfig.h` 的 `TransportTiming` 里，是代码默认值，不是配置键（测试会调短）：
+
+| 时限 | 值 | 为什么 |
+| --- | --- | --- |
+| 解析域名、连接（每个地址）、WebSocket 握手 | 各 10 秒 | 正常都在一秒内完成；10 秒够系统重发几次丢掉的连接请求 |
+| 判活 `idleTimeout` | 90 秒（45 秒时发 ping） | 协议端可能在另一台机器上：宁可晚几十秒发现，也不误断安静的连接 |
+| 主动连的重连间隔 | 5 秒 | 协议端重启后尽快连回 |
+| 监听失败的重建间隔 | 10 秒 | 端口多半还被占着 |
+| HTTP 事件为先到者等待 `eventOrderGrace` | 1 秒 | 保住消息先后，又不被一条慢连接卡住 |
+
 ## 2. 共享 WS 会话（OneBotWebSocketSession.cpp，服务器/客户端模式复用）
 
 `runOneBotWebSocketSession(ws, ioContext, inbound, outbound, apiChannel, decoder, encoder, running)` 是两种 WS 模式的会话核心——**单线程同时驱动一个异步读 + 至多一个异步写**：
@@ -58,7 +70,7 @@ while (running) {
         startRead();                          // 继续挂下一个读
     }
 }
-// 退出路径：failAll 兑现全部未决 API 调用 → cancel socket → ioContext.run() 排空 → close
+// 退出路径：failAll 兑现全部未决 API 调用 → close（不再 run：心跳计时器还挂着，没执行的回调随 io_context 销毁）
 ```
 
 关键行为：
@@ -68,27 +80,34 @@ while (running) {
 - **API 调用优先**：`WebSocketApiChannel` 的 action 队列先于业务投递出队——`call()` 的调用方在同步等响应，不能排在 may-lose 的业务消息后面。异常断线与正常退出都会 `failAll()` 把未决调用按 `networkError` 兑现，调用方不会悬挂到超时。
 - **读到的 API 响应**（协议端对 action 的 echo 回包）：`decoder.decodeResponse` 识别"无 `post_type` 且带 `echo`"的帧，先交 `DeliveryReceiptRegistry` 兑现业务投递回执（echo ≥ 2^40 的高段），未命中再按 echo 兑现 `WebSocketApiChannel` 的 promise；超时已放弃的 echo 迟到到达时静默丢弃。带 `correlation_id` 的业务投递因此能拿到 `sent`/`failed`/`unknown` 与协议端真实 `message_id`（R0.2，见本章附录）；无 `correlation_id` 的投递仍不带 echo，保持历史的 fire-and-forget。
 - **语音附件清理**（`VoiceAttachmentCleanup`，RAII）：`hold()` 登记本条投递的音频路径，写完成回调后 `cleanup()` 删除文件——无论成功失败（队列无重试，离队即终态）。前提注释说明：同机部署下 NapCat/Lagrange 等在动作处理时同步读取 record 文件，发送返回后删除是安全的。进程崩溃残留交给系统临时目录清理。
-- **退出不阻塞**：`running=false` 后 cancel socket 使挂着的 async_read 立即完成（错误），循环退出，`run()` 排干 io_context 后 close。
+- **退出不阻塞**：`running=false` 后循环退出，直接关 socket 返回，不再推进 io_context；没执行的回调随它析构时销毁、不被调用。所以会话结束后，调用方不能再推进同一个 io_context。
+- **心跳判活**（#40，`webSocketTimeouts`）：用 Beast 自带的 `stream_base::timeout`，不另造。对端安静 45 秒时发一次 ping，到 90 秒还没有收到任何数据就关掉连接，挂起的读写以 `beast::error::timeout` 失败，走异常断线的那条路。pong、事件、API 响应都算“有动静”，所以不回 pong 但自己发 OneBot 心跳的协议端，间隔小于 90 秒就不会被断；既不回 pong、又一直没有任何数据的，每 90 秒会被断开重连一次。
 
 ## 3. 服务器模式 WebSocket（MyWebSocket.cpp，forward_websocket）
 
 ```
 while (running) {
     try {
+        addresses = HostResolver.resolve(host, port);      // 至多 10 秒
         io_context ioc;
         websocket::stream<tcp::socket> ws(ioc);
+        ws.set_option(webSocketTimeouts(timing));          // 握手时限 + 心跳判活（§2）
         if (token 非空) ws.set_option(decorator{Authorization: Bearer <token>});  // 升级请求头
-        resolver.resolve(host, port) → connect → ws.handshake(host:port, path);
-        LOG_INFO("WebSocket（服务器模式）连接成功！");
+        connectToAny(addresses);                           // 逐个地址试，每个至多 10 秒
+        ws.async_handshake(host:port, path);               // 至多 10 秒
+        retryLog.succeeded("WebSocket（服务器模式）连接成功");
         runOneBotWebSocketSession(...);
-    } catch (boost::system::system_error &se) {
-        if (running) LOG_ERROR("WebSocket（服务器模式）异常（目标 host:port/path）：" + localToUtf8(se.what()));
-    } catch (e) { if (running) LOG_ERROR("WebSocket（服务器模式）异常（目标 host:port/path）：" + e.what()); }
-    if (running) { LOG_FATAL("WebSocket（服务器模式）已失联（目标 host:port/path），5秒后将重新连接..."); waitForReconnect(5s); }
+    } catch (boost::system::system_error &se) { failure = localToUtf8(se.what()); }
+      catch (e) { failure = e.what(); }
+    if (running) { retryLog.failed("WebSocket（服务器模式）<哪一步>失败（目标 host:port/path）：" + failure); waitBeforeRetry(5s); }
 }
 ```
 
-`waitForReconnect`：100ms 粒度睡到 deadline，保证停止信号能立刻打断等待。重连是**全新 io_context + 全新连接**，无状态残留。
+每一步都是异步操作，由 `IoPump.h` 的 `pumpUntil` / `runToCompletion` 边推进边看停止信号（50ms 粒度），任何一步都能在停止时立即放弃（#40）。重连是**全新 io_context + 全新连接**，无状态残留。
+
+**域名解析为什么单独一个线程**（`HostResolver`）：系统的解析函数开始后没法中断，Asio 的异步解析在析构时也会等它做完。所以放进一个分离的线程，到时限或要停止时不再等它，它自己查完就结束；上一次还没查完时接着等同一次，至多有一个这样的线程。
+
+**`TransportRetry`（三种传输共用）**：`waitBeforeRetry` 等一会儿、100ms 粒度听停止信号。`RetryLog` 管重试时的日志：同一原因第一次记清楚，之后每 10 分钟记一次（带持续时长与次数）；恢复时记一条 WARNING（日志文件只收 WARNING 及以上）。连上又马上断的反复只算一次故障，稳定 5 分钟以上再断才重新从头记。
 
 **错误日志三条纪律**：① `boost::system::system_error` 单独 catch（`beast::system_error` 是其子类，一并接住），消息经 `utils::localToUtf8` 转码——Windows 系统错误消息是本地 ANSI 代码页（中文系统为 GBK），直接进 UTF-8 日志即乱码；自家 UTF-8 异常绝不能过该转换（会把 UTF-8 当 GBK 二次转坏），所以两条 catch 分立（2026-09-19 真机回归）。② 错误消息内嵌的编译期源位置（构建机路径）已在 `kleinbot_boost` INTERFACE 层禁用（见卷02），服务器/客户端模式 WS 与 HTTP 事件服务三处接入。③ **日志必须自带本程序配置的端点**：`Connection refused`、`bind: Address already in use` 等系统原文不含地址，服务器模式记 `host:port/path`，客户端模式 / HTTP 事件服务记监听的 `bind:port`；客户端模式对 `address_in_use` 额外提示“协议端服务器模式是否也用了该地址”（2026-10-19）。
 
@@ -103,24 +122,24 @@ while (running) {                                        // 一个监听周期
         acceptor: open(v4) + reuse_address + bind(bindHost,bindPort) + listen()
         while (running) {                                // 每圈接一个连接
             io_context ioc; tcp::socket socket{ioc};     // 每个连接一个新的 io_context
-            acceptor.async_accept(socket)（泵 acceptorIoc，100ms 一拍；停止时 cancel+close 后退出两层循环）
+            acceptor.async_accept(socket)（泵 acceptorIoc；停止时关闭监听器后退出两层循环）
             accept 出错 → throw，交给外层重建监听
             try {
                 async_read HTTP 升级请求（泵 ioc，同样可取消；默认 10 秒截止，超时先关连接（关即取消读）再排干 ioc，然后 continue）
                 ① Bearer 校验：isAuthorized 不匹配 → 写 401 (WWW-Authenticate: Bearer) → 关连接 → Warning → continue
                 ② 路径校验：request.target() != path → 404 → Warning → continue
-                websocket::stream ws{move(socket)}; ws.accept(request);     // 完成 WS 升级
+                websocket::stream ws{move(socket)}; ws.async_accept(request);  // 完成 WS 升级；时限与心跳判活见 §2
                 runOneBotWebSocketSession(ws, ioc, ...);
             } catch (连接级错误，系统错误同样单独 catch 并转码) {
                 握手完成前（连上即断、非 HTTP 数据、读请求出错、ws.accept 失败）→ Warning "连接在握手完成前失败，已断开该连接（监听 bind:port）"
-                会话中 → Error 原因 + Fatal "已失联（监听 bind:port），继续监听，等待协议端重新连接..."
+                会话中 → Error "已失联（监听 bind:port）：原因；继续监听，等待协议端重新连接"（经 RetryLog 限频）
             }
             // 立即回到内层接下一个连接：不销毁 acceptor、不等待
         }
     } catch (监听失败：open/bind/listen/accept) {
         系统错误转码并带 bind:port 记日志（address_in_use 单独文案）
     }
-    if (running) { LOG_FATAL("…监听已中断（监听 bind:port），10秒后将重新监听..."); waitForReconnect(10s); }
+    if (running) { listenLog.failed("…监听异常（监听 bind:port）：原因；稍后自动重新监听"); waitBeforeRetry(10s); }
 }
 ```
 
@@ -155,7 +174,14 @@ SSL：`VERIFYPEER=1, VERIFYHOST=2`（默认证书校验）。
 
 ### 5.2 事件服务（协议端 → Klein）
 
-Beast 实现的极简 HTTP 服务器，每连接串行处理（accept → 读请求 → 响应 → 关闭 keep_alive=false）：
+Beast 实现的极简 HTTP 服务器（`EventServer`，一个对象 = 一个监听周期），每条连接只收一个请求（accept → 读请求 → 响应 → 关闭 keep_alive=false）。单线程，但多条连接同时读（#40）：
+
+- **慢的不挡别人**：连上不发数据、或发得极慢的连接只占着自己那一条，到 `requestTimeoutMs` 关掉。同时至多保留 64 条，再多就断开最早的。
+- **保住消息先后**：处理按连上的先后；先到的还没发完时，后到的最多为它等 1 秒（`eventOrderGrace`）。
+- **监听失败会重建**：端口被占、accept 出错时，先把已经连上的请求答完，再等 10 秒重新监听，直到成功或停止。此前出错一次整个 HTTP 传输就结束，连发送线程也一起停。
+- 单个请求处理中的异常只记日志，不影响监听与其他请求。
+
+每个请求的检查：
 
 | 检查（顺序固定） | 失败响应 |
 | --- | --- |
@@ -290,7 +316,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | 边界 | 说明 |
 | --- | --- |
 | 业务出站无重试无对账 | 投递离队后失败即丢（HTTP sender 记日志；WS 写失败断线重连但那条消息已消费）；API 通道（§9）有对账，但业务投递不走它 |
-| 客户端模式单连接 | 同一时刻只服务一个连接：监听器常驻，会话期间第二个协议端连上来只会滞留内核 backlog，当前连接结束后按序被接受（不再因 acceptor 析构被重置）。读升级请求有时限（代码默认 10 秒，不是配置键）：连上不发数据、或只发半截请求头的连接会在时限到时被断开，监听器随即服务下一个 |
+| 客户端模式单连接 | 同一时刻只服务一个连接：监听器常驻，会话期间第二个协议端连上来只会滞留内核 backlog，当前连接结束后按序被接受（不再因 acceptor 析构被重置）。对端断网而没有关连接时，至多 90 秒由心跳判活断开旧会话（§2），新连接随即被接受。读升级请求有时限（代码默认 10 秒，不是配置键）：连上不发数据、或只发半截请求头的连接会在时限到时被断开，监听器随即服务下一个 |
 | 入站多图简化 | 一条消息多张图只留最后一张的 URL |
 | 事件服务明文 HTTP | 无 TLS；公网部署须由反向代理终止 TLS |
 | 心跳/notice/request 进队列 | decode 只滤 meta_event；notice/request 进入队列后在 `workingThread` 交给 `EventRouter` 路由（v2.4.1 起，无订阅者静默丢弃） |
@@ -309,6 +335,9 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | `src/Network/TransportConfig.h/.cpp` | 模式枚举 + 三配置结构 + 名称函数 |
 | `src/Network/WebSocketHead.h` | Boost.Beast/Asio 统一 include 与命名空间别名 |
 | `src/Network/OneBotWebSocketSession.h/.cpp` | 共享 WS 会话循环 |
+| `src/Network/IoPump.h` | 边推进 io_context 边看停止信号与时限的小工具 |
+| `src/Network/TransportRetry.h/.cpp` | 三种传输共用：可打断的等待、重试日志限频 |
+| `src/Network/HostResolver.h/.cpp` | 有时限、听停止信号的域名解析 |
 | `src/Network/MyWebSocket.h/.cpp` | 服务器模式（Klein 作为客户端连出）+ 5s 重连 |
 | `src/Network/MyReverseWebSocket.h/.cpp` | 客户端模式（Klein 作为服务端监听）+ 401/404 + 读升级请求超时 + 常驻监听（仅监听失败时 10s 后重建） |
 | `src/Network/OneBotHttpTransport.h/.cpp` | API sender + 事件服务 |

@@ -452,9 +452,9 @@ flowchart TB
 
 | 模块 | 输入 | 输出 | 允许修改的状态 | 失败语义 |
 | --- | --- | --- | --- | --- |
-| `MyWebSocket` | Universal WebSocket frame、两类队列、OneBot codec | `InboundMessage` 入队或 OneBot action write | 连接状态和两类队列 | 系统错误消息转 UTF-8 后记录并 5 秒后重连 |
-| `MyReverseWebSocket` | Upgrade 请求、两类队列、OneBot codec | `InboundMessage` 入队或 OneBot action write | 连接状态和两类队列 | 401/404 拒绝握手；连接失败或断线后立即接受下一个连接，仅监听失败时 10 秒后重建监听 |
-| `OneBotHttpTransport` | HTTP API/Webhook、两类队列、OneBot codec | HTTP action 或 `InboundMessage` | 连接状态和两类队列 | 协议/鉴权错误返回状态码，网络错误记录日志 |
+| `MyWebSocket` | Universal WebSocket frame、两类队列、OneBot codec | `InboundMessage` 入队或 OneBot action write | 连接状态和两类队列 | 解析、连接、握手各有 10 秒时限；对端 90 秒没有任何动静就断开；失败后记录并 5 秒后重连 |
+| `MyReverseWebSocket` | Upgrade 请求、两类队列、OneBot codec | `InboundMessage` 入队或 OneBot action write | 连接状态和两类队列 | 401/404 拒绝握手；连接失败或断线后立即接受下一个连接（对端 90 秒没有任何动静也算断线），仅监听失败时 10 秒后重建监听 |
+| `OneBotHttpTransport` | HTTP API/Webhook、两类队列、OneBot codec | HTTP action 或 `InboundMessage` | 连接状态和两类队列 | 协议/鉴权错误返回状态码，网络错误记录日志；监听失败 10 秒后重建 |
 | `OneBotEventDecoder` | OneBot JSON | `InboundMessage` 或忽略结果 | 无 | 非法 JSON 抛异常，由传输边缘捕获；标量字段类型宽容（数字字段字符串化可解析、垃圾值回退默认值，JS 系实现端差异不丢事件） |
 | `OneBotEventTranslator`（未接入运行路径，ADR-046） | `InboundMessage`、`BotIdentity` | 平台无关的 `InboundEvent`；会话引用、消息引用与现有出站结构的互换 | 无 | 非 message 事件、指不出会话或发送者的消息、解析不了的编号返回空，不抛异常 |
 | `Platform`（插座，ADR-051） | 由各平台实现；现在只有命令行 `ConsolePlatform` | 能力、收到的 `InboundEvent`、往会话里送一条、多带来的工具、关于人与会话的事实 | 由实现决定 | 由实现决定 |
@@ -575,7 +575,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 | 主线程 | 轮询 `InboundMessageQueue`、提交消息任务、监测退出信号 | 设置 `running=false` |
 | 消息执行器 Worker | 按 `user_id` 串行执行长度检查、过滤、命令和模型处理 | `running=false` 先取消活动模型/语音 HTTP 请求；`KeyedTaskScheduler::shutdown()` 拒绝新任务、丢弃尚未开始的任务并等待活动任务退出 |
 | 定时任务线程 | 每 3 秒检查提醒、把每日早安投进主动消息出口，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道落库（`PerceptionChannel::flushDue`，内部 30s 或累计 delta≥100 才真正写）；每 5 分钟（启动后立刻一次）做一次配置引用自检；每轮末尾 `HealthAggregator::collect` → 投进出口 → `OutreachOutbox::flush`，主动消息的渲染与发送都在这条线程上（ADR-043） | `running=false` 后退出 |
-| 活动通信线程 | 按 `communication.active_transport` 运行服务器模式 WS、客户端模式 WS 或 HTTP 组合模式；WS 模式下每秒清扫未兑现的业务投递回执（R0.2，60s 未兑现记 unknown） | `running=false`，取消 socket/curl 并 join；HTTP 模式内部含 API sender 子线程 |
+| 活动通信线程 | 按 `communication.active_transport` 运行服务器模式 WS、客户端模式 WS 或 HTTP 组合模式；WS 模式下每秒清扫未兑现的业务投递回执（R0.2，60s 未兑现记 unknown）；服务器模式每次连接前短暂开一个域名解析线程，停止时不等它（系统的解析函数没法中断，#40） | `running=false`，取消 socket/curl 并 join；HTTP 模式内部含 API sender 子线程 |
 | 配置面板线程 | `webui.enabled` 时运行嵌入式 HTTP 服务器（cpp-httplib），提供配置读写接口 | 看门狗观察到 `running=false` 后调用 `Server::stop()` 使 `listen()` 返回，主清理流程 join |
 | 群聊瞥视线程（R1.1） | 观察通道启动时开着（群内容库已建）且组合根设置了视觉 seam 时由 `GlanceService::start()` 启动（2026-11-15 L2.b 起与 `glance.enabled` 无关，视觉 seam 无条件设置；`glance.enabled` 与视觉就绪在每张图入队时判断）：消费观察路径入队的群图片，按每群每分钟预算与字节去重调用视觉模型，把一行描述写回群缓冲占位符 | `GlanceService::shutdown()`：丢弃 pending（不写标记），进行中的视觉 HTTP 随 `running=false` 取消，返回后不写回 |
 | 长期记忆线程 | 记忆库可用即启动（2026-11-15 L2.b 起与 `memory.enabled` 无关，开关在入队与召回处读，关掉后已入队的批次照常提取完）；选择已达到批量或空闲阈值的用户批次并提取记忆 | `MemoryService::shutdown()` |
@@ -610,7 +610,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
 `MyWebSocket::connectWebSocket` 使用 `ForwardWebSocketConfig` 连接协议端的 Universal 路径。Token 非空时升级请求携带 `Authorization: Bearer <token>`。连接建立后由 `OneBotWebSocketSession` 同时维持一个异步 read 和最多一个异步 write：事件经 `OneBotEventDecoder` 入队，API 响应被识别并忽略，出站投递经 `OneBotMessageEncoder` 写回同一连接。
 
-连接异常时记录带目标地址（`host:port/path`）的错误并等待 5 秒重连；停止时取消底层 socket，使异步读取不会阻塞退出。地址必须进日志：`Connection refused` 等系统错误原文不含本程序配置的端点，只看原文无法定位是哪套配置。
+解析域名、连接、握手都有时限（各 10 秒，连接按每个地址算），并随时响应停止信号。连接异常时记录带目标地址（`host:port/path`）的错误并等待 5 秒重连；停止时直接关闭 socket、不再推进 io_context，不会阻塞退出。两种 WebSocket 模式都用 Beast 自带的 `stream_base::timeout` 判活：对端安静 45 秒时发 ping，90 秒没有任何数据就当断开。三种传输共用 `TransportRetry` 的等待与日志限频：同一原因每 10 分钟记一次，恢复时记一条。时限都在 `TransportTiming` 里，是代码默认值，不是配置键（#40）。地址必须进日志：`Connection refused` 等系统错误原文不含本程序配置的端点，只看原文无法定位是哪套配置。
 
 ### 5.2 客户端模式 WebSocket（reverse_websocket）
 
@@ -622,7 +622,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
 ### 5.3 HTTP 通信
 
-`OneBotHttpTransport` 是一套完整模式：API sender 消费 `OutboundMessageQueue`，把 `OneBotAction::action` 拼入 URL、以 `params` 作为 JSON POST 请求体，并通过 `api.access_token` 发送 Bearer Header。事件服务只接受配置路径上的 `POST application/json`，使用 `events.secret` 校验 `X-Signature: sha1=HMAC-SHA1(secret, raw_body)`，随后执行请求体上限、读取超时和事件解码，成功返回 `204`。签名使用恒定时间比较，日志不输出 Secret 或签名原文。旧 `events.access_token` 继续兼容 Bearer，同时作为缺省签名 Secret，便于旧配置迁移。HTTPS API 使用 libcurl 默认的证书和主机名校验；事件服务初版为 HTTP，公网 TLS 由反向代理终止。事件服务异常日志同样携带监听的 `bind:port`，端口被占用时单独给出明确提示。
+`OneBotHttpTransport` 是一套完整模式：API sender 消费 `OutboundMessageQueue`，把 `OneBotAction::action` 拼入 URL、以 `params` 作为 JSON POST 请求体，并通过 `api.access_token` 发送 Bearer Header。事件服务只接受配置路径上的 `POST application/json`，使用 `events.secret` 校验 `X-Signature: sha1=HMAC-SHA1(secret, raw_body)`，随后执行请求体上限、读取超时和事件解码，成功返回 `204`。签名使用恒定时间比较，日志不输出 Secret 或签名原文。旧 `events.access_token` 继续兼容 Bearer，同时作为缺省签名 Secret，便于旧配置迁移。HTTPS API 使用 libcurl 默认的证书和主机名校验；事件服务初版为 HTTP，公网 TLS 由反向代理终止。事件服务异常日志同样携带监听的 `bind:port`，端口被占用时单独给出明确提示；监听失败或 accept 出错后等 10 秒重建，直到成功或停止。多条连接同时读、按连上的先后处理（后到的最多为先到的等 1 秒），一个不发数据的连接不会挡住别的事件；单个请求出错只影响它自己（#40）。
 
 ### 5.4 队列模型
 
@@ -1563,7 +1563,7 @@ KleinBot/
 - 群消息默认需要 @ 机器人，降低误触发；
 - 管理命令在注册层层校验管理员 QQ；
 - Web 配置面板默认仅绑定回环地址，`/api/*` 使用常数时间 Bearer 校验，密钥值以掩码哨兵下发且写回统一经过完整校验与原子替换；
-- WebSocket 断线后等待并重连，避免忙循环；
+- 传输层断线或监听失败后等待并重试，避免忙循环；
 - WebSocket Token 不写入连接成功或认证失败日志；
 - 退出时等待工作线程，避免数据库和服务对象被提前析构。
 

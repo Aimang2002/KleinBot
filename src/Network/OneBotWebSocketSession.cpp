@@ -3,6 +3,29 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
+
+namespace
+{
+// 读写可能一起失败，超时只报给其中一个，另一个是“操作被取消”：两个都看才说得出真正的原因
+[[noreturn]] void throwSessionError(beast::error_code first, beast::error_code second)
+{
+    if (first == beast::error::timeout || second == beast::error::timeout)
+    {
+        throw std::runtime_error("对端太久没有任何回应（ping 也不回），当作已经断开");
+    }
+    throw beast::system_error(first);
+}
+}
+
+websocket::stream_base::timeout webSocketTimeouts(const TransportTiming &timing)
+{
+    websocket::stream_base::timeout timeouts{};
+    timeouts.handshake_timeout = timing.handshakeTimeout;
+    timeouts.idle_timeout = timing.idleTimeout;
+    timeouts.keep_alive_pings = true;
+    return timeouts;
+}
 
 void runOneBotWebSocketSession(
     websocket::stream<tcp::socket> &webSocket,
@@ -95,7 +118,7 @@ void runOneBotWebSocketSession(
                 voiceCleanup.cleanup();
                 if (writeError)
                 {
-                    throw beast::system_error(writeError);
+                    throwSessionError(writeError, readError);
                 }
             }
 
@@ -104,7 +127,7 @@ void runOneBotWebSocketSession(
                 readCompleted = false;
                 if (readError)
                 {
-                    throw beast::system_error(readError);
+                    throwSessionError(readError, writeError);
                 }
 
                 const std::string payload = beast::buffers_to_string(readBuffer.data());
@@ -144,8 +167,7 @@ void runOneBotWebSocketSession(
     apiChannel.failAll("WebSocket 会话已结束");
     receipts.failAll("WebSocket 会话已结束");
 
+    // 不再 run：心跳计时器还挂着，run 会一直等到它到点。没执行的回调随 ioContext 一起销毁
     beast::error_code ignoredError;
-    webSocket.next_layer().cancel(ignoredError);
-    ioContext.run();
     webSocket.next_layer().close(ignoredError);
 }

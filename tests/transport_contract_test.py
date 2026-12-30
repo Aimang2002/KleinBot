@@ -50,9 +50,10 @@ def receive_headers(sock):
     return data.decode("iso-8859-1")
 
 
-def websocket_frame(payload, masked):
-    payload = payload.encode("utf-8")
-    header = bytearray([0x81])
+def websocket_frame(payload, masked, opcode=1):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    header = bytearray([0x80 | opcode])
     mask_flag = 0x80 if masked else 0
     if len(payload) < 126:
         header.append(mask_flag | len(payload))
@@ -71,7 +72,7 @@ def websocket_frame(payload, masked):
     return bytes(header) + mask + encoded
 
 
-def receive_websocket_frame(sock):
+def receive_any_frame(sock):
     first, second = receive_exact(sock, 2)
     opcode = first & 0x0F
     masked = bool(second & 0x80)
@@ -84,6 +85,11 @@ def receive_websocket_frame(sock):
     payload = receive_exact(sock, length)
     if masked:
         payload = bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+    return opcode, payload
+
+
+def receive_websocket_frame(sock):
+    opcode, payload = receive_any_frame(sock)
     if opcode != 1:
         raise AssertionError(f"expected text frame, got opcode {opcode}")
     return payload.decode("utf-8")
@@ -114,6 +120,26 @@ def assert_driver_result(process, mode):
     }, event
 
 
+# 扮演协议端的服务器：读 Klein 发来的升级请求并回 101
+def accept_upgrade(connection):
+    request = receive_headers(connection)
+    assert request.startswith("GET /onebot HTTP/1.1"), request
+    assert "Authorization: Bearer contract-token\r\n" in request, request
+    key_line = next(line for line in request.split("\r\n") if line.lower().startswith("sec-websocket-key:"))
+    key = key_line.split(":", 1)[1].strip()
+    accept = base64.b64encode(
+        hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+    ).decode()
+    connection.sendall(
+        (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+        ).encode()
+    )
+
+
 def run_forward(driver):
     port = free_port()
     with socket.socket() as listener:
@@ -131,22 +157,7 @@ def run_forward(driver):
 
     with connection:
         connection.settimeout(10)
-        request = receive_headers(connection)
-        assert request.startswith("GET /onebot HTTP/1.1"), request
-        assert "Authorization: Bearer contract-token\r\n" in request, request
-        key_line = next(line for line in request.split("\r\n") if line.lower().startswith("sec-websocket-key:"))
-        key = key_line.split(":", 1)[1].strip()
-        accept = base64.b64encode(
-            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
-        ).decode()
-        connection.sendall(
-            (
-                "HTTP/1.1 101 Switching Protocols\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
-            ).encode()
-        )
+        accept_upgrade(connection)
         assert_action(json.loads(receive_websocket_frame(connection)))
         connection.sendall(websocket_frame(json.dumps(EVENT), masked=False))
         assert_driver_result(process, "forward_websocket")
