@@ -226,7 +226,7 @@ const std::string kNotePrefix = "\n[系统注] 对方在这条之后紧接着还
 TEST(InboundCoalescerMessageTest, BurstOfThreeYieldsThreeOrderedReplies)
 {
     PrivateMessageFixture fixture;
-    // 先让首次接触注记消耗掉，避免干扰对拍
+    // 先聊过几句：请求里就没有“以前没有聊过”的注记，不干扰对拍
     fixture.session.appendMessage(7, "user", "很早以前的话");
     fixture.session.appendMessage(7, "assistant", "很早以前的回答");
 

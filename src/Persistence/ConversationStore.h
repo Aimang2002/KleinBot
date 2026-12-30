@@ -70,6 +70,9 @@ public:
     // 某用户在某个会话里最近一行的时间；没有这样的行、或 origin 为空时返回空
     std::optional<time_t> lastTimestamp(uint64_t user_id, const std::string &origin);
 
+    // 库里有没有这个人的话，不看上下文起点、不分在哪个会话里说的；库没打开或查询出错时为空 = 不知道
+    std::optional<bool> hasMessages(uint64_t user_id);
+
     // 删除某用户全部对话（配合 resetChat）
     bool clearUser(uint64_t user_id); // 没删成返回 false
 

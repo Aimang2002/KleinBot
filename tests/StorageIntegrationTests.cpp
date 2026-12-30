@@ -123,6 +123,12 @@ std::string writeModelRegistryFile(const std::string &directory)
     }
     return path.string();
 }
+
+// 当前上下文里有没有话（不是“以前聊没聊过”）
+bool hasContext(UserSessionService &session, uint64_t user_id)
+{
+    return !session.getUserConfig(user_id).user_chatHistory.empty();
+}
 }
 
 TEST(UserSessionContractTest, ServiceContractWrapsPersonaAndCustomPersona)
@@ -161,28 +167,46 @@ TEST(UserSessionContractTest, ServiceContractWrapsPersonaAndCustomPersona)
               "不要以自我介绍开场；介绍自己仅在对方问起或系统注记标明首次接触时顺带进行。");
 }
 
-TEST(UserSessionFirstContactTest, ReportsTrueOnlyOncePerUser)
+// “聊没聊过”看库里有没有行：重置对话只挪上下文起点，重置上下文才真的删
+TEST(UserSessionTalkedBeforeTest, ResetChatKeepsItAndResetContextClearsIt)
 {
     TemporaryDirectory temporaryDirectory;
     ConversationStore store(temporaryDirectory.path() + "/conversation.db");
     ModelRegistry registry(writeModelRegistryFile(temporaryDirectory.path()));
-    ChatOptions options;
     Live<BotIdentity> bot{BotIdentity{}};
-    Live<ChatOptions> liveChat(options);
+    Live<ChatOptions> liveChat(ChatOptions{});
     UserSessionService session(registry, store, bot, liveChat);
 
-    // 进程内每用户只报一次首次接触，用户之间互不影响
-    EXPECT_TRUE(session.takeFirstContact(10));
-    EXPECT_FALSE(session.takeFirstContact(10));
-    EXPECT_TRUE(session.takeFirstContact(20));
-    EXPECT_FALSE(session.takeFirstContact(20));
-    EXPECT_FALSE(session.takeFirstContact(10));
+    EXPECT_EQ(store.hasMessages(10), false);
+    EXPECT_FALSE(session.hasTalkedBefore(10));
+    session.appendMessage(10, "user", "在吗");
+    EXPECT_EQ(store.hasMessages(10), true);
+    EXPECT_TRUE(session.hasTalkedBefore(10));
+    EXPECT_FALSE(session.hasTalkedBefore(20)) << "用户之间互不影响";
+
+    session.resetChat(10);
+    EXPECT_TRUE(session.hasTalkedBefore(10));
+    EXPECT_TRUE(UserSessionService(registry, store, bot, liveChat).hasTalkedBefore(10)) << "重启之后";
+    ASSERT_TRUE(session.resetContext(10));
+    EXPECT_FALSE(session.hasTalkedBefore(10));
+}
+
+// 库打不开时是“不知道”，不是“没有”
+TEST(UserSessionTalkedBeforeTest, WithoutADatabaseNobodyIsKnownToBeNew)
+{
+    TemporaryDirectory temporaryDirectory;
+    ConversationStore store(temporaryDirectory.path()); // 路径是个目录
+    ASSERT_FALSE(store.isOpen());
+    ModelRegistry registry(writeModelRegistryFile(temporaryDirectory.path()));
+    Live<BotIdentity> bot{BotIdentity{}};
+    Live<ChatOptions> liveChat(ChatOptions{});
+    EXPECT_EQ(store.hasMessages(10), std::nullopt);
+    EXPECT_TRUE(UserSessionService(registry, store, bot, liveChat).hasTalkedBefore(10));
 }
 
 // 回归（2026-09-19 缺陷修正）：上下文模式对所有用户开放，不再按管理员身份
-// 区分单轮/上下文——普通用户的会话同样落库、冷启动可读回；
-// hasChatHistory 供"新朋友第一句话"注记区分初次接触与重启后的老朋友
-TEST(UserSessionFirstContactTest, ChatHistoryPersistsForEveryUser)
+// 区分单轮/上下文——普通用户的会话同样落库、冷启动可读回
+TEST(UserSessionContextTest, ChatHistoryPersistsForEveryUser)
 {
     TemporaryDirectory temporaryDirectory;
     ConversationStore store(temporaryDirectory.path() + "/conversation.db");
@@ -193,16 +217,16 @@ TEST(UserSessionFirstContactTest, ChatHistoryPersistsForEveryUser)
     Live<ChatOptions> liveChat(options);
 
     UserSessionService session(registry, store, bot, liveChat);
-    EXPECT_FALSE(session.hasChatHistory(30001));
+    EXPECT_FALSE(hasContext(session, 30001));
     session.appendMessage(30001, "user", "你好，收到请回答");
     session.appendMessage(30001, "assistant", "你好呀");
-    EXPECT_TRUE(session.hasChatHistory(30001));
-    EXPECT_FALSE(session.hasChatHistory(30002));
+    EXPECT_TRUE(hasContext(session, 30001));
+    EXPECT_FALSE(hasContext(session, 30002));
 
     // 冷启动：重建服务实例，历史从 SQLite 读回，上下文跨重启保留
     UserSessionService reloaded(registry, store, bot, liveChat);
-    EXPECT_TRUE(reloaded.hasChatHistory(30001));
-    EXPECT_FALSE(reloaded.hasChatHistory(30002));
+    EXPECT_TRUE(hasContext(reloaded, 30001));
+    EXPECT_FALSE(hasContext(reloaded, 30002));
 }
 
 // 请求级临时上下文只作用于请求副本：最后一条 user 消息尾部追加，
@@ -606,13 +630,14 @@ TEST(UserSessionWindowTest, ResetAfterAFailedWriteStillHoldsAcrossRestart)
         withBrokenWrites([&] { session.appendMessage(10, "user", "没存进去的话"); });
         reset();
         EXPECT_EQ(store.contextStartId(10), 3);
-        EXPECT_FALSE(UserSessionService(registry, store, bot, liveChat).hasChatHistory(10));
+        UserSessionService restarted(registry, store, bot, liveChat);
+        EXPECT_FALSE(hasContext(restarted, 10));
 
         // 新话题里一条都没落库：原来的起点不变
         withBrokenWrites([&] { session.appendMessage(10, "user", "又没存进去"); });
         reset();
         EXPECT_EQ(store.contextStartId(10), 3);
-        EXPECT_FALSE(session.hasChatHistory(10));
+        EXPECT_FALSE(hasContext(session, 10));
     }
 }
 

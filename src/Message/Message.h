@@ -114,6 +114,8 @@ private:
 	// 这次回复的边界：历史、人格、召回各取谁的，看得到谁的卡片，只在这里定（ADR-048、ADR-050）。
 	// present 是这一轮在场的人，含说话人；私聊为空
 	ConversationScope scopeFor(const InboundMessage &data, const std::vector<std::uint64_t> &present) const;
+	// 这句私聊是不是对方和她说的第一句话。要在这句话写进会话之前问
+	bool isFirstTalk(const InboundMessage &data) const;
 	// 说话人和她私聊过时的一句事实（最近一次是哪天），没有就是空串
 	std::string privateChatFact(const InboundMessage &data) const;
 

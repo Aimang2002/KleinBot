@@ -32,6 +32,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -144,15 +145,19 @@ struct PrivateMessageFixture
     // facts 可空（默认）：给了就是组合根同款的事实卡接线（经历层 E0）；
     // groupContext 可空（默认）：给了就把她的群聊发言记进群缓冲；
     // clock 可空（默认 = 系统时钟）：给了就整条回复路径都按它算时间；
-    // splitConversations：按会话拆分打开后的样子装配（组合根同款），这时会话标识也接上
+    // splitConversations：按会话拆分打开后的样子装配（组合根同款），这时会话标识也接上；
+    // dataDirectory：给上一个夹具的那份，就是换了进程、数据还在（模拟重启）
     explicit PrivateMessageFixture(affect::DecisionRecorder *recorder = nullptr,
                                    affect::DecisionPolicy *policy = nullptr,
                                    const affect::DeployerFacts *facts = nullptr,
                                    affect::KnowledgeLedger *ledger = nullptr,
                                    GroupContextService *groupContext = nullptr,
                                    const WallClock &clock = {}, bool splitConversations = false,
-                                   const MessageOptions &options = messageOptions())
-        : store(directory.path() + "/conversation.db"),
+                                   const MessageOptions &options = messageOptions(),
+                                   std::shared_ptr<CoalesceTemporaryDirectory> dataDirectory =
+                                       std::make_shared<CoalesceTemporaryDirectory>())
+        : sharedDirectory(std::move(dataDirectory)),
+          store(directory.path() + "/conversation.db"),
           registry(writeRegistry()),
           dock(network),
           liveMemory(memoryOptions()),
@@ -212,7 +217,8 @@ struct PrivateMessageFixture
             message.handleMessage(burst.messages[index], burstFollowUpNote(burst.messages, index));
     }
 
-    CoalesceTemporaryDirectory directory;
+    std::shared_ptr<CoalesceTemporaryDirectory> sharedDirectory;
+    CoalesceTemporaryDirectory &directory = *sharedDirectory;
     ConversationStore store;
     ModelRegistry registry;
     Live<DockOptions> network{DockOptions{}};

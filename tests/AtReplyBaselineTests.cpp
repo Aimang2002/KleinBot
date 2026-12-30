@@ -169,7 +169,7 @@ TEST(AtReplyBaselineTest, AtTurnStaysOutOfPersonalHistoryWhenSplit)
     fixture.script = {"周六下午", "记得带伞"};
     fixture.message.handleMessage(atInGroup(kGroupA, kAsker, "什么时候去爬山"));
     EXPECT_EQ(storedLines(fixture, kAsker), Lines{});
-    EXPECT_FALSE(fixture.session.hasChatHistory(kAsker));
+    EXPECT_TRUE(fixture.session.getUserConfig(kAsker).user_chatHistory.empty());
 
     fixture.message.handleMessage(privateText(kAsker, "要带什么"));
 

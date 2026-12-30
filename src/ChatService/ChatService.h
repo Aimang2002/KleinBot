@@ -72,7 +72,7 @@ public:
         : dock(dock), userSession(USS), models(models), tools(tools), memoryService(memoryService),
           chatConfig(chatConfig), managerId(managerId), clock(orSystemClock(std::move(clock))) {}
     // scope：这次回复的边界（谁在说话、历史与人格各取谁的），见 ConversationScope.h
-    // situationNote：单轮情境注记（如新朋友第一句话），追加在 system prompt 内——
+    // situationNote：单轮情境注记（如“以前没有聊过”），追加在 system prompt 内——
     // 行为约束归 system 而非用户文本（约束力更强）；仅影响注入的那一轮，
     // 供应商前缀缓存代价为该用户一次性 miss
     // requestContext：只进入本次模型请求的临时上下文（如群聊背景），追加在当前

@@ -147,6 +147,16 @@ ConversationScope Message::scopeFor(const InboundMessage &data, const std::vecto
 	return scope;
 }
 
+bool Message::isFirstTalk(const InboundMessage &data) const
+{
+	if (data.message_type == "group")
+		return false;
+	// #重置上下文 会删掉历史行，部署者不能因此变成没聊过的人
+	const std::uint64_t managerId = options.get()->bot.managerId;
+	const bool fromManager = managerId != 0 && data.user_id == managerId;
+	return !fromManager && !userSession.hasTalkedBefore(data.user_id);
+}
+
 std::string Message::privateChatFact(const InboundMessage &data) const
 {
 	const std::optional<std::time_t> last =
@@ -273,18 +283,10 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 上下文对所有用户开放（2026-09-19 缺陷修正）：每句都写入会话并进长期记忆，
 		// 不再按管理员身份区分单轮/上下文
 
-		// 新朋友第一句话（私聊、进程内首次且无历史会话）：情境注记进 system prompt
-		// （行为约束归 system，约束力强于用户文本前插）。
-		// takeFirstContact 提供进程内首次信号，hasChatHistory 排除重启后的老朋友
+		// 只说事实，怎么开口由她自己定
 		std::string situationNote;
-		if (current_data.message_type != "group" &&
-			this->userSession.takeFirstContact(current_data.user_id) &&
-			!this->userSession.hasChatHistory(current_data.user_id))
-		{
-			situationNote =
-				"\n\n[系统注] 对方刚加上你好友，这是TA发来的第一句话：先自然回应对方说的内容，"
-				"再顺带用一两句话把自己介绍给对方，不要生硬地报身份。";
-		}
+		if (isFirstTalk(current_data))
+			situationNote = "\n\n[系统注] 你和对方以前没有聊过，这是第一次。";
 		// 人物卡（ADR-032）：私聊里对方的卡片——QQ 号、昵称、是不是部署者由程序给出，其余是她自己记下的。
 		// 稳定文本，进 system（卡片改了才变一次）；长期记忆关着或没接线时不加，请求逐字不变
 		// 可追溯（S3d，ADR-039）：回复前放进请求的条目；回复后并上自动召回与工具召回，写进执行记录

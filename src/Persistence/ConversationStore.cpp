@@ -434,6 +434,29 @@ std::optional<time_t> ConversationStore::lastTimestamp(uint64_t user_id, const s
     return timestamp;
 }
 
+std::optional<bool> ConversationStore::hasMessages(uint64_t user_id)
+{
+    std::lock_guard<std::mutex> lock(dbMutex);
+    if (!db)
+        return std::nullopt;
+    const char *sql = "SELECT 1 FROM conversations WHERE user_id=? LIMIT 1;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        LOG_ERROR("hasMessages prepare 失败：" + std::string(sqlite3_errmsg(db)));
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+    std::optional<bool> found;
+    const int result = sqlite3_step(stmt);
+    if (result == SQLITE_ROW || result == SQLITE_DONE)
+        found = result == SQLITE_ROW;
+    else
+        LOG_ERROR("hasMessages step 失败：" + std::string(sqlite3_errmsg(db)));
+    sqlite3_finalize(stmt);
+    return found;
+}
+
 bool ConversationStore::clearUser(uint64_t user_id)
 {
     std::lock_guard<std::mutex> lock(dbMutex);

@@ -116,19 +116,15 @@ void UserSessionService::ensureUserExists(const uint64_t user_id)
     this->ensureUserExistsUnlock(user_id, *bot);
 }
 
-bool UserSessionService::takeFirstContact(const uint64_t user_id)
-{
-    std::lock_guard<std::mutex> lock(this->mutex_message);
-    return this->first_contact_seen_.insert(user_id).second;
-}
-
-bool UserSessionService::hasChatHistory(const uint64_t user_id)
+bool UserSessionService::hasTalkedBefore(const uint64_t user_id)
 {
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
     this->ensureUserExistsUnlock(user_id, *bot);
-    auto user = this->user_messages->find(user_id);
-    return !user->second.user_chatHistory.empty();
+    // 先看内存：没能落库的话只在这里有
+    if (!this->user_messages->find(user_id)->second.user_chatHistory.empty())
+        return true;
+    return this->store.hasMessages(user_id).value_or(true);
 }
 
 void UserSessionService::resetChat(const uint64_t user_id)
