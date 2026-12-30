@@ -21,7 +21,7 @@ namespace affect
 //   move              做法，封闭集合 answer/follow/agree/comfort/tease/ask/ack；说话类动作必填
 //   length            长度档 short/one/few；说话类动作必填
 //   occasion          场合：一句派生描述（转述，不照抄群友原文）。judge 必须给（JudgePolicy::parse
-//                     不收空的）；照抄原文时被隐私护栏清空，所以存储层允许为空
+//                     不收空的）；照抄原文或写了号码时被清空，所以存储层允许为空
 //   reaction_to_last  可选：她上一句之后大家的反应与她的读法（派生文本）
 //   why               一句理由，只进日志与记录
 //   tool_policy / allowed_tools  同 v1

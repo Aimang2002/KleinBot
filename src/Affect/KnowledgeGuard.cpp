@@ -1,6 +1,7 @@
 #include "KnowledgeGuard.h"
 
 #include "DecisionStore.h"
+#include "../utils/StoredText.h"
 
 #include <algorithm>
 #include <set>
@@ -129,18 +130,6 @@ bool KnowledgeGuard::mentionsNickname(const std::string &text, const std::vector
     return false;
 }
 
-bool KnowledgeGuard::hasIdentifierDigits(const std::string &text)
-{
-    std::size_t run = 0;
-    for (const char c : text)
-    {
-        run = (c >= '0' && c <= '9') ? run + 1 : 0;
-        if (run > KnowledgeRules::kMaxDigitRun)
-            return true;
-    }
-    return false;
-}
-
 bool KnowledgeGuard::scopeLegal(const std::string &kind, std::uint64_t scopeGroup,
                                 std::uint64_t scopeUser, const KnowledgeRunContext &context,
                                 std::string &reason)
@@ -189,27 +178,6 @@ bool KnowledgeGuard::scopeLegal(const std::string &kind, std::uint64_t scopeGrou
         return true;
     }
     reason = "kind 只能是 habit / style / group / person";
-    return false;
-}
-
-bool KnowledgeGuard::quotesMaterial(const std::string &text, const std::vector<std::string> &material)
-{
-    const std::vector<std::string> units = codepointsOf(text);
-    if (units.size() < kQuoteRunCodepoints)
-        return false;
-    for (const std::string &line : material)
-    {
-        if (line.size() < kQuoteRunCodepoints)
-            continue;
-        for (std::size_t start = 0; start + kQuoteRunCodepoints <= units.size(); ++start)
-        {
-            std::string run;
-            for (std::size_t offset = 0; offset < kQuoteRunCodepoints; ++offset)
-                run += units[start + offset];
-            if (line.find(run) != std::string::npos)
-                return true;
-        }
-    }
     return false;
 }
 
@@ -394,7 +362,7 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
         reason = "检索词只能是一行、不超过 120 个字";
         return false;
     }
-    if (writesText && (hasIdentifierDigits(change.text) || hasIdentifierDigits(change.searchText)))
+    if (writesText && (utils::hasLongNumber(change.text) || utils::hasLongNumber(change.searchText)))
     {
         reason = "不能写群号或 QQ 号";
         return false;
@@ -422,15 +390,15 @@ bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunCont
     // 照抄：与 habit 同一条规则查原文。说话方式另把正文、检索词与材料都去掉引号符号再查一次：几个相邻的
     // 标记拼起来、或材料里本来带着引号，都不能让一整句绕过去。单个标记至多 kMaxMarkerCodepoints 个码点，
     // 自己不会凑满照抄的长度，所以原样写出标记不用另开口子
-    bool copied = !context.material.empty() && (quotesMaterial(change.text, context.material) ||
-                                                quotesMaterial(change.searchText, context.material));
+    bool copied = !context.material.empty() && (utils::quotesMaterial(change.text, context.material) ||
+                                                utils::quotesMaterial(change.searchText, context.material));
     if (!copied && change.kind == "style" && writesText && !context.material.empty())
     {
         std::vector<std::string> plainMaterial;
         for (const std::string &line : context.material)
             plainMaterial.push_back(withoutQuoteMarks(line));
-        copied = quotesMaterial(withoutQuoteMarks(change.text), plainMaterial) ||
-                 quotesMaterial(withoutQuoteMarks(change.searchText), plainMaterial);
+        copied = utils::quotesMaterial(withoutQuoteMarks(change.text), plainMaterial) ||
+                 utils::quotesMaterial(withoutQuoteMarks(change.searchText), plainMaterial);
     }
     if (copied)
     {

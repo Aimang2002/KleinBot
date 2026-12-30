@@ -6,6 +6,7 @@
 #include "Affect/JudgePolicy.h"
 #include "Affect/SituationCard.h"
 #include "Affect/SwitchingPolicy.h"
+#include "Perception/GroupLineFormat.h"
 #include "utils/Live.h"
 
 #include "../Library/nlohmann/json.hpp"
@@ -459,6 +460,85 @@ TEST(JudgePolicyTest, DerivedFieldsMustNotQuoteMaterial)
     EXPECT_EQ(error, "reaction_quotes_material");
     EXPECT_EQ(plan->reactionToLast, "");
     EXPECT_EQ(plan->occasion, "阿青在抱怨部门被冷落");
+}
+
+namespace
+{
+std::string notedPlan(const std::string &occasion, const std::string &reaction, const std::string &why)
+{
+    return nlohmann::json{{"schema_version", 2}, {"action", "group_say"}, {"move", "follow"}, {"length", "one"},
+                          {"occasion", occasion}, {"reaction_to_last", reaction}, {"why", why}}
+        .dump();
+}
+
+affect::Decision decideNoted(const std::string &reply, const std::string &material,
+                             const std::vector<affect::ReplyCandidate> &candidates = {})
+{
+    FakeWorker worker{reply};
+    JudgePolicy policy(worker.seam(), "m");
+    return policy.decideFor(cardFor("engagement_turn", "lull"), material, candidates);
+}
+
+GroupMessageRecord lineRecord(const std::string &nickname, const std::string &text)
+{
+    GroupMessageRecord record;
+    record.userId = 42;
+    record.nickname = nickname;
+    record.text = text;
+    record.messageId = "m-1";
+    return record;
+}
+} // namespace
+
+// 三段要入库的文字过同一个检查（#47）：照抄现场任一行、写了号码都只清那一段，计划照常生效
+TEST(JudgePolicyTest, EveryStoredNoteIsCheckedAgainstTheWholeScene)
+{
+    const std::string material = "（最近的群聊原文）\n[15:49] 阿青: 我们部门被边缘化了，天天没活干\n[15:50] 老余: 那挺好的\n";
+    const std::string copied = "因为我们部门被边缘化了，天天没活干";
+    // 可回应的消息里只有老余那一句：照抄的是材料里别的行
+    const std::vector<affect::ReplyCandidate> candidates{{"2", "老余", "「那挺好的」", "那挺好的"}};
+
+    const affect::Decision quoted = decideNoted(notedPlan(copied, copied, copied), material, candidates);
+    EXPECT_TRUE(quoted.plan.isV2()) << "计划照常生效";
+    EXPECT_EQ(quoted.plan.move, "follow");
+    EXPECT_EQ(quoted.plan.toJson().dump().find("边缘化"), std::string::npos);
+    EXPECT_EQ(quoted.fallbackReason, "occasion_quotes_material,reaction_quotes_material,why_quotes_material");
+
+    const affect::Decision numbered =
+        decideNoted(notedPlan("有人在报 138-0013-8000", "他又发了１２３４５６", "他给了 123 456 789"), material);
+    EXPECT_TRUE(numbered.plan.isV2());
+    EXPECT_EQ(numbered.plan.occasion, "");
+    EXPECT_EQ(numbered.plan.reactionToLast, "");
+    EXPECT_EQ(numbered.plan.why, "");
+    EXPECT_EQ(numbered.fallbackReason, "occasion_long_number,reaction_long_number,why_long_number");
+
+    const affect::Decision clean =
+        decideNoted(notedPlan("2026-12-30 21:31 有人在约饭", "", "他们约的是 12-30 21:31"), material);
+    EXPECT_EQ(clean.fallbackReason, "");
+    EXPECT_EQ(clean.plan.occasion, "2026-12-30 21:31 有人在约饭");
+    EXPECT_EQ(clean.plan.why, "他们约的是 12-30 21:31");
+}
+
+// 行首的时刻、发言人和“回复 谁”是程序写的，不算原文：很长的昵称写进场合不算照抄；引语是原文，照样认
+TEST(JudgePolicyTest, SpeakerPrefixIsNotMaterialButTheQuoteIs)
+{
+    const BotIdentity bot{987654321, 42, "Klein"};
+    const std::string nickname = "今天也不想上班的小熊猫";
+    const std::vector<GroupMessageRecord> records{lineRecord(nickname, "晚上吃火锅还是烧烤呢各位")};
+    GroupMessageRecord reply = lineRecord(nickname, "都行");
+    reply.replyToMessageId = "m-1";
+    const std::string spoken = formatGroupLine(bot, records.front(), GroupReplyIndex(records)) + "\n";
+    const std::string replied = formatGroupLine(bot, reply, GroupReplyIndex(records)) + "\n";
+
+    for (const std::string &material : {spoken, replied})
+    {
+        const affect::Decision named =
+            decideNoted(notedPlan(nickname + "（部署者）在问大家吃什么", "", nickname + "在等人接话"), material);
+        EXPECT_EQ(named.fallbackReason, "") << material;
+        EXPECT_NE(named.plan.occasion.find(nickname), std::string::npos);
+        const affect::Decision copied = decideNoted(notedPlan("有人问晚上吃火锅还是烧烤", "", ""), material);
+        EXPECT_EQ(copied.fallbackReason, "occasion_quotes_material") << material;
+    }
 }
 
 // 判定提示只讲机制：v2 的字段与封闭取值都写明，v1 的行为句退役

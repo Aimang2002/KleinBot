@@ -289,6 +289,47 @@ TEST(KnowledgeLedgerTest, EveryChangeBumpsVersionAndAppendsHistory)
     EXPECT_EQ(harness.ledger.history(id).size(), 5U);
 }
 
+// 理由（why）写进只增不删的历史：不能长期保存时只丢掉理由，那一条照常写入（#47）
+TEST(KnowledgeLedgerTest, ReasonThatMustNotBeKeptIsDroppedAlone)
+{
+    LedgerHarness harness;
+    affect::KnowledgeRunContext context = harness.reflection();
+    context.material = {"我们部门天天没活干，被边缘化了"};
+    affect::KnowledgeChange quoted = change("add", "habit", "a", "当有人抱怨工作时，我先听着");
+    quoted.why = "他说部门天天没活干，被边缘化了";
+    affect::KnowledgeChange numbered = change("add", "habit", "b", "当有人问好时，我回一句");
+    numbered.why = "138 0013 8000 那位常问好";
+    affect::KnowledgeChange fine = change("add", "habit", "c", "当有人道谢时，我说不客气");
+    fine.why = "2026-12-30 那次接得自然";
+    const auto result = harness.ledger.apply({quoted, numbered, fine}, context);
+    ASSERT_EQ(result.written.size(), 3U) << "认识照常写入";
+
+    const auto evidenceOf = [&harness](std::int64_t id)
+    { return nlohmann::json::parse(harness.ledger.history(id).front().evidenceJson); };
+    EXPECT_FALSE(evidenceOf(result.written[0]).contains("why"));
+    EXPECT_FALSE(evidenceOf(result.written[1]).contains("why"));
+    EXPECT_EQ(evidenceOf(result.written[2]).value("why", ""), "2026-12-30 那次接得自然");
+    const std::string stored = allLedgerText(ledgerPath(harness));
+    EXPECT_EQ(stored.find("边缘化"), std::string::npos);
+    EXPECT_EQ(stored.find("8000"), std::string::npos);
+
+    // 整理没有现场材料：理由至少查长数字，合并出来的和被并掉的都不带
+    affect::KnowledgeChange tidy;
+    tidy.op = "merge";
+    tidy.kind = "habit";
+    tidy.key = "m";
+    tidy.text = "当有人打招呼或道谢时，我回一句";
+    tidy.searchText = "招呼 道谢";
+    tidy.why = "都是 1380013 8000 引出来的";
+    tidy.mergeFrom = {result.written[1], result.written[2]};
+    affect::KnowledgeRunContext consolidation;
+    consolidation.origin = "consolidation";
+    const auto merged = harness.ledger.apply({tidy}, consolidation);
+    ASSERT_EQ(merged.written.size(), 1U) << merged.rejected.front().reason;
+    EXPECT_FALSE(evidenceOf(merged.written.front()).contains("why"));
+    EXPECT_FALSE(evidenceOf(result.written[1]).contains("why"));
+}
+
 namespace
 {
 const std::string kFirstWording = "当别人倒苦水时，我先接一句体谅";

@@ -56,7 +56,6 @@ struct KnowledgeRules
     static constexpr std::size_t kMaxTextCodepoints = 80;        // 认识正文（“例：”之前的部分）
     static constexpr std::size_t kMaxExampleCodepoints = 40;     // 正文后可选的“例：…”（ADR-035）
     static constexpr std::size_t kMaxSearchTextCodepoints = 120; // 检索词
-    static constexpr std::size_t kMaxDigitRun = 4; // 正文与检索词里至多连续几个数字：再长就像群号或 QQ 号（ADR-035）
     static constexpr std::size_t kMaxKeyBytes = 64;
     static constexpr std::size_t kMaxChangesPerRun = 8;  // 一次运行里她写的改动（add / modify / retire / withdraw …）
     static constexpr std::size_t kMaxChecksPerRun = 40;  // 一次运行里的检验（confirm / contradict），与上一项分开计数

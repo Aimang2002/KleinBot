@@ -1,10 +1,10 @@
 #include "Reflection.h"
 
-#include "KnowledgeGuard.h"
 #include "../Log/LogText.h"
 #include "../Memory/GroupCardShape.h"
 #include "../utils/Hash.h"
 #include "../utils/JsonRead.h"
+#include "../utils/StoredText.h"
 
 #include <algorithm>
 
@@ -434,9 +434,14 @@ bool checkReading(const ReflectionReading &reading, const std::vector<std::strin
         reason = "读法超过 120 个字";
         return false;
     }
-    if (KnowledgeGuard::quotesMaterial(reading.reading, material))
+    if (utils::quotesMaterial(reading.reading, material))
     {
         reason = "照抄了群聊原文";
+        return false;
+    }
+    if (utils::hasLongNumber(reading.reading))
+    {
+        reason = "不能写群号或 QQ 号";
         return false;
     }
     return true;

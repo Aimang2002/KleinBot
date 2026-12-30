@@ -165,6 +165,8 @@ TEST(GroupCardTest, GuardsRejectBadShapesIdentifiersAndTheNinthItem)
     EXPECT_EQ(harness.cards.write(kGenshin, "常玩的游戏", repeated("字", 41)).error, "超过 40 个字");
     EXPECT_EQ(harness.cards.write(kGenshin, "群号", "100000001").error, "不能写群号或 QQ 号");
     EXPECT_EQ(harness.cards.write(kGenshin, "管理员", "QQ 10001 的那位").error, "不能写群号或 QQ 号");
+    EXPECT_EQ(harness.cards.write(kGenshin, "管理员", "找 138-0013-8000").error, "不能写群号或 QQ 号");
+    EXPECT_EQ(harness.cards.write(kGenshin, "管理员", "号是１００００００１").error, "不能写群号或 QQ 号");
     EXPECT_TRUE(harness.cards.write(kGenshin, "建群时间", "2026 年春天").ok) << "四位数的年份可以";
     EXPECT_TRUE(harness.cards.write(kGenshin, repeated("项", 16), repeated("字", 40)).ok) << "恰好到上限可以";
     EXPECT_EQ(harness.fixture.writes, 2);

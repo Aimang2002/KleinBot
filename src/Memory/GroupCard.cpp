@@ -1,5 +1,6 @@
 #include "GroupCard.h"
 
+#include "../utils/StoredText.h"
 #include "../utils/Utils.hpp"
 
 #include <algorithm>
@@ -21,18 +22,6 @@ std::size_t codepointCount(const std::string &text)
 bool singleLine(const std::string &text)
 {
     return text.find('\n') == std::string::npos && text.find('\r') == std::string::npos;
-}
-
-bool hasIdentifierDigits(const std::string &text)
-{
-    std::size_t run = 0;
-    for (const char c : text)
-    {
-        run = (c >= '0' && c <= '9') ? run + 1 : 0;
-        if (run > GroupCardRules::kMaxDigitRun)
-            return true;
-    }
-    return false;
 }
 
 std::string subjectOf(std::uint64_t groupId)
@@ -123,7 +112,7 @@ GroupCards::WriteResult GroupCards::write(std::uint64_t groupId, const std::stri
         result.error = "超过 40 个字";
         return result;
     }
-    if (hasIdentifierDigits(attribute) || hasIdentifierDigits(value))
+    if (utils::hasLongNumber(attribute) || utils::hasLongNumber(value))
     {
         result.error = "不能写群号或 QQ 号";
         return result;

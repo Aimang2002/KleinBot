@@ -7,7 +7,7 @@
  * - 新条目（ADR-035 / ADR-044）：add 一律是全局的习惯或说话方式（kind=habit / style、不挂群和人），
  *   必须写检索词；目前只有回想会写说话方式，教导工具新增的仍是 habit；
  * - 形状（ADR-035）：写正文时（add / modify）正文是一行“当…时，我…”，“例：”之前 ≤ 80 码点、之后 ≤ 40 码点；
- *   正文与检索词不得有连续 5 个以上的数字（群号、QQ 号），不得含本次材料里出现过的人的昵称；
+ *   正文与检索词不得有像群号、QQ 号的长数字（utils/StoredText.h），不得含本次材料里出现过的人的昵称；
  *   检索词一行、≤ 120 码点；
  * - 说话方式（ADR-044）：正文（“例：”之前）里至少有一个用中文引号“”括起的词或符号（标记，styleMarkers），
  *   没有就不收；对已有条目的改动按那一条自己的 kind 选规则（由 KnowledgeLedger::apply 换好再交来）。
@@ -24,6 +24,7 @@
  * 每次至多 8 条改动、教导过的认识回想不能动，这两条依赖账本状态，在 KnowledgeLedger::apply 里查。
  */
 #include "KnowledgeLedger.h"
+#include "../utils/StoredText.h"
 
 #include <optional>
 #include <string>
@@ -36,10 +37,9 @@ class DecisionStore;
 class KnowledgeGuard
 {
 public:
-    static constexpr std::size_t kQuoteRunCodepoints = 8;
     // 说话方式的标记是“一个词或符号”（ADR-044）：至多比照抄的长度少一个码点。再长就是一句话，不算标记，
     // 照常按照抄查——复读的整句因此抄不进正文
-    static constexpr std::size_t kMaxMarkerCodepoints = kQuoteRunCodepoints - 1;
+    static constexpr std::size_t kMaxMarkerCodepoints = utils::kQuoteRunCodepoints - 1;
     // 说话方式的证据（ADR-044）：每个标记至少几个不同的群友、合计至少几条不同的消息用过。
     // 群卡说话形态看材料够不够时，人数也用 kStyleMinSpeakers（speechShapeHeard）
     static constexpr std::size_t kStyleMinSpeakers = 2;
@@ -52,8 +52,6 @@ public:
     static bool scopeLegal(const std::string &kind, std::uint64_t scopeGroup,
                            std::uint64_t scopeUser, const KnowledgeRunContext &context,
                            std::string &reason);
-    // text 与 material 任一行连续 kQuoteRunCodepoints 个码点相同
-    static bool quotesMaterial(const std::string &text, const std::vector<std::string> &material);
     // 从哪里取标记：认识正文只看“例：”之前（例子是她自己编的）；群卡说话形态的值没有例子这一说，整段都看
     enum class MarkerSpan
     {
@@ -80,8 +78,6 @@ public:
     static std::string reasonForLog(const std::string &reason);
     // 正文的形状（ADR-035）：一行“当…时，我…”，可选“例：…”；不合格时 reason 写一句中文原因
     static bool templateShaped(const std::string &text, std::string &reason);
-    // 连续数字超过 KnowledgeRules::kMaxDigitRun 个（像群号或 QQ 号）
-    static bool hasIdentifierDigits(const std::string &text);
     // text 里出现了 nicknames 中的某一个（去空白后不足 2 个码点的昵称不算：一个字太容易误中）
     static bool mentionsNickname(const std::string &text, const std::vector<std::string> &nicknames);
 };

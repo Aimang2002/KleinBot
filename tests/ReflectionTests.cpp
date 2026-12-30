@@ -2257,6 +2257,9 @@ TEST(ReflectionParseTest, ReadingCheckGuardsIdPolarityLengthAndQuoting)
     reading.reading = "加班狗抱团取暖吧，我";
     EXPECT_FALSE(affect::checkReading(reading, ids, material, reason));
     EXPECT_EQ(reason, "照抄了群聊原文");
+    reading.reading = "他留了 138-0013-8000，我没接";
+    EXPECT_FALSE(affect::checkReading(reading, ids, material, reason));
+    EXPECT_EQ(reason, "不能写群号或 QQ 号");
     reading.reading = std::string(121, 'a'); // 121 个 ASCII 字符 > 120 码点
     EXPECT_FALSE(affect::checkReading(reading, ids, material, reason));
     reading.reading = "一行\n两行";

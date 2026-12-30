@@ -23,8 +23,8 @@ namespace affect
 // 该来源/触发不经 judge judge_unsupported_trigger、空串 judge_empty、解析/校验失败
 // judge_invalid:<原因>（含不是 v2、occasion 为空）、动作越界 judge_action_not_allowed。
 // 成功时 fallbackReason 可能带提示（逗号分隔）：allowed_tools_empty、reply_to_unknown
-//（reply_to 不在可回应的消息里，已置空）、occasion_quotes_material / reaction_quotes_material
-//（occasion / reaction_to_last 照抄原文，已清空，计划照常生效）。
+//（reply_to 不在可回应的消息里，已置空）、{occasion,reaction,why}_{quotes_material,long_number}
+//（那一段照抄了原文或写了号码，已清空，计划照常生效；检查见 utils/StoredText.h）。
 // 动作空间按触发类型划定（allowedActions，唯一定义处）：被 @ 可以 reply 或 no_reply（她有拒绝的权利，
 // 2026-11-22）；有人叫她/接
 // 她的话只能 group_say（交给她本人）；只有冷场与冷启动可建议 no_reply / leave_topic。
@@ -46,9 +46,6 @@ public:
     // 部署者文件来源（经历层 E0/E1）：返回 source/facts.md、source/soul.md 原文，每次决策调用一次
     using FactsSource = std::function<std::string()>;
     static constexpr int kJudgeCallsPerHour = 30; // 资源护栏：每群每小时（滚动窗口）
-    // 隐私护栏：occasion / reaction_to_last 与某条可回应消息的原文连续相同达到这么多码点，
-    // 就算照抄原文（这两项要落库，原文不得落库）
-    static constexpr std::size_t kQuoteRunCodepoints = 8;
     // judge 调用的 HTTP 超时：卡住时快速失败回退基线（适配器默认 300 秒会把同群
     // 会话轮拖住 5 分钟）。组合根经 makeWorkerSeam 传给 buildOnceWith。
     // 2026-11-24 由 15 秒放宽到 60 秒：线上 102 次调用中位数 8.1 秒、p90 14.1 秒，其中 9 次
@@ -94,10 +91,12 @@ public:
                                   const std::vector<ReplyCandidate> &candidates = {});
     static std::vector<std::string> allowedActions(const SituationCard &card);
     // 解析 worker 原文为计划 v2：成功返回计划（error 可能带提示）；失败返回空，error 即回退原因
-    //（judge_invalid:… / judge_action_not_allowed）。candidates 用于核对 reply_to 与照抄原文
+    //（judge_invalid:… / judge_action_not_allowed）。candidates 用于核对 reply_to；
+    // material 是判定时给它看的现场材料，与 candidates 一起用来认照抄
     static std::optional<BehaviorPlan> parse(const std::string &raw, const SituationCard &card,
                                              std::string &error,
-                                             const std::vector<ReplyCandidate> &candidates = {});
+                                             const std::vector<ReplyCandidate> &candidates = {},
+                                             const std::string &material = {});
 
 private:
     bool takeBudget(std::uint64_t groupId);

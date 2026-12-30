@@ -1094,7 +1094,7 @@ ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::stri
             //（不替它删词改写，原因写在 reason 里）
             const bool heard = !isSpeechShapeAttribute(fact.attribute) ||
                                speechShapeHeard(fact.value, prepared.utterances, reason);
-            if (heard && KnowledgeGuard::quotesMaterial(fact.attribute + fact.value, material))
+            if (heard && utils::quotesMaterial(fact.attribute + fact.value, material))
                 reason = "照抄了群聊原文";
             else if (heard && KnowledgeGuard::mentionsNickname(fact.attribute + fact.value, nicknames))
                 reason = "写了在场的人";

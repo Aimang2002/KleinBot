@@ -6,6 +6,7 @@
 #include "../Log/Log.h"
 #include "../Log/LogText.h"
 #include "../utils/JsonRead.h"
+#include "../utils/StoredText.h"
 #include "../utils/Utils.hpp"
 #include "../../Library/nlohmann/json.hpp"
 
@@ -18,6 +19,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <utility>
 
 namespace affect
@@ -113,30 +115,21 @@ void normalizeNote(nlohmann::json &value, const char *key)
     value[key] = text;
 }
 
-// derived 里有没有一段连续 kQuoteRunCodepoints 个码点与某条可回应消息的原文逐字相同
-bool quotesMaterial(const std::string &derived, const std::vector<ReplyCandidate> &candidates)
+// 判定器看到的原文，用来认照抄。群聊行首的“[时刻] 发言人”（Perception/GroupLineFormat）是程序写的，
+// 不去掉的话，场合里提到一个长昵称就会算照抄；回复里的引语「…」是原文，留着
+std::vector<std::string> originalsOf(const std::string &material, const std::vector<ReplyCandidate> &candidates)
 {
-    const std::size_t run = JudgePolicy::kQuoteRunCodepoints;
-    const std::vector<std::string> units = codepointsOf(derived);
-    if (units.size() < run)
-        return false;
-    for (std::size_t start = 0; start + run <= units.size(); ++start)
+    std::vector<std::string> originals;
+    for (const ReplyCandidate &candidate : candidates)
+        originals.push_back(candidate.text);
+    std::istringstream lines(material);
+    for (std::string line; std::getline(lines, line);)
     {
-        std::string piece;
-        bool blank = true;
-        for (std::size_t index = start; index < start + run; ++index)
-        {
-            piece += units[index];
-            if (units[index] != " ")
-                blank = false;
-        }
-        if (blank)
-            continue;
-        for (const ReplyCandidate &candidate : candidates)
-            if (candidate.text.find(piece) != std::string::npos)
-                return true;
+        const bool chatLine = line.size() > 8 && line[0] == '[' && line[3] == ':' && line.compare(6, 2, "] ") == 0;
+        const std::size_t start = chatLine ? std::min(line.find("「"), line.find(": ")) : 0;
+        originals.push_back(start == std::string::npos ? line : line.substr(start));
     }
-    return false;
+    return originals;
 }
 
 void addHint(std::string &hints, const std::string &hint)
@@ -236,7 +229,8 @@ std::string JudgePolicy::userPrompt(const SituationCard &card, const std::string
 
 std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const SituationCard &card,
                                                std::string &error,
-                                               const std::vector<ReplyCandidate> &candidates)
+                                               const std::vector<ReplyCandidate> &candidates,
+                                               const std::string &material)
 {
     error.clear();
     const std::string payload = json_read::objectText(raw);
@@ -280,7 +274,7 @@ std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const Sit
     }
     for (const char *key : {"occasion", "reaction_to_last", "why"})
         normalizeNote(value, key);
-    // occasion 必填：judge 给空（或缺）不收。存储层允许它为空，只因为下面的隐私护栏可能把它清掉
+    // occasion 必填：judge 给空（或缺）不收。存储层允许它为空，只因为下面的入库检查可能把它清掉
     if (!value.contains("occasion") ||
         (value["occasion"].is_string() && value["occasion"].get<std::string>().empty()))
     {
@@ -300,13 +294,6 @@ std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const Sit
         error = "judge_action_not_allowed";
         return std::nullopt;
     }
-    // 隐私护栏：occasion 要落库，照抄了群友原文（常见名词、歌名、商品名也可能连续 8 码点）
-    // 只清掉这一项并提示，计划照常生效——不因此把她退回基线
-    if (quotesMaterial(plan->occasion, candidates))
-    {
-        plan->occasion.clear();
-        addHint(error, "occasion_quotes_material");
-    }
     if (plan->toolPolicy == "allow_list")
     {
         std::vector<std::string> kept;
@@ -325,10 +312,18 @@ std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const Sit
         plan->replyTo.reset();
         addHint(error, "reply_to_unknown");
     }
-    if (!plan->reactionToLast.empty() && quotesMaterial(plan->reactionToLast, candidates))
+    // 这三段都要入库：不能长期保存的只清掉那一段并提示，计划照常生效——常见名词、歌名也可能碰巧
+    // 与原文相同，不因此把她退回基线
+    const std::vector<std::string> originals = originalsOf(material, candidates);
+    const std::pair<const char *, std::string *> notes[] = {
+        {"occasion_", &plan->occasion}, {"reaction_", &plan->reactionToLast}, {"why_", &plan->why}};
+    for (const auto &[name, text] : notes)
     {
-        plan->reactionToLast.clear();
-        addHint(error, "reaction_quotes_material");
+        const std::string problem = utils::whyNotStorable(*text, originals);
+        if (problem.empty())
+            continue;
+        text->clear();
+        addHint(error, name + problem);
     }
     return plan;
 }
@@ -419,7 +414,7 @@ Decision JudgePolicy::decideFor(const SituationCard &card, const std::string &tr
     }
 
     std::string error;
-    std::optional<BehaviorPlan> plan = parse(raw, card, error, candidates);
+    std::optional<BehaviorPlan> plan = parse(raw, card, error, candidates, transientMaterial);
     result.fallbackReason = error; // 成功时可能带提示（allowed_tools_empty 等，逗号分隔）
     if (!plan)
     {

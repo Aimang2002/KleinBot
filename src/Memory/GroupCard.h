@@ -8,7 +8,7 @@
  *
  * 形状：属性 + 值（“常玩的游戏：原神”）。同一属性写新的值就取代旧的，旧值在事实表的历史里记 superseded——
  * “以前是 A、现在是 B”就是这样处理的。每群至多 kMaxItems 项；值留空 = 这一项不再成立、清掉。
- * 护栏只查形状（资源与安全，不判断语义）：一行、长度、不含连续 5 个以上的数字（像群号、QQ 号）、项数上限。
+ * 护栏只查形状（资源与安全，不判断语义）：一行、长度、不含像群号、QQ 号的长数字（utils/StoredText.h）、项数上限。
  * 说话形态（ADR-044，GroupCardShape.h）：属性名以“说话形态”开头的项记这个群怎么说话，按场合一种一项；
  * 它们另算项数（每群至多 kMaxSpeechShapeItems 种场合，不占上面的 kMaxItems），满了不再新增场合名、
  * 改写已有的照常，不自动删旧的。
@@ -44,7 +44,6 @@ struct GroupCardRules
     // 属性名：说话形态的“说话形态（…）”占 6 个字，留 10 个字写场合（ADR-044 起由 12 放宽）
     static constexpr std::size_t kMaxAttributeCodepoints = 16;
     static constexpr std::size_t kMaxValueCodepoints = 40;     // 一项的值
-    static constexpr std::size_t kMaxDigitRun = 4;             // 至多连续几个数字：再长就像群号或 QQ 号
 };
 
 // 群卡事实的属主：不属于任何一个人

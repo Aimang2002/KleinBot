@@ -3,6 +3,7 @@
 #include "KnowledgeGuard.h"
 #include "../Log/Log.h"
 #include "../utils/FsUtil.h"
+#include "../utils/StoredText.h"
 #include "../utils/UniqueId.h"
 
 #include <sqlite3.h>
@@ -458,6 +459,16 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             guardPassed[index] = KnowledgeGuard::check(guarded[index], context, guardReasons[index]);
         }
     }
+    // 理由会留在只增不删的历史里：不能长期保存的只丢掉理由，那一条照常处理
+    for (std::size_t index = 0; index < guarded.size(); ++index)
+    {
+        const std::string problem = utils::whyNotStorable(guarded[index].why, context.material);
+        if (problem.empty())
+            continue;
+        guarded[index].why.clear();
+        LOG_INFO("认识账本：运行 " + result.runId + " 第 " + std::to_string(index + 1) + " 条的理由没存（why_" +
+                 problem + "）");
+    }
 
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
@@ -535,8 +546,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
             }
             const std::int64_t at = now();
             nlohmann::json evidence = context.note.is_object() ? context.note : nlohmann::json::object();
-            if (!change.why.empty())
-                evidence["why"] = change.why;
+            if (!guarded[index].why.empty())
+                evidence["why"] = guarded[index].why;
             KnowledgeEntry merged = same ? *same : KnowledgeEntry{};
             merged.kind = "habit";
             merged.key = change.key;
@@ -613,8 +624,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
         const std::int64_t at = now();
         nlohmann::json evidence = context.note.is_object() ? context.note : nlohmann::json::object();
         evidence["ids"] = change.evidence;
-        if (!change.why.empty())
-            evidence["why"] = change.why;
+        if (!guarded[index].why.empty())
+            evidence["why"] = guarded[index].why;
 
         std::string op = change.op;
         if (op == "add" && existing)
