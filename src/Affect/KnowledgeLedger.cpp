@@ -189,8 +189,35 @@ std::string authorFrom(const std::vector<KnowledgeHistoryRow> &rows)
     return {};
 }
 
+// 这个作用域里现在就是这一句的那条。认的是当前正文，不是 key：改写只换正文，key 还是最初那句的哈希。
+// 有几条一样的（按编号改写可以改成一样）：在用的优先，其次是教导的——部署者撤回的，回想不能借另一条写回来
+std::optional<KnowledgeEntry> entryByText(sqlite3 *db, const std::string &kind, std::uint64_t scopeGroup,
+                                          std::uint64_t scopeUser, const std::string &text)
+{
+    std::optional<KnowledgeEntry> found;
+    for (const KnowledgeEntry &entry :
+         entriesWhere(db, "kind=?1 AND scope_group=?2 AND scope_user=?3 AND text=?4",
+                      [&](Statement &statement)
+                      {
+                          return statement.text(1, kind) &&
+                                 statement.integer(2, static_cast<std::int64_t>(scopeGroup)) &&
+                                 statement.integer(3, static_cast<std::int64_t>(scopeUser)) &&
+                                 statement.text(4, text);
+                      }))
+    {
+        if (entry.status == "active")
+            return entry;
+        if (!found || authorFrom(historyDesc(db, entry.id)) == "teaching")
+            found = entry;
+    }
+    return found;
+}
+
 bool insertEntry(sqlite3 *db, KnowledgeEntry &entry)
 {
+    // 改写过的旧条目还占着它最初那句的 key（同一作用域里唯一）
+    if (entryByKey(db, entry.kind, entry.scopeGroup, entry.scopeUser, entry.key))
+        entry.key = utils::uniqueId("k");
     Statement statement(db,
                         "INSERT INTO affect_knowledge (kind, scope_group, scope_user, key, text,"
                         " search_text, strength, status, version, created_at, updated_at,"
@@ -482,13 +509,13 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
                 freed += source->scopeGroup == 0 && source->scopeUser == 0 ? 1 : 0;
                 sources.push_back(*source);
             }
-            // 合成之后的正文和已有的某条一字不差（key 相同）时：那条就是被合并的之一 → 留下它，只并掉其余的；
+            // 合成之后的正文和已有的某条一字不差时：那条就是被合并的之一 → 留下它，只并掉其余的；
             // 那条不在用（比如上一次整理被撤回留下的）→ 重新启用它；是别的在用条目、或教导留下的 → 不收
             std::optional<KnowledgeEntry> same;
             bool keepsSource = false;
             if (reason.empty())
             {
-                same = entryByKey(db, "habit", 0, 0, change.key);
+                same = entryByText(db, "habit", 0, 0, change.text);
                 if (same)
                 {
                     keepsSource = std::any_of(sources.begin(), sources.end(),
@@ -566,6 +593,10 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
                 continue;
             }
         }
+        else if (change.op == "add")
+        {
+            existing = entryByText(db, change.kind, change.scopeGroup, change.scopeUser, change.text);
+        }
         else
         {
             existing = entryByKey(db, change.kind, change.scopeGroup, change.scopeUser, change.key);
@@ -588,8 +619,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
         std::string op = change.op;
         if (op == "add" && existing)
         {
-            if (existing->text != change.text || existing->status != "active")
-                op = "modify";
+            if (existing->status != "active")
+                op = "modify"; // 不在用的同一句：重新启用
             else if (teaching)
                 op = "strengthen"; // 部署者把同一句再教一遍：强度回到教导的强度，作者改成教导
             else

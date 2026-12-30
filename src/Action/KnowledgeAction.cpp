@@ -109,7 +109,7 @@ std::string scopeWord(const affect::KnowledgeEntry &entry)
     return "群 " + std::to_string(entry.scopeGroup) + (entry.kind == "group" ? "·群认识" : "");
 }
 
-// 认识的 key：教导没有 key，取正文的短哈希——同一句再记一次落在同一条上（算再确认）
+// 认识的 key：教导没有 key，取正文的短哈希。是不是同一句由账本比当前正文，不看 key
 std::string teachingKey(const std::string &text)
 {
     return "t_" + utils::hmacSha1Hex("affect.teaching", text).substr(0, 12);

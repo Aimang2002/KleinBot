@@ -1051,7 +1051,8 @@ ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::stri
         for (std::size_t index = checkCount; index < changes.size(); ++index)
         {
             KnowledgeChange &change = changes[index];
-            if (change.targetId == 0 && change.key.empty())
+            // 只有新增要 key；改写、放下没写编号的由账本挡下，不拿正文去碰旧条目的 key
+            if (change.op == "add" && change.key.empty())
                 change.key = reflectionKey(change.text);
             if (change.evidence.empty())
             {

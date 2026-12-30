@@ -80,7 +80,7 @@ struct KnowledgeEntry
     std::string kind;        // habit / style / group / person（style 是说话方式，ADR-044；group、person 是旧条目）
     std::uint64_t scopeGroup = 0; // 0 = 全局
     std::uint64_t scopeUser = 0;  // 只有 person 非 0
-    std::string key;
+    std::string key;         // 写入时定下，之后不变：改写只换正文，所以认同一句要比 text，不能比它
     std::string text;        // 第一人称的一句认识
     std::string searchText;  // 检索词（存着备用：取用眼下不做文本召回，不读它）
     double strength = 0.0;   // 0–1；不随时间变，取用直接看它

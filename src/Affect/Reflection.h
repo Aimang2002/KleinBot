@@ -198,7 +198,7 @@ bool checkReading(const ReflectionReading &reading, const std::vector<std::strin
 bool checkCheck(const ReflectionCheck &check, const std::map<std::string, std::vector<std::int64_t>> &used,
                 std::string &reason);
 
-// 回想写的认识没有 key 时由此生成：正文的短哈希（同一句再写落在同一条上）
+// 回想新写的认识没有 key 时由此生成：正文的短哈希。是不是同一句由账本比当前正文，不看 key
 std::string reflectionKey(const std::string &text);
 } // namespace affect
 

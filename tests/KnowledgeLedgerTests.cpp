@@ -289,6 +289,127 @@ TEST(KnowledgeLedgerTest, EveryChangeBumpsVersionAndAppendsHistory)
     EXPECT_EQ(harness.ledger.history(id).size(), 5U);
 }
 
+namespace
+{
+const std::string kFirstWording = "当别人倒苦水时，我先接一句体谅";
+const std::string kSecondWording = "当别人倒苦水时，我先听他说完";
+
+affect::KnowledgeChange reflectedAdd(const std::string &text)
+{
+    return change("add", "habit", affect::reflectionKey(text), text);
+}
+
+affect::KnowledgeChange rewriteOf(std::int64_t id, const std::string &text)
+{
+    affect::KnowledgeChange value = change("modify", "", "", text);
+    value.targetId = id;
+    return value;
+}
+
+std::vector<std::string> activeTexts(const affect::KnowledgeLedger &ledger)
+{
+    std::vector<std::string> texts;
+    for (const affect::RecalledKnowledge &item : ledger.allActive())
+        texts.push_back(item.entry.text);
+    return texts;
+}
+} // namespace
+
+// “是不是同一句”看当前正文（#39）：改写过的条目，旧句子再来是新的一条，新句子再来认得出是它
+TEST(KnowledgeLedgerTest, SameSentenceIsJudgedByTheCurrentTextAfterARewrite)
+{
+    LedgerHarness harness;
+    const std::int64_t id = harness.ledger.apply({reflectedAdd(kFirstWording)}, harness.reflection()).written.front();
+    ASSERT_EQ(harness.ledger.apply({rewriteOf(id, kSecondWording)}, harness.reflection()).written.size(), 1U);
+
+    const auto second = harness.ledger.apply({reflectedAdd(kSecondWording)}, harness.reflection());
+    ASSERT_EQ(second.rejected.size(), 1U);
+    EXPECT_EQ(second.rejected.front().reason, "这一条已经有了（#" + std::to_string(id) + "）");
+
+    const auto first = harness.ledger.apply({reflectedAdd(kFirstWording)}, harness.reflection());
+    ASSERT_EQ(first.applied, (std::vector<std::string>{"add"}));
+    EXPECT_NE(first.written.front(), id);
+    EXPECT_EQ(activeTexts(harness.ledger), (std::vector<std::string>{kSecondWording, kFirstWording}));
+}
+
+// 模拟旧版本留下的行：正文早已改写，key 还是旧句子的哈希。不用迁移，两句都认得对
+TEST(KnowledgeLedgerTest, RowsRewrittenByOlderVersionsNeedNoMigration)
+{
+    LedgerHarness harness;
+    const std::int64_t old = seedLegacyKnowledge(ledgerPath(harness), "habit", 0, 0,
+                                                 affect::reflectionKey(kFirstWording), kSecondWording, harness.now);
+    ASSERT_NE(old, 0);
+    EXPECT_EQ(harness.ledger.apply({reflectedAdd(kSecondWording)}, harness.reflection()).rejected.size(), 1U);
+    const auto first = harness.ledger.apply({reflectedAdd(kFirstWording)}, harness.reflection());
+    ASSERT_EQ(first.applied, (std::vector<std::string>{"add"})) << "key 撞上旧行也写得进去";
+    EXPECT_EQ(activeTexts(harness.ledger), (std::vector<std::string>{kSecondWording, kFirstWording}));
+
+    // 整理合成的正文碰上旧 key 也一样：不会把那一行改回旧句子
+    LedgerHarness other;
+    const std::int64_t rewritten = seedLegacyKnowledge(ledgerPath(other), "habit", 0, 0,
+                                                       affect::reflectionKey(kFirstWording), kSecondWording, other.now);
+    const std::int64_t source =
+        seedLegacyKnowledge(ledgerPath(other), "habit", kGroup, 0, "scoped", "这个群里先体谅", other.now);
+    affect::KnowledgeChange merge = reflectedAdd(kFirstWording);
+    merge.op = "merge";
+    merge.mergeFrom = {source};
+    merge.evidence.clear();
+    affect::KnowledgeRunContext consolidation;
+    consolidation.origin = "consolidation";
+    const auto merged = other.ledger.apply({merge}, consolidation);
+    ASSERT_EQ(merged.written.size(), 1U) << merged.rejected.front().reason;
+    EXPECT_NE(merged.written.front(), rewritten);
+    EXPECT_EQ(other.ledger.find(rewritten)->text, kSecondWording);
+}
+
+// 回想与教导用同一个规则：一方写过的句子，另一方再写认得出是同一条；教导过的回想动不了
+TEST(KnowledgeLedgerTest, TeachingAndReflectionRecogniseEachOthersSentences)
+{
+    LedgerHarness harness;
+    RememberGuidanceAction remember(harness.ledger, affectOn());
+    call(remember, {{"text", kFirstWording}});
+    const std::int64_t taught = harness.ledger.allActive().front().entry.id;
+    const auto echoed = harness.ledger.apply({reflectedAdd(kFirstWording)}, harness.reflection());
+    ASSERT_EQ(echoed.rejected.size(), 1U);
+    EXPECT_EQ(echoed.rejected.front().reason, "教导过的认识，回想不能改");
+
+    const std::int64_t learned =
+        harness.ledger.apply({reflectedAdd(kSecondWording)}, harness.reflection()).written.front();
+    EXPECT_NE(call(remember, {{"text", kSecondWording}}).find("#" + std::to_string(learned)), std::string::npos);
+    EXPECT_EQ(harness.ledger.authorOf(learned), "teaching");
+    EXPECT_DOUBLE_EQ(harness.ledger.find(learned)->strength, affect::KnowledgeRules::kTeachingStrength);
+    EXPECT_EQ(harness.ledger.allActive().size(), 2U);
+    EXPECT_NE(taught, learned);
+}
+
+// 不在用的条目再写同一句，与改动之前一致：她放下的重新启用；部署者撤回的，回想动不了、再教一遍才回来
+TEST(KnowledgeLedgerTest, WritingARetiredOrWithdrawnSentenceAgainBehavesAsBefore)
+{
+    LedgerHarness harness;
+    const std::int64_t retired =
+        harness.ledger.apply({reflectedAdd(kFirstWording)}, harness.reflection()).written.front();
+    affect::KnowledgeChange retire = change("retire", "", "", "");
+    retire.targetId = retired;
+    ASSERT_EQ(harness.ledger.apply({retire}, harness.reflection()).written.size(), 1U);
+    const auto back = harness.ledger.apply({reflectedAdd(kFirstWording)}, harness.reflection());
+    EXPECT_EQ(back.written, (std::vector<std::int64_t>{retired}));
+    EXPECT_EQ(back.applied, (std::vector<std::string>{"modify"}));
+    EXPECT_EQ(harness.ledger.find(retired)->status, "active");
+
+    const std::int64_t withdrawn =
+        harness.ledger.apply({reflectedAdd(kSecondWording)}, harness.reflection()).written.front();
+    affect::KnowledgeChange withdraw = change("withdraw", "", "", "");
+    withdraw.targetId = withdrawn;
+    ASSERT_EQ(harness.ledger.apply({withdraw}, harness.teaching()).written.size(), 1U);
+    const auto refused = harness.ledger.apply({reflectedAdd(kSecondWording)}, harness.reflection());
+    ASSERT_EQ(refused.rejected.size(), 1U);
+    EXPECT_EQ(refused.rejected.front().reason, "教导过的认识，回想不能改");
+    EXPECT_EQ(harness.ledger.find(withdrawn)->status, "withdrawn");
+    const auto taught = harness.ledger.apply({reflectedAdd(kSecondWording)}, harness.teaching());
+    EXPECT_EQ(taught.written, (std::vector<std::int64_t>{withdrawn}));
+    EXPECT_EQ(harness.ledger.find(withdrawn)->status, "active");
+}
+
 // 检验（ADR-040）：一条检验对应一次经历；与她写的改动分开计数；强度有上下限
 TEST(KnowledgeLedgerTest, ChecksNeedOneDecisionAreCountedApartAndStayWithinBounds)
 {
@@ -1150,10 +1271,13 @@ TEST(KnowledgeLedgerTest, ReflectionCannotChangeWhatTeachingWrote)
     EXPECT_DOUBLE_EQ(harness.ledger.find(id)->strength, affect::KnowledgeRules::kTeachingStrength);
     EXPECT_EQ(harness.ledger.authorOf(id), "teaching");
 
-    for (const char *op : {"add", "modify", "retire", "confirm", "contradict"})
+    // add 认的是同一句（#39）；其余按 key 找到那一条
+    for (const std::string op : {"add", "modify", "retire", "confirm", "contradict"})
     {
         const auto attempt = harness.ledger.apply(
-            {change(op, "habit", "venting", "当别人倒苦水时，我给三条建议")}, harness.reflection());
+            {change(op, "habit", "venting",
+                    op == "add" ? "当别人倒苦水时，我只接一句体谅的话" : "当别人倒苦水时，我给三条建议")},
+            harness.reflection());
         ASSERT_EQ(attempt.rejected.size(), 1U) << op;
         EXPECT_EQ(attempt.rejected.front().reason, "教导过的认识，回想不能改") << op;
     }
