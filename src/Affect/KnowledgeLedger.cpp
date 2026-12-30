@@ -692,8 +692,8 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
 
     if (failed || !exec(db, "COMMIT;"))
     {
+        result.error = std::string("认识账本写入失败：") + sqlite3_errmsg(db); // 先取原因：回滚会把它盖掉
         exec(db, "ROLLBACK;");
-        result.error = std::string("认识账本写入失败：") + sqlite3_errmsg(db);
         result.written.clear();
         result.applied.clear();
         LOG_ERROR("认识账本：运行 " + result.runId + " 写入失败，已整体撤销");
@@ -887,55 +887,68 @@ KnowledgeRollbackResult KnowledgeLedger::undoRun(const std::string &runId)
 
 namespace
 {
-std::size_t forgetWhere(sqlite3 *db, const char *column, std::uint64_t value)
+bool putMeta(sqlite3 *db, const std::string &key, const std::string &value)
 {
-    const std::string history = std::string("DELETE FROM affect_knowledge_history WHERE knowledge_id IN"
-                                            " (SELECT id FROM affect_knowledge WHERE ") +
-                                column + "=?1);";
-    const std::string current = std::string("DELETE FROM affect_knowledge WHERE ") + column + "=?1;";
+    Statement statement(db, "INSERT INTO perception_meta(key, value) VALUES (?1, ?2)"
+                            " ON CONFLICT(key) DO UPDATE SET value = excluded.value;");
+    return statement && statement.text(1, key) && statement.text(2, value) &&
+           sqlite3_step(statement.handle) == SQLITE_DONE;
+}
+
+bool deleteWhere(sqlite3 *db, const std::string &sql, std::uint64_t value)
+{
+    Statement statement(db, sql.c_str());
+    return statement && statement.integer(1, static_cast<std::int64_t>(value)) &&
+           sqlite3_step(statement.handle) == SQLITE_DONE;
+}
+
+// 当前条目、历史与 alongside 在一个事务里：要么都成，要么都没动（返回空）
+std::optional<std::size_t> forgetWhere(sqlite3 *db, const std::string &column, std::uint64_t value,
+                                       const std::optional<KnowledgeMeta> &alongside)
+{
     if (!exec(db, "BEGIN IMMEDIATE;"))
-        return 0;
-    std::size_t removed = 0;
-    bool ok = false;
-    {
-        Statement first(db, history.c_str());
-        ok = first && first.integer(1, static_cast<std::int64_t>(value)) &&
-             sqlite3_step(first.handle) == SQLITE_DONE;
-    }
-    if (ok)
-    {
-        Statement second(db, current.c_str());
-        ok = second && second.integer(1, static_cast<std::int64_t>(value)) &&
-             sqlite3_step(second.handle) == SQLITE_DONE;
-        if (ok)
-            removed = static_cast<std::size_t>(sqlite3_changes(db));
-    }
+        return std::nullopt;
+    bool ok = deleteWhere(db,
+                          "DELETE FROM affect_knowledge_history WHERE knowledge_id IN"
+                          " (SELECT id FROM affect_knowledge WHERE " + column + "=?1);",
+                          value) &&
+              deleteWhere(db, "DELETE FROM affect_knowledge WHERE " + column + "=?1;", value);
+    const std::size_t removed = ok ? static_cast<std::size_t>(sqlite3_changes(db)) : 0;
+    ok = ok && (!alongside || putMeta(db, alongside->key, alongside->value));
     if (!ok || !exec(db, "COMMIT;"))
     {
         exec(db, "ROLLBACK;");
-        return 0;
+        return std::nullopt;
     }
     return removed;
 }
 } // namespace
 
-std::size_t KnowledgeLedger::forgetPerson(std::uint64_t userId)
+std::optional<std::size_t> KnowledgeLedger::forgetPerson(std::uint64_t userId)
 {
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr || userId == 0)
-        return 0;
-    const std::size_t removed = forgetWhere(db, "scope_user", userId);
-    LOG_INFO("认识账本：按人清除 " + std::to_string(removed) + " 条");
+        return std::nullopt;
+    const std::optional<std::size_t> removed = forgetWhere(db, "scope_user", userId, std::nullopt);
+    if (removed)
+        LOG_INFO("认识账本：按人清除 " + std::to_string(*removed) + " 条");
+    else
+        LOG_ERROR("认识账本：按人清除失败，已整体撤销");
     return removed;
 }
 
-std::size_t KnowledgeLedger::forgetGroup(std::uint64_t groupId)
+std::optional<std::size_t> KnowledgeLedger::forgetGroup(std::uint64_t groupId,
+                                                        const std::optional<KnowledgeMeta> &alongside)
 {
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr || groupId == 0)
-        return 0;
-    const std::size_t removed = forgetWhere(db, "scope_group", groupId);
-    LOG_INFO("认识账本：按群清除 " + std::to_string(removed) + " 条（群 " + std::to_string(groupId) + "）");
+        return std::nullopt;
+    const std::optional<std::size_t> removed = forgetWhere(db, "scope_group", groupId, alongside);
+    const std::string group = "（群 " + std::to_string(groupId) + "）";
+    if (removed)
+        LOG_INFO("认识账本：按群清除 " + std::to_string(*removed) + " 条" + group);
+    else
+        LOG_ERROR("认识账本：按群清除失败，已整体撤销" + group);
     return removed;
 }
 
@@ -1036,11 +1049,7 @@ bool KnowledgeLedger::writeMeta(const std::string &key, const std::string &value
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
         return false;
-    Statement statement(db, "INSERT INTO perception_meta(key, value) VALUES (?1, ?2)"
-                            " ON CONFLICT(key) DO UPDATE SET value = excluded.value;");
-    if (!statement || !statement.text(1, key) || !statement.text(2, value))
-        return false;
-    const bool ok = sqlite3_step(statement.handle) == SQLITE_DONE;
+    const bool ok = putMeta(db, key, value);
     if (!ok)
         LOG_ERROR("认识账本：进度写入失败：" + std::string(sqlite3_errmsg(db)));
     return ok;

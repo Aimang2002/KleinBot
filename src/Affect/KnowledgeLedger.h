@@ -207,6 +207,13 @@ struct KnowledgeQuery
     bool includeWithdrawn = false;
 };
 
+// perception_meta 的一行
+struct KnowledgeMeta
+{
+    std::string key;
+    std::string value;
+};
+
 class KnowledgeLedger
 {
 public:
@@ -233,9 +240,11 @@ public:
     // 这些条目在那之后又有的改动也一并倒回去（历史都留着）。账本里没有这次运行时 runFound 为假
     KnowledgeRollbackResult undoRun(const std::string &runId);
 
-    // 按人 / 按群清除（连同历史一起删，同长期记忆的 clearUser）；返回删掉的条目数
-    std::size_t forgetPerson(std::uint64_t userId);
-    std::size_t forgetGroup(std::uint64_t groupId);
+    // 按人 / 按群清除（连同历史一起删，同长期记忆的 clearUser）。返回删掉的条目数（0 = 本来就没有）；
+    // 没删成返回空，什么都没动。alongside 与删除在同一个事务里写进 perception_meta
+    std::optional<std::size_t> forgetPerson(std::uint64_t userId);
+    std::optional<std::size_t> forgetGroup(std::uint64_t groupId,
+                                           const std::optional<KnowledgeMeta> &alongside = std::nullopt);
 
     // ---- 读 ----
     std::optional<KnowledgeEntry> find(std::int64_t id) const;

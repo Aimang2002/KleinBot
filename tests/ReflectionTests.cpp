@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "Action/ConsolidateAction.h"
+#include "Action/KnowledgeAction.h"
 #include "Action/ReflectAction.h"
 #include "Affect/BehaviorPlan.h"
 #include "Affect/Consolidation.h"
@@ -15,6 +16,7 @@
 #include "utils/LocalDate.h"
 #include "Persistence/LearningBacklog.h"
 #include "Port/RecallTrace.h"
+#include "utils/ForgetGate.h"
 
 #include "GroupCardFixture.h"
 #include "LegacyKnowledgeSeed.h"
@@ -24,6 +26,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <string>
 #include <thread>
@@ -2237,4 +2240,484 @@ TEST(ReflectionParseTest, SpeechShapeHasItsOwnBudgetAndDropsBlankValues)
     EXPECT_EQ(shapes, kMaxSpeechShapeItems);
     EXPECT_EQ(output->groupCard.front().attribute, "常聊");
     EXPECT_EQ(output->groupCard[1].attribute, "说话形态（乙）") << "全角空格不算空";
+}
+
+// ---------- 忘掉一个群、写入失败 ----------
+
+namespace
+{
+// 另开一条连接动库：建触发器让某一种写入失败，或占住写锁
+class SideConnection
+{
+public:
+    explicit SideConnection(const std::string &path) { EXPECT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK); }
+    ~SideConnection() { sqlite3_close(db); }
+    SideConnection(const SideConnection &) = delete;
+    SideConnection &operator=(const SideConnection &) = delete;
+
+    void run(const std::string &sql)
+    {
+        EXPECT_EQ(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK) << sqlite3_errmsg(db);
+    }
+    // action 如 "DELETE ON learning_backlog"
+    void block(const std::string &name, const std::string &action)
+    {
+        run("CREATE TRIGGER " + name + " BEFORE " + action + " BEGIN SELECT RAISE(ABORT, 'blocked'); END;");
+    }
+    void unblock(const std::string &name) { run("DROP TRIGGER " + name + ";"); }
+
+private:
+    sqlite3 *db = nullptr;
+};
+
+// 接上积压与群卡的回想服务
+struct ForgetHarness : Harness
+{
+    LearningBacklog backlog{directory.path() + "/backlog.db", [this] { return now; }};
+    SideConnection ledgerDb{directory.path() + "/conversation.db"};
+    SideConnection cardDb{directory.path() + "/memory.db"};
+    SideConnection backlogDb{directory.path() + "/backlog.db"};
+
+    ForgetHarness()
+    {
+        service.setBacklog(&backlog);
+        service.setGroupCards(&groupFacts.cards);
+    }
+
+    std::size_t stored() { return backlog.list(affect::ReflectionService::kBacklogKind).size(); }
+    std::size_t reflectedReadings(const std::string &decisionId)
+    {
+        std::size_t count = 0;
+        for (const affect::FeedbackRecord &feedback : store.feedbackFor(decisionId))
+            count += feedback.source == "self_reflection" ? 1 : 0;
+        return count;
+    }
+    bool nothingLearned(const std::string &decisionId)
+    {
+        return ledger.query({}).empty() && groupFacts.cards.load(kGroup).empty() && reflectedReadings(decisionId) == 0;
+    }
+    std::string forgetByTool(const std::string &scope)
+    {
+        ForgetGuidanceAction forget(ledger, affect);
+        forget.setGroupEraser([this](std::uint64_t groupId) { return service.forgetGroup(groupId); });
+        ActionContext context;
+        context.user_id = kManager;
+        return forget.execute(nlohmann::json{{"scope", scope}}, context).content;
+    }
+};
+
+std::string okOutputWithCard(const std::string &decisionId)
+{
+    nlohmann::json output = nlohmann::json::parse(okOutput(decisionId));
+    output["group_card"] = {{{"attribute", "常聊的话题"}, {"value", "加班"}}};
+    return output.dump();
+}
+
+const std::string kGroupScope = "group:" + std::to_string(kGroup);
+} // namespace
+
+TEST(ForgetGateTest, VoidsOnlyEarlierMarksOfThatOwner)
+{
+    ForgetGate gate;
+    const ForgetGate::Mark before = gate.mark();
+    EXPECT_EQ(gate.forget(1, [] { return 5; }), 5);
+    int writes = 0;
+    const auto write = [&writes] { ++writes; };
+    EXPECT_FALSE(gate.writeUnlessForgotten(1, before, write));
+    EXPECT_EQ(writes, 0);
+    EXPECT_TRUE(gate.writeUnlessForgotten(2, before, write)) << "别的属主不受影响";
+    EXPECT_TRUE(gate.writeUnlessForgotten(1, gate.mark(), write)) << "忘掉之后开始的照常";
+    EXPECT_EQ(writes, 2);
+}
+
+TEST(GroupForgetTest, StoredBacklogIsNotResentAfterwards)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    harness.backlog.store(affect::ReflectionService::kBacklogKind, kGroup + 1, "s", "别的群的", "{}");
+
+    const affect::GroupForgetResult forgotten = harness.service.forgetGroup(kGroup);
+    EXPECT_EQ(forgotten.backlog, 1u);
+    EXPECT_EQ(forgotten.knowledge, 0u);
+    EXPECT_EQ(forgotten.card, 0u);
+    ASSERT_EQ(harness.stored(), 1u);
+    EXPECT_EQ(harness.backlog.list(affect::ReflectionService::kBacklogKind).front().owner, kGroup + 1);
+
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    harness.reply = R"({"readings":[]})";
+    EXPECT_TRUE(harness.service.replayDue().skipped.empty()) << "别的群的那条照常补";
+    harness.reply = okOutputWithCard(id);
+    EXPECT_EQ(harness.service.replayDue().skipped, "没有到点的积压");
+    EXPECT_TRUE(harness.nothingLearned(id));
+}
+
+TEST(GroupForgetTest, ForgettingDuringAReflectionVoidsItsResult)
+{
+    for (const bool modelAnswers : {true, false})
+    {
+        ForgetHarness harness;
+        const std::string id = harness.typicalExperience();
+        harness.reply = modelAnswers ? okOutputWithCard(id) : std::string();
+        harness.duringCall = [&harness] { harness.service.forgetGroup(kGroup); };
+        const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+        EXPECT_TRUE(report.ran);
+        EXPECT_EQ(report.skipped, "这个群在回想期间被忘掉了");
+        EXPECT_TRUE(harness.nothingLearned(id));
+        EXPECT_EQ(harness.stored(), 0u) << "没回答的也不能把旧群聊存回积压";
+        EXPECT_EQ(harness.service.progressOf(kGroup).cursor, harness.now) << "旧进度不能盖回去";
+    }
+}
+
+TEST(GroupForgetTest, ForgettingDuringAReplayVoidsItsResult)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    harness.reply = okOutputWithCard(id);
+    harness.duringCall = [&harness] { harness.service.forgetGroup(kGroup); };
+    EXPECT_EQ(harness.service.replayDue().skipped, "这个群在回想期间被忘掉了");
+    EXPECT_TRUE(harness.nothingLearned(id));
+    EXPECT_EQ(harness.stored(), 0u);
+}
+
+// 写到一半时来忘掉：等整段写完再删，删完什么都不剩
+TEST(GroupForgetTest, ForgettingWaitsForAWriteInProgressAndThenDeletesIt)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply = okOutputWithCard(id);
+    std::future<affect::GroupForgetResult> forgetting;
+    GroupCardBackend backend = harness.groupFacts.backend();
+    const auto set = backend.set;
+    backend.set = [&](const SubjectSlotWrite &write)
+    {
+        forgetting = std::async(std::launch::async, [&harness] { return harness.service.forgetGroup(kGroup); });
+        EXPECT_EQ(forgetting.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+        return set(write);
+    };
+    GroupCards cards(backend);
+    harness.service.setGroupCards(&cards);
+
+    EXPECT_EQ(harness.service.runNow(kGroup, true).cardWritten, 1u);
+    ASSERT_TRUE(forgetting.valid());
+    EXPECT_EQ(forgetting.get().card, 1u);
+    EXPECT_TRUE(cards.load(kGroup).empty());
+    EXPECT_EQ(harness.service.progressOf(kGroup).cursor, harness.now);
+}
+
+TEST(GroupForgetTest, OldChatIsSkippedAndNewChatIsLearned)
+{
+    ForgetHarness harness;
+    harness.typicalExperience();
+    harness.say(kAqing, "阿青", "忘掉之前的那句暗号", harness.now - 1);
+    harness.service.forgetGroup(kGroup);
+    harness.now += affect::ReflectionRules::kAftermathSeconds + kMinute;
+    EXPECT_EQ(harness.service.runNow(kGroup, true).skipped, "没有待回想的经历") << "忘掉之前的经历不再回想";
+
+    harness.now += 2 * kHour;
+    const std::string fresh = harness.typicalExperience();
+    harness.reply = okOutputWithCard(fresh);
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    EXPECT_TRUE(report.skipped.empty()) << report.skipped;
+    EXPECT_EQ(report.experiences, 1u);
+    EXPECT_EQ(report.written, 1u);
+    EXPECT_EQ(report.cardWritten, 1u);
+    EXPECT_EQ(harness.users.back().find("忘掉之前的那句暗号"), std::string::npos);
+}
+
+// 整理方案里涉及这个群的条目：执行时原条目已不在，那一处整个不收，删掉的写不回来
+TEST(GroupForgetTest, AProposalCannotBringBackForgottenEntries)
+{
+    ForgetHarness harness;
+    const std::int64_t here = seedLegacyKnowledge(harness.directory.path() + "/conversation.db", "habit", kGroup, 0,
+                                                  "here", "这个群里有人喊累我先体谅", harness.now);
+    const std::int64_t global = harness.learn("当别人说加班累时，我先接一句体谅");
+    harness.reply = nlohmann::json{{"merges",
+                                    {{{"from", {here, global}},
+                                      {"text", "当有人喊累时，我先接一句体谅"},
+                                      {"search_text", "累 加班 体谅"}}}}}
+                        .dump();
+    ASSERT_TRUE(harness.service.proposeNow().skipped.empty());
+    ASSERT_EQ(harness.service.showProposal(1).state, affect::ProposalView::State::Ready);
+    EXPECT_EQ(harness.service.forgetGroup(kGroup).knowledge, 1u);
+    const affect::ConsolidationReport applied = harness.service.applyProposal(2);
+    EXPECT_EQ(applied.merged, 0u);
+    EXPECT_EQ(applied.rejected, 1u);
+    const std::vector<affect::KnowledgeEntry> left = harness.ledger.query({});
+    ASSERT_EQ(left.size(), 1u);
+    EXPECT_EQ(left.front().id, global);
+}
+
+// 按人忘掉：回想写不出挂在人上的新条目，按编号改也找不到已删的那条，所以在途的回想写不回来
+TEST(GroupForgetTest, AForgottenPersonIsNotWrittenBackByAReflectionInProgress)
+{
+    ForgetHarness harness;
+    const std::int64_t entry = seedLegacyKnowledge(harness.directory.path() + "/conversation.db", "person", 0, kAqing,
+                                                   "aqing", "阿青说话直", harness.now);
+    const std::string id = harness.typicalExperience();
+    harness.reply = nlohmann::json{
+        {"readings", nlohmann::json::array()},
+        {"changes",
+         {{{"op", "modify"}, {"id", entry}, {"text", "当对方说话直时，我也直说"}, {"search_text", "直说"}},
+          {{"op", "add"},
+           {"kind", "person"},
+           {"scope_user", kAqing},
+           {"text", "当对方说话直时，我也直说"},
+           {"search_text", "直说"}}}}}
+        .dump();
+    harness.duringCall = [&harness] { EXPECT_EQ(harness.ledger.forgetPerson(kAqing), 1u); };
+    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+    EXPECT_EQ(report.written, 0u);
+    EXPECT_EQ(report.rejected, 2u);
+    EXPECT_TRUE(harness.ledger.query({}).empty());
+    (void)id;
+}
+
+TEST(GroupForgetTest, EachPartFailsOnItsOwnAndASecondTryFinishesIt)
+{
+    ForgetHarness harness;
+    const std::string path = harness.directory.path() + "/conversation.db";
+    harness.typicalExperience();
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    seedLegacyKnowledge(path, "group", kGroup, 0, "memes", "这个群晚上斗图", harness.now);
+    ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "常玩的游戏", "原神").ok);
+    harness.ledgerDb.block("no_forget", "DELETE ON affect_knowledge");
+    harness.cardDb.block("no_forget", "DELETE ON memory_current_facts");
+    harness.backlogDb.block("no_forget", "DELETE ON learning_backlog");
+
+    EXPECT_EQ(harness.forgetByTool(kGroupScope),
+              "群 " + std::to_string(kGroup) +
+                  " 没忘干净：账本里的条目、群卡、等着重新回想的旧群聊没删掉，库出错了，还在。再说一次会接着删。");
+    EXPECT_EQ(harness.ledger.query({}).size(), 1u);
+    EXPECT_EQ(harness.service.progressOf(kGroup).cursor, harness.now) << "库没写成，进程里也先越过去";
+
+    harness.ledgerDb.unblock("no_forget");
+    harness.backlogDb.unblock("no_forget");
+    EXPECT_EQ(harness.forgetByTool(kGroupScope),
+              "群 " + std::to_string(kGroup) + " 没忘干净：群卡没删掉，库出错了，还在。再说一次会接着删。群 " +
+                  std::to_string(kGroup) + " 的 1 条删了（连同变化记录）。等着重新回想的 1 份旧群聊也删了。");
+    harness.cardDb.unblock("no_forget");
+    EXPECT_EQ(harness.forgetByTool(kGroupScope),
+              "群 " + std::to_string(kGroup) + " 本来就没有条目。群卡 1 项也删了。");
+    EXPECT_EQ(harness.forgetByTool(kGroupScope), "群 " + std::to_string(kGroup) + " 本来就没有条目。");
+}
+
+// 游标和条目在同一个事务里：游标写不进时条目也不删，不留“删了、但下次又从旧群聊学回来”的中间状态
+TEST(GroupForgetTest, CursorAndEntriesMoveTogether)
+{
+    ForgetHarness harness;
+    seedLegacyKnowledge(harness.directory.path() + "/conversation.db", "group", kGroup, 0, "memes", "这个群晚上斗图",
+                        harness.now);
+    harness.ledgerDb.block("no_meta", "INSERT ON perception_meta");
+    EXPECT_FALSE(harness.service.forgetGroup(kGroup).knowledge.has_value());
+    EXPECT_EQ(harness.ledger.query({}).size(), 1u);
+}
+
+TEST(GroupForgetTest, ALockedDatabaseIsReportedAsFailureNotAsNothing)
+{
+    ForgetHarness harness;
+    harness.ledgerDb.run("BEGIN IMMEDIATE;");
+    const std::string said = harness.forgetByTool(kGroupScope); // 等满账本的 busy_timeout（5 秒）
+    harness.ledgerDb.run("ROLLBACK;");
+    EXPECT_NE(said.find("账本里的条目没删掉"), std::string::npos) << said;
+    EXPECT_EQ(said.find("本来就没有"), std::string::npos) << said;
+}
+
+TEST(GroupForgetTest, SaysTheCardWasLeftAloneWhenLongTermMemoryIsOff)
+{
+    ForgetHarness harness;
+    harness.groupFacts.on = false;
+    EXPECT_EQ(harness.forgetByTool(kGroupScope),
+              "群 " + std::to_string(kGroup) + " 本来就没有条目。长期记忆关着，群卡没有动。");
+}
+
+// 模型回了、账本没写进去：没写进去的部分连同回答进积压，恢复后补写，不再问模型，写成了的读法不重写
+TEST(ReflectionWriteFailureTest, LedgerFailureIsRetriedWithoutAskingTheModelAgain)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply = okOutput(id);
+    harness.ledgerDb.block("no_add", "INSERT ON affect_knowledge");
+    const affect::ReflectionReport failed = harness.service.runNow(kGroup, false);
+    EXPECT_EQ(failed.skipped, "结果没写进去");
+    EXPECT_EQ(failed.readings, 1u);
+    EXPECT_EQ(failed.written, 0u);
+    ASSERT_NE(failed.backlogId, 0);
+    EXPECT_EQ(harness.service.runNow(kGroup, true).skipped, "没有待回想的经历") << "归积压管，不再重看";
+
+    for (int retry = 1; retry <= LearningBacklogRules::kMaxRetries; ++retry)
+    {
+        EXPECT_EQ(harness.service.replayDue().skipped, "没有到点的积压") << "没到点不试";
+        harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+        EXPECT_EQ(harness.service.replayDue().skipped, "结果没写进去") << "第 " << retry << " 次补写";
+    }
+    harness.now += 2 * kHour;
+    EXPECT_EQ(harness.service.replayDue().skipped, "没有到点的积压") << "次数用完就停";
+    EXPECT_EQ(harness.users.size(), 1u) << "一次都没再问模型";
+
+    harness.ledgerDb.unblock("no_add");
+    ASSERT_EQ(harness.backlog.recovered(), 1u);
+    harness.backlog.store("memory", 1, "s", "别的积压", "{}");
+    const affect::ReflectionReport landed = harness.service.replayDue();
+    EXPECT_FALSE(harness.backlog.hasDue("memory")) << "没问过模型，不能当成模型恢复了";
+    EXPECT_TRUE(landed.skipped.empty()) << landed.skipped;
+    EXPECT_FALSE(landed.ran);
+    EXPECT_EQ(landed.modelLabel, "fake-reflect");
+    EXPECT_EQ(landed.written, 1u);
+    EXPECT_EQ(harness.reflectedReadings(id), 1u);
+    EXPECT_EQ(harness.users.size(), 1u);
+    EXPECT_EQ(harness.stored(), 0u);
+}
+
+// 群卡同理；形状不合格被挡掉的不算没写成，不重试
+TEST(ReflectionWriteFailureTest, OnlyCardItemsTheDatabaseRefusedAreRetried)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    nlohmann::json output = nlohmann::json::parse(okOutputWithCard(id));
+    output["group_card"].push_back({{"attribute", "群号"}, {"value", "1234567"}});
+    harness.reply = output.dump();
+    harness.cardDb.block("no_card", "INSERT ON memory_current_facts");
+    const affect::ReflectionReport failed = harness.service.runNow(kGroup, false);
+    EXPECT_EQ(failed.skipped, "结果没写进去");
+    EXPECT_EQ(failed.written, 1u);
+    EXPECT_EQ(failed.cardWritten, 0u);
+    EXPECT_EQ(failed.rejected, 1u);
+
+    harness.cardDb.unblock("no_card");
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    const affect::ReflectionReport landed = harness.service.replayDue();
+    EXPECT_TRUE(landed.skipped.empty()) << landed.skipped;
+    EXPECT_EQ(landed.cardWritten, 1u);
+    EXPECT_EQ(landed.rejected, 0u) << "被挡掉的那项没有跟着重试";
+    EXPECT_EQ(landed.written, 0u);
+    EXPECT_EQ(harness.users.size(), 1u);
+}
+
+// 群卡后端直接报失败（现在的记忆库多半不报，以后可能报）时，与形状不合格分得开
+TEST(ReflectionWriteFailureTest, ACardBackendThatReportsFailureIsRetriedToo)
+{
+    ForgetHarness harness;
+    GroupCardBackend backend = harness.groupFacts.backend();
+    backend.set = [](const SubjectSlotWrite &) { return false; };
+    GroupCards cards(backend);
+    harness.service.setGroupCards(&cards);
+    harness.reply = okOutputWithCard(harness.typicalExperience());
+    EXPECT_EQ(harness.service.runNow(kGroup, false).skipped, "结果没写进去");
+    EXPECT_EQ(harness.stored(), 1u);
+}
+
+// 重发时模型回了、账本又没写进去：回答存回原件，之后只补写
+TEST(ReflectionWriteFailureTest, AReplayThatCannotWriteKeepsTheAnswer)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    harness.reply = okOutput(id);
+    harness.ledgerDb.block("no_add", "INSERT ON affect_knowledge");
+    // 连上下文也换不掉：回答先留在进程里，下一次照样不再问
+    harness.backlogDb.block("no_update", "UPDATE OF context_json ON learning_backlog");
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    EXPECT_EQ(harness.service.replayDue().skipped, "结果没写进去");
+    harness.backlogDb.unblock("no_update");
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    EXPECT_EQ(harness.service.replayDue().skipped, "结果没写进去");
+    ASSERT_EQ(harness.stored(), 1u) << "没写成不删原件";
+
+    harness.ledgerDb.unblock("no_add");
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    EXPECT_EQ(harness.service.replayDue().written, 1u);
+    EXPECT_EQ(harness.users.size(), 2u) << "第一次没回、第二次回了，之后没再问";
+    EXPECT_EQ(harness.reflectedReadings(id), 1u);
+    EXPECT_EQ(harness.stored(), 0u);
+}
+
+// 都写成了但原件删不掉：下次只补删，不重问、不重写
+TEST(ReflectionWriteFailureTest, AnUndeletableOriginalIsNotAppliedTwice)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    harness.reply.clear();
+    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
+    harness.reply = okOutput(id);
+    harness.backlogDb.block("no_delete", "DELETE ON learning_backlog");
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    const affect::ReflectionReport first = harness.service.replayDue();
+    EXPECT_EQ(first.written, 1u);
+    EXPECT_EQ(first.skipped, "结果没写进去");
+
+    harness.backlogDb.unblock("no_delete");
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    const affect::ReflectionReport second = harness.service.replayDue();
+    EXPECT_TRUE(second.skipped.empty()) << second.skipped;
+    EXPECT_EQ(second.readings, 0u);
+    EXPECT_EQ(harness.users.size(), 2u);
+    EXPECT_EQ(harness.reflectedReadings(id), 1u);
+    EXPECT_EQ(harness.stored(), 0u);
+}
+
+// 积压也存不进时游标不动、退避 30 分钟；连进度都写不进时退避记在进程里，不会每分钟重问一次模型
+TEST(ReflectionWriteFailureTest, BacksOffEvenWhenProgressCannotBeSaved)
+{
+    ForgetHarness harness;
+    const std::string id = harness.typicalExperience();
+    harness.now += affect::ReflectionRules::kMaxWaitSeconds;
+    ASSERT_EQ(harness.service.dueGroups(harness.now).size(), 1u);
+    const std::int64_t cursor = harness.service.progressOf(kGroup).cursor;
+    harness.reply = okOutput(id);
+    harness.ledgerDb.block("no_add", "INSERT ON affect_knowledge");
+    harness.ledgerDb.block("no_meta", "INSERT ON perception_meta");
+    harness.backlogDb.block("no_store", "INSERT ON learning_backlog");
+    const affect::ReflectionReport failed = harness.service.runNow(kGroup, false);
+    EXPECT_EQ(failed.skipped, "结果没写进去");
+    EXPECT_EQ(failed.backlogId, 0);
+    EXPECT_LT(harness.service.progressOf(kGroup).cursor, harness.now - affect::ReflectionRules::kMaxWaitSeconds)
+        << "经历还在";
+    EXPECT_GE(harness.service.progressOf(kGroup).cursor, cursor);
+    EXPECT_TRUE(harness.service.dueGroups(harness.now + kMinute).empty());
+    EXPECT_EQ(harness.service.dueGroups(harness.now + affect::ReflectionRules::kRetrySeconds).size(), 1u);
+}
+
+TEST(ReflectionParseTest, OutputJsonReadsBackTheSame)
+{
+    const std::string raw = nlohmann::json{
+        {"readings", {{{"decision_id", "d1"}, {"reading", "接住了"}, {"polarity", "good"}, {"confidence", 0.8}}}},
+        {"checks", {{{"id", 3}, {"decision_id", "d1"}, {"result", "held"}}}},
+        {"changes",
+         {{{"op", "add"}, {"kind", "style"}, {"text", "当…时，我…"}, {"search_text", "词"}, {"evidence", {"decision:d1"}},
+           {"why", "因为"}},
+          {{"op", "retire"}, {"id", 7}, {"scope_group", 5}, {"scope_user", 6}, {"key", "k"}}}},
+        {"group_card", {{{"attribute", "群规"}, {"value", ""}}}}}
+                                .dump();
+    std::string error;
+    const auto parsed = affect::parseReflection(raw, error);
+    ASSERT_TRUE(parsed) << error;
+    const std::string written = affect::reflectionOutputJson(*parsed);
+    const auto again = affect::parseReflection(written, error);
+    ASSERT_TRUE(again) << error;
+    EXPECT_EQ(affect::reflectionOutputJson(*again), written);
+    const nlohmann::json json = nlohmann::json::parse(written);
+    EXPECT_EQ(json["readings"], nlohmann::json::parse(raw)["readings"]);
+    EXPECT_EQ(json["checks"], nlohmann::json::parse(raw)["checks"]);
+    EXPECT_EQ(json["group_card"], nlohmann::json::parse(raw)["group_card"]);
+    ASSERT_EQ(again->changes.size(), 2u);
+    EXPECT_EQ(again->changes[0].kind, "style");
+    EXPECT_EQ(again->changes[0].text, "当…时，我…");
+    EXPECT_EQ(again->changes[0].searchText, "词");
+    EXPECT_EQ(again->changes[0].evidence, std::vector<std::string>{"decision:d1"});
+    EXPECT_EQ(again->changes[0].why, "因为");
+    EXPECT_EQ(again->changes[1].op, "retire");
+    EXPECT_EQ(again->changes[1].targetId, 7);
+    EXPECT_EQ(again->changes[1].scopeGroup, 5u);
+    EXPECT_EQ(again->changes[1].scopeUser, 6u);
+    EXPECT_EQ(again->changes[1].key, "k");
+    affect::ReflectionOutput nothing;
+    EXPECT_TRUE(nothing.empty());
+    EXPECT_TRUE(affect::parseReflection(affect::reflectionOutputJson(nothing), error)->empty());
 }

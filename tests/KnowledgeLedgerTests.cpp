@@ -8,6 +8,7 @@
 #include "Affect/InTheMoment.h"
 #include "Affect/KnowledgeGuard.h"
 #include "Affect/KnowledgeLedger.h"
+#include "Perception/ReflectionService.h"
 #include "Tool/ActionTool.h"
 #include "Tool/ToolRegistry.h"
 #include "utils/LocalDate.h"
@@ -1359,6 +1360,29 @@ TEST(KnowledgeLedgerTest, ForgetPersonOrGroupRemovesEntriesWithTheirHistory)
     EXPECT_EQ(harness.ledger.forgetPerson(kAqing), 0U);
 }
 
+TEST(KnowledgeLedgerTest, AFailedForgetSaysSoAndChangesNothing)
+{
+    LedgerHarness harness;
+    const std::string path = ledgerPath(harness);
+    seedLegacyKnowledge(path, "person", kGroup, kAqing, "aqing", "阿青说话直", harness.now);
+    sqlite3 *other = nullptr;
+    ASSERT_EQ(sqlite3_open(path.c_str(), &other), SQLITE_OK);
+    const auto run = [other](const char *sql) { return sqlite3_exec(other, sql, nullptr, nullptr, nullptr); };
+    ASSERT_EQ(run("CREATE TRIGGER no_forget BEFORE DELETE ON affect_knowledge"
+                  " BEGIN SELECT RAISE(ABORT, 'blocked'); END;"),
+              SQLITE_OK);
+    EXPECT_FALSE(harness.ledger.forgetPerson(kAqing).has_value());
+    EXPECT_FALSE(harness.ledger.forgetGroup(kGroup).has_value());
+    ForgetGuidanceAction forget(harness.ledger, affectOn());
+    EXPECT_EQ(call(forget, {{"scope", "user:20002"}}),
+              "关于 20002 的条目没删掉：库出错了，条目都还在。再说一次可以重试。");
+    EXPECT_EQ(historyRowCount(path), 1U) << "历史与条目同一个事务，一起撤销";
+
+    ASSERT_EQ(run("DROP TRIGGER no_forget;"), SQLITE_OK);
+    sqlite3_close(other);
+    EXPECT_EQ(harness.ledger.forgetPerson(kAqing), 1U);
+}
+
 // ---------- 取用候选（E4 的读接口） ----------
 
 TEST(KnowledgeLedgerTest, CandidatesAreGlobalHabitsThisGroupAndPresentPeopleActiveOnly)
@@ -1663,11 +1687,11 @@ TEST(KnowledgeToolTest, ForgetWithdrawsWithHistoryOrClearsAWholeScope)
     RememberGuidanceAction remember(harness.ledger, affectOn());
     ForgetGuidanceAction forget(harness.ledger, affectOn());
     std::vector<std::uint64_t> erasedGroups;
-    forget.setGroupFactsEraser([&erasedGroups](std::uint64_t groupId)
-                               {
-                                   erasedGroups.push_back(groupId);
-                                   return std::size_t{2};
-                               });
+    forget.setGroupEraser([&](std::uint64_t groupId)
+                          {
+                              erasedGroups.push_back(groupId);
+                              return affect::GroupForgetResult{harness.ledger.forgetGroup(groupId), 2, 3, false};
+                          });
     call(remember, {{"text", "当夜深了时，我少说话"}});
     const std::string path = ledgerPath(harness);
     seedLegacyKnowledge(path, "person", 0, kAqing, "t_a", "阿青说话直", harness.now, 1.0, "teaching");
@@ -1690,8 +1714,9 @@ TEST(KnowledgeToolTest, ForgetWithdrawsWithHistoryOrClearsAWholeScope)
     EXPECT_FALSE(harness.ledger.find(2));
     EXPECT_TRUE(harness.ledger.history(2).empty());
     EXPECT_TRUE(erasedGroups.empty()) << "按人忘掉不动群卡";
-    // 按群忘掉时，那个群的群卡一起删（ADR-036）
+    EXPECT_EQ(call(forget, {{"scope", "user:20002"}}), "关于 20002 本来就没有条目。");
+    // 按群忘掉时，那个群的群卡与等着重发的回想一起删（ADR-036、ADR-037）
     EXPECT_EQ(call(forget, {{"scope", "group:882926802"}}),
-              "群 882926802 的 1 条删了（连同变化记录）。群卡 2 项也删了。");
+              "群 882926802 的 1 条删了（连同变化记录）。群卡 2 项也删了。等着重新回想的 3 份旧群聊也删了。");
     EXPECT_EQ(erasedGroups, (std::vector<std::uint64_t>{kGroup}));
 }

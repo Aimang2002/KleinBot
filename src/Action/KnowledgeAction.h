@@ -14,6 +14,7 @@
 namespace affect
 {
 class KnowledgeLedger;
+struct GroupForgetResult;
 }
 
 // 认识账本的三个工具（经历层 E2，ADR-028；设计 §6.1“被人教”、§6.3、§6.4）：
@@ -71,21 +72,22 @@ private:
 };
 
 // 忘掉：id（撤回那一条，历史保留）或 scope（group:<群号> / user:<QQ号>，连同历史删除）。
-// 按群忘掉时，组合根接上的 eraser 把那个群的群卡一起删（ADR-036；可空 = 没有群卡）
+// 按群忘掉经组合根接上的 eraser：账本条目、群卡、等着重发的回想与正在进行的回想一起作废。
+// 删了几条、本来就没有、没删成是三种说法；没删成时说清是哪一部分
 class ForgetGuidanceAction : public KnowledgeAction
 {
 public:
-    using GroupFactsEraser = std::function<std::size_t(std::uint64_t groupId)>;
+    using GroupEraser = std::function<affect::GroupForgetResult(std::uint64_t groupId)>;
 
     ForgetGuidanceAction(affect::KnowledgeLedger &ledger, const Live<AffectOptions> &options);
     const ActionDescriptor &descriptor() const override;
     // 启动期接线一次
-    void setGroupFactsEraser(GroupFactsEraser eraser) { groupFactsEraser = std::move(eraser); }
+    void setGroupEraser(GroupEraser eraser) { groupEraser = std::move(eraser); }
 
 private:
     ActionResult run(const nlohmann::json &arguments, const ActionContext &context) override;
 
-    GroupFactsEraser groupFactsEraser;
+    GroupEraser groupEraser;
 };
 
 #endif // KNOWLEDGE_ACTION_H

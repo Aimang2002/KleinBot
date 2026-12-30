@@ -171,6 +171,8 @@ struct ReflectionOutput
     // 事实至多 kMaxGroupCardWrites 项、说话形态至多 kMaxSpeechShapeItems 项（各算各的，ADR-044）；
     // 说话形态值为空的不收（观察不到 ≠ 否定）；护栏在群卡写入时查，说话形态的证据由装配方核对
     std::vector<ReflectionGroupFact> groupCard;
+
+    bool empty() const { return readings.empty() && checks.empty() && changes.empty() && groupCard.empty(); }
 };
 
 // 固定的回想提示（机制与学习观的规矩，不写她该怎么做人）
@@ -183,6 +185,8 @@ std::string reflectionUserPrompt(const ReflectionInput &input);
 // 改动里的 id 翻成 targetId，scope_group / scope_user 原样带出，由账本按规矩核对；
 // 她的 withdraw 一律读成 retire（撤回是部署者的事，她自己是放下）
 std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::string &error);
+// 写回模型输出的同一种 JSON（parseReflection 读得回来）：没写进库的那部分存进学习积压用
+std::string reflectionOutputJson(const ReflectionOutput &output);
 
 // 读法的代码校验（护栏，不判断好坏）：decision_id 在本次经历里、polarity 在封闭集合里、
 // 一行且不超过上限、不照抄材料（material = 本次全部现场原文）；不合格返回 false 并写原因

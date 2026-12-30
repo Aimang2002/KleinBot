@@ -129,10 +129,33 @@ TEST(LearningBacklogTest, KeepsSevenDaysAndResetClearsOnlyThatPerson)
     EXPECT_EQ(backlog.list("memory").front().userPrompt, "第四天");
 
     // #重置上下文：只删这个人的私聊积压
-    backlog.clearOwner("memory", 10);
+    EXPECT_EQ(backlog.clearOwner("memory", 10), 1u);
+    EXPECT_EQ(backlog.clearOwner("memory", 10), 0u) << "本来就没有";
     ASSERT_EQ(backlog.list("memory").size(), 1u);
     EXPECT_EQ(backlog.list("memory").front().owner, 11u);
     EXPECT_EQ(backlog.list("reflection").size(), 1u);
+}
+
+TEST(LearningBacklogTest, FailedDeletesSaySoAndTheContextCanBeReplaced)
+{
+    TempDatabase database;
+    std::int64_t now = kStart;
+    LearningBacklog backlog(database.path(), [&now] { return now; });
+    const std::int64_t id = backlog.store("reflection", 7, "s", "u", "{}");
+    EXPECT_TRUE(backlog.updateContext(id, R"({"answer":"a"})"));
+    EXPECT_EQ(backlog.list("reflection").front().contextJson, R"({"answer":"a"})");
+
+    sqlite3 *other = nullptr;
+    ASSERT_EQ(sqlite3_open(database.path().c_str(), &other), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(other,
+                           "CREATE TRIGGER no_delete BEFORE DELETE ON learning_backlog"
+                           " BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                           nullptr, nullptr, nullptr),
+              SQLITE_OK);
+    EXPECT_FALSE(backlog.clearOwner("reflection", 7).has_value());
+    EXPECT_FALSE(backlog.done(id));
+    EXPECT_EQ(backlog.list("reflection").size(), 1u);
+    sqlite3_close(other);
 }
 
 TEST(LearningBacklogTest, SurvivesARestart)

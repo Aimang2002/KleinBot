@@ -381,6 +381,37 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
     return output;
 }
 
+std::string reflectionOutputJson(const ReflectionOutput &output)
+{
+    nlohmann::json readings = nlohmann::json::array();
+    for (const ReflectionReading &item : output.readings)
+        readings.push_back({{"decision_id", item.decisionId},
+                            {"reading", item.reading},
+                            {"polarity", item.polarity},
+                            {"confidence", item.confidence}});
+    nlohmann::json checks = nlohmann::json::array();
+    for (const ReflectionCheck &item : output.checks)
+        checks.push_back({{"id", item.id}, {"decision_id", item.decisionId}, {"result", item.result}});
+    nlohmann::json changes = nlohmann::json::array();
+    for (const KnowledgeChange &item : output.changes)
+        changes.push_back({{"op", item.op},
+                           {"id", item.targetId},
+                           {"kind", item.kind},
+                           {"scope_group", item.scopeGroup},
+                           {"scope_user", item.scopeUser},
+                           {"key", item.key},
+                           {"text", item.text},
+                           {"search_text", item.searchText},
+                           {"evidence", item.evidence},
+                           {"why", item.why}});
+    nlohmann::json card = nlohmann::json::array();
+    for (const ReflectionGroupFact &item : output.groupCard)
+        card.push_back({{"attribute", item.attribute}, {"value", item.value}});
+    const nlohmann::json root{
+        {"readings", readings}, {"checks", checks}, {"changes", changes}, {"group_card", card}};
+    return root.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 bool checkReading(const ReflectionReading &reading, const std::vector<std::string> &decisionIds,
                   const std::vector<std::string> &material, std::string &reason)
 {

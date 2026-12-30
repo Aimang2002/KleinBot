@@ -638,8 +638,6 @@ int main(int argc, char **argv)
 	RememberGuidanceAction rememberGuidanceAction(knowledgeLedger, liveSettings.affect);
 	ReviewGuidanceAction reviewGuidanceAction(knowledgeLedger, liveSettings.affect);
 	ForgetGuidanceAction forgetGuidanceAction(knowledgeLedger, liveSettings.affect);
-	// 按群忘掉认识时，这个群的群卡一起删（ADR-036）
-	forgetGuidanceAction.setGroupFactsEraser([&groupCards](std::uint64_t groupId) { return groupCards.clear(groupId); });
 	// 手动回想（经历层 E3，ADR-030）：同样只在管理员私聊里开放；回想服务在下面接线后 bind
 	ReflectAction reflectAction(liveSettings.affect);
 	// 手动整理（经历层 S5，ADR-041）：同一开放规则，同样在回想服务接线后 bind
@@ -1074,6 +1072,8 @@ int main(int argc, char **argv)
 	reflectionService.setBacklog(&learningBacklog);
 	reflectAction.bind(&reflectionService);
 	consolidateAction.bind(&reflectionService);
+	forgetGuidanceAction.setGroupEraser([&reflectionService](std::uint64_t groupId)
+		{ return reflectionService.forgetGroup(groupId); });
 	// 群聊开关、语音总开关、affect.enforce 都持活值（ADR-023）；MessageOptions 里的 bot
 	// 身份保持运行值（决定 9）
 	Message messageClass(userSession, chatService, messageSender, imageAssetStore,

@@ -1,6 +1,7 @@
 #include "KnowledgeAction.h"
 
 #include "../Affect/KnowledgeLedger.h"
+#include "../Perception/ReflectionService.h"
 #include "../utils/Hash.h"
 #include "../utils/LocalDate.h"
 #include "../utils/Utils.hpp"
@@ -206,6 +207,45 @@ std::string stringArgument(const nlohmann::json &arguments, const char *name)
 std::string firstReason(const affect::KnowledgeRunResult &result)
 {
     return result.rejected.empty() ? std::string("账本没收") : result.rejected.front().reason;
+}
+
+std::string forgetPersonText(std::uint64_t userId, const std::optional<std::size_t> &removed)
+{
+    const std::string who = "关于 " + std::to_string(userId);
+    if (!removed)
+        return who + " 的条目没删掉：库出错了，条目都还在。再说一次可以重试。";
+    if (*removed == 0)
+        return who + " 本来就没有条目。";
+    return who + " 的 " + std::to_string(*removed) + " 条删了（连同变化记录）。";
+}
+
+std::string forgetGroupText(std::uint64_t groupId, const affect::GroupForgetResult &result)
+{
+    std::string failed;
+    const auto collect = [&failed](const std::optional<std::size_t> &part, const char *name)
+    {
+        if (!part)
+            failed += (failed.empty() ? "" : "、") + std::string(name);
+    };
+    collect(result.knowledge, "账本里的条目");
+    collect(result.card, "群卡");
+    collect(result.backlog, "等着重新回想的旧群聊");
+
+    const std::string who = "群 " + std::to_string(groupId);
+    std::string text;
+    if (!failed.empty())
+        text = who + " 没忘干净：" + failed + "没删掉，库出错了，还在。再说一次会接着删。";
+    if (result.knowledge.value_or(0) != 0)
+        text += who + " 的 " + std::to_string(*result.knowledge) + " 条删了（连同变化记录）。";
+    else if (failed.empty())
+        text = who + " 本来就没有条目。";
+    if (result.card.value_or(0) != 0)
+        text += "群卡 " + std::to_string(*result.card) + " 项也删了。";
+    if (result.backlog.value_or(0) != 0)
+        text += "等着重新回想的 " + std::to_string(*result.backlog) + " 份旧群聊也删了。";
+    if (result.cardOff)
+        text += "长期记忆关着，群卡没有动。";
+    return text;
 }
 
 nlohmann::json integerProperty(const char *description)
@@ -501,14 +541,9 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
         return textResult(kScopeUsage);
     if (scope->kind == GuidanceScope::Kind::Global)
         return textResult("全局的只能按 id 一条一条撤回。");
-    const bool person = scope->kind == GuidanceScope::Kind::User;
-    const std::size_t removed = person ? ledger.forgetPerson(scope->id) : ledger.forgetGroup(scope->id);
-    // 群卡（ADR-036）：按群忘掉时一起删（连同历史）
-    const std::size_t cardItems = !person && groupFactsEraser ? groupFactsEraser(scope->id) : 0;
-    const std::string who = (person ? "关于 " : "群 ") + std::to_string(scope->id);
-    const std::string card = cardItems == 0 ? std::string()
-                                            : "群卡 " + std::to_string(cardItems) + " 项也删了。";
-    if (removed == 0)
-        return textResult(who + " 本来就没有条目。" + card);
-    return textResult(who + " 的 " + std::to_string(removed) + " 条删了（连同变化记录）。" + card);
+    if (scope->kind == GuidanceScope::Kind::User)
+        return textResult(forgetPersonText(scope->id, ledger.forgetPerson(scope->id)));
+    if (!groupEraser)
+        return textResult("按群忘掉还没接上，这次没有动。");
+    return textResult(forgetGroupText(scope->id, groupEraser(scope->id)));
 }

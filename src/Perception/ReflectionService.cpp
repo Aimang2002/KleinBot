@@ -14,6 +14,7 @@
 #include "../utils/LocalDate.h"
 #include "../utils/StepGuard.h"
 #include "../utils/UniqueId.h"
+#include "../utils/Utils.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -31,6 +32,39 @@ constexpr std::size_t kExpiredCountLimit = 1000; // 数作废的经历时最多�
 std::string metaKey(std::uint64_t groupId)
 {
     return "affect.reflection." + std::to_string(groupId);
+}
+
+KnowledgeMeta progressRow(std::uint64_t groupId, const ReflectionProgress &progress)
+{
+    const nlohmann::json value = {{"cursor", progress.cursor},
+                                  {"cursor_decision", progress.cursorDecision},
+                                  {"last_run", progress.lastRun},
+                                  {"retry_after", progress.retryAfter}};
+    return {metaKey(groupId), value.dump()};
+}
+
+enum class CardWrite
+{
+    Written,
+    Rejected, // 形状不合格、项数满了：再写一次也一样
+    Failed    // 库没写进去：值得再写
+};
+
+// 记忆库写失败时 GroupCards 未必报错，所以写完看卡上是不是真有这一项。
+// kStorageError 是 GroupCards::write 在后端报失败时给的那一句，它没有别的办法和形状不合格区分
+CardWrite writeCardItem(GroupCards &cards, std::uint64_t groupId, const ReflectionGroupFact &fact, std::string &error)
+{
+    static const char *const kStorageError = "群卡没写上";
+    const GroupCards::WriteResult written = cards.write(groupId, fact.attribute, fact.value);
+    error = written.error;
+    if (!written.ok)
+        return error == kStorageError ? CardWrite::Failed : CardWrite::Rejected;
+    const std::string attribute = utils::trim(fact.attribute);
+    const std::string value = utils::trim(fact.value);
+    const auto item = std::find_if(written.card.begin(), written.card.end(),
+                                   [&attribute](const GroupCardItem &each) { return each.attribute == attribute; });
+    const std::string stored = item == written.card.end() ? std::string() : item->value;
+    return stored == value ? CardWrite::Written : CardWrite::Failed;
 }
 
 bool spokenExecution(const ExecutionRecord &execution)
@@ -193,7 +227,7 @@ void ReflectionService::workerLoop()
             bool more = false;
             guard.run("补学习积压", [&] {
                 const ReflectionReport report = replayDue();
-                more = report.ran && report.skipped.empty() && backlog != nullptr && backlog->hasDue(kBacklogKind);
+                more = report.skipped.empty() && backlog != nullptr && backlog->hasDue(kBacklogKind);
             });
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
@@ -292,8 +326,9 @@ ReflectionRequest ReflectionService::requestNow(std::uint64_t groupId)
         // 待回想的）；其余的群与自动调度同一判据：游标套 24 小时地板后还有后续窗口已关闭的决策
         if (!isQueued(candidate))
         {
+            const ForgetGate::Mark mark = forgetGate.mark();
             ReflectionProgress progress = loadProgress(candidate);
-            floorCursor(candidate, progress, now);
+            floorCursor(candidate, progress, now, mark);
             ReflectionProgress scanned;
             if (pendingExperiences(candidate, progress, now, 1, scanned).empty())
                 continue;
@@ -325,6 +360,11 @@ bool ReflectionService::isQueued(std::uint64_t groupId) const
 
 ReflectionProgress ReflectionService::loadProgress(std::uint64_t groupId) const
 {
+    {
+        std::lock_guard<std::mutex> lock(progressMutex);
+        if (const auto unsaved = unsavedProgress.find(groupId); unsaved != unsavedProgress.end())
+            return unsaved->second;
+    }
     ReflectionProgress progress;
     const std::string raw = ledger.readMeta(metaKey(groupId));
     if (raw.empty())
@@ -349,13 +389,19 @@ ReflectionProgress ReflectionService::loadProgress(std::uint64_t groupId) const
     return progress;
 }
 
-bool ReflectionService::saveProgress(std::uint64_t groupId, const ReflectionProgress &progress)
+void ReflectionService::saveProgress(std::uint64_t groupId, const ReflectionProgress &progress)
 {
-    const nlohmann::json value = {{"cursor", progress.cursor},
-                                  {"cursor_decision", progress.cursorDecision},
-                                  {"last_run", progress.lastRun},
-                                  {"retry_after", progress.retryAfter}};
-    return ledger.writeMeta(metaKey(groupId), value.dump());
+    const KnowledgeMeta row = progressRow(groupId, progress);
+    rememberProgress(groupId, progress, ledger.writeMeta(row.key, row.value));
+}
+
+void ReflectionService::rememberProgress(std::uint64_t groupId, const ReflectionProgress &progress, bool saved)
+{
+    std::lock_guard<std::mutex> lock(progressMutex);
+    if (saved)
+        unsavedProgress.erase(groupId);
+    else
+        unsavedProgress[groupId] = progress;
 }
 
 ReflectionProgress ReflectionService::progressOf(std::uint64_t groupId) const
@@ -366,7 +412,8 @@ ReflectionProgress ReflectionService::progressOf(std::uint64_t groupId) const
 // 游标地板：不早于 24 小时前（群缓冲的保留期）。更早的决策没有现场可看，也不该让第一次回想从头翻旧账。
 // 地板高于游标时，游标那一秒的决策号随之作废（地板那一秒按“都看过了”算）。地板推过的决策就是没来得及
 // 回想的经历：记一条 WARNING 并存下推进后的进度，下次地板再前移时它们已在游标之前，不会重复记
-void ReflectionService::floorCursor(std::uint64_t groupId, ReflectionProgress &progress, std::int64_t now)
+void ReflectionService::floorCursor(std::uint64_t groupId, ReflectionProgress &progress, std::int64_t now,
+                                    ForgetGate::Mark mark)
 {
     const std::int64_t floor = now - ReflectionRules::kLookbackSeconds;
     if (progress.cursor >= floor)
@@ -380,7 +427,8 @@ void ReflectionService::floorCursor(std::uint64_t groupId, ReflectionProgress &p
     LOG_WARNING("回想：群 " + std::to_string(groupId) + " 有 " +
                 (expired >= kExpiredCountLimit ? "至少 " : std::string()) + std::to_string(expired) +
                 " 次经历超过 24 小时没回想，作废");
-    saveProgress(groupId, progress);
+    // 读进度之后这个群被忘掉了：游标已经在更后面，不能拿旧的盖回去
+    forgetGate.writeUnlessForgotten(groupId, mark, [&] { saveProgress(groupId, progress); });
 }
 
 std::vector<ReflectionExperience> ReflectionService::pendingExperiences(
@@ -446,9 +494,10 @@ std::vector<std::uint64_t> ReflectionService::dueGroups(std::int64_t now)
         return due;
     for (const std::uint64_t groupId : store.decisionGroups())
     {
+        const ForgetGate::Mark mark = forgetGate.mark();
         ReflectionProgress progress = loadProgress(groupId);
         // 地板先推：过期的经历即使在退避中也要如实作废、记下
-        floorCursor(groupId, progress, now);
+        floorCursor(groupId, progress, now, mark);
         if (now < progress.retryAfter)
             continue; // 上次模型没返回：退避中
         if (now - progress.lastRun < ReflectionRules::kMinGapSeconds)
@@ -480,8 +529,9 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
         return report;
     }
     const std::int64_t now = clock();
+    const ForgetGate::Mark mark = forgetGate.mark(); // 先于读进度与材料：之后被忘掉就作废
     ReflectionProgress progress = loadProgress(groupId);
-    floorCursor(groupId, progress, now);
+    floorCursor(groupId, progress, now, mark);
     ReflectionProgress scanned;
     std::vector<ReflectionExperience> experiences =
         pendingExperiences(groupId, progress, now, ReflectionRules::kExperiencesPerRun, scanned);
@@ -642,33 +692,32 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
     prepared.experiences = experiences.size();
     prepared.used = std::move(used);
     const std::string raw = ask(groupId, target, prepared, report);
+    const bool settled = forgetGate.writeUnlessForgotten(
+        groupId, mark, [&] { settle(groupId, raw, prepared, progress, scanned, now, manual, report); });
+    if (!settled)
+        dropForgotten(groupId, report);
+    return report;
+}
+
+void ReflectionService::settle(std::uint64_t groupId, const std::string &raw, Prepared &prepared,
+                               ReflectionProgress progress, const ReflectionProgress &scanned, std::int64_t now,
+                               bool manual, ReflectionReport &report)
+{
     if (raw.empty())
     {
         report.skipped = "模型没有返回";
-        const std::string head = "回想：群 " + std::to_string(groupId) + " 模型没有返回（" + report.modelLabel + "，" +
-                                 std::to_string(report.latencyMs) + " ms），";
-        if (backlog != nullptr)
-            report.backlogId = backlog->store(kBacklogKind, groupId, prepared.systemPrompt, prepared.userPrompt,
-                                              contextJson(prepared));
-        if (report.backlogId != 0)
-        {
-            // 换过的模型都没成（ADR-037）：这次发给模型的请求（含当时的群聊）原样存进学习积压，之后原样重发；
-            // 游标照常前移——这几次经历归积压管，不再等群聊缓冲
-            LOG_WARNING(head + "这次的请求原样存进积压（#" + std::to_string(report.backlogId) + "），" +
-                        std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) + " 分钟后重发");
-            progress.cursor = scanned.cursor;
-            progress.cursorDecision = scanned.cursorDecision;
-        }
-        else
-        {
-            // 没接积压（或存不进）：这次不算，游标不动；自动回想退避 30 分钟再试（手动不受限）
-            LOG_WARNING(head + "这次不算，30 分钟后再试");
-            progress.retryAfter = now + ReflectionRules::kRetrySeconds;
-        }
-        saveProgress(groupId, progress);
-        return report;
+        storeForLater(groupId, prepared, progress, scanned, now, report);
+        return;
     }
-    apply(groupId, raw, prepared, report);
+    const ReflectionOutput unwritten = apply(groupId, raw, prepared, report);
+    if (!unwritten.empty())
+    {
+        report.skipped = "结果没写进去";
+        prepared.answer = reflectionOutputJson(unwritten);
+        prepared.answeredBy = report.modelLabel;
+        storeForLater(groupId, prepared, progress, scanned, now, report);
+        return;
+    }
 
     // ---- 进度 ----
     progress.lastRun = now;
@@ -686,7 +735,77 @@ ReflectionReport ReflectionService::runNow(std::uint64_t groupId, bool manual)
              std::to_string(report.rejected) + " 条");
     if (backlog != nullptr)
         backlog->recovered(); // 学习调用成功一次 = 模型恢复了：积压全部重新排上（ADR-037）
-    return report;
+}
+
+// 存进积压就归积压管，游标照常前移；存不进（或没接积压）这次不算，游标不动，退避 30 分钟再自动试（手动不受限）
+void ReflectionService::storeForLater(std::uint64_t groupId, const Prepared &prepared, ReflectionProgress progress,
+                                      const ReflectionProgress &scanned, std::int64_t now, ReflectionReport &report)
+{
+    const bool answered = !prepared.answer.empty();
+    const std::string head = "回想：群 " + std::to_string(groupId) +
+                             (answered ? " 的结果没全写进库（" : " 模型没有返回（") + report.modelLabel + "，" +
+                             std::to_string(report.latencyMs) + " ms），";
+    if (backlog != nullptr)
+        report.backlogId = backlog->store(kBacklogKind, groupId, prepared.systemPrompt, prepared.userPrompt,
+                                          contextJson(prepared));
+    if (report.backlogId != 0)
+    {
+        const std::string number = "（#" + std::to_string(report.backlogId) + "），" +
+                                   std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) + " 分钟后";
+        LOG_WARNING(head + (answered ? "没写进去的部分存进积压" + number + "补写"
+                                     : "这次的请求原样存进积压" + number + "重发"));
+        progress.cursor = scanned.cursor;
+        progress.cursorDecision = scanned.cursorDecision;
+        if (answered)
+            progress.lastRun = now;
+    }
+    else
+    {
+        LOG_WARNING(head + "这次不算，30 分钟后再试");
+        progress.retryAfter = now + ReflectionRules::kRetrySeconds;
+    }
+    saveProgress(groupId, progress);
+}
+
+void ReflectionService::dropForgotten(std::uint64_t groupId, ReflectionReport &report)
+{
+    report.skipped = "这个群在回想期间被忘掉了";
+    LOG_INFO("回想：群 " + std::to_string(groupId) + " 在回想期间被忘掉了，结果作废");
+}
+
+GroupForgetResult ReflectionService::forgetGroup(std::uint64_t groupId)
+{
+    return forgetGate.forget(groupId,
+                             [&]
+                             {
+                                 GroupForgetResult result;
+                                 result.knowledge = forgetKnowledge(groupId);
+                                 result.backlog =
+                                     backlog != nullptr ? backlog->clearOwner(kBacklogKind, groupId) : 0;
+                                 result.cardOff = groupCards != nullptr && !groupCards->enabled();
+                                 result.card = groupCards != nullptr ? forgetGroupCard(groupId) : 0;
+                                 return result;
+                             });
+}
+
+// 游标越过此刻，和删条目在同一个事务里：之前的群聊还在缓冲里，不越过的话下一次回想又会学回来
+std::optional<std::size_t> ReflectionService::forgetKnowledge(std::uint64_t groupId)
+{
+    ReflectionProgress progress = loadProgress(groupId);
+    progress.cursor = std::max(progress.cursor, clock());
+    progress.cursorDecision.clear();
+    const std::optional<std::size_t> removed = ledger.forgetGroup(groupId, progressRow(groupId, progress));
+    rememberProgress(groupId, progress, removed.has_value());
+    return removed;
+}
+
+// GroupCards::clear 不报失败：删完再读一次，还读得到就是没删成
+std::optional<std::size_t> ReflectionService::forgetGroupCard(std::uint64_t groupId)
+{
+    const std::size_t removed = groupCards->clear(groupId);
+    if (!groupCards->load(groupId).empty())
+        return std::nullopt;
+    return removed;
 }
 
 ReflectionReport ReflectionService::replayDue()
@@ -707,6 +826,7 @@ ReflectionReport ReflectionService::replayDue()
         report.skipped = "账本打不开";
         return report;
     }
+    const ForgetGate::Mark mark = forgetGate.mark(); // 先于读积压：读到之后被忘掉就作废
     const std::optional<LearningBacklogEntry> entry = backlog->due(kBacklogKind);
     if (!entry)
     {
@@ -716,7 +836,8 @@ ReflectionReport ReflectionService::replayDue()
     report.backlogId = entry->id;
     const std::uint64_t groupId = entry->owner;
     Prepared prepared;
-    if (!fromContextJson(entry->contextJson, prepared))
+    const auto unsaved = unsavedContexts.find(entry->id);
+    if (!fromContextJson(unsaved != unsavedContexts.end() ? unsaved->second : entry->contextJson, prepared))
     {
         LOG_WARNING("回想：积压 #" + std::to_string(entry->id) + " 的上下文不可读，丢弃");
         backlog->done(entry->id);
@@ -727,35 +848,71 @@ ReflectionReport ReflectionService::replayDue()
     prepared.systemPrompt = entry->systemPrompt;
     prepared.userPrompt = entry->userPrompt;
     report.experiences = prepared.experiences;
-    const Target target = resolver ? resolver(groupId) : Target{};
-    report.modelLabel = target.modelLabel;
-    if (!target.worker)
-    {
-        report.skipped = "模型未接入";
-        return report;
-    }
-    const std::string raw = ask(groupId, target, prepared, report);
-    const std::string head = "回想：群 " + std::to_string(groupId) + " 积压 #" + std::to_string(entry->id);
+    std::string raw = prepared.answer; // 模型上次已经回了、只是没写进去：不再问
     if (raw.empty())
     {
-        report.skipped = "模型没有返回";
-        const LearningBacklogEntry after = backlog->failedAgain(entry->id);
+        const Target target = resolver ? resolver(groupId) : Target{};
+        report.modelLabel = target.modelLabel;
+        if (!target.worker)
+        {
+            report.skipped = "模型未接入";
+            return report;
+        }
+        raw = ask(groupId, target, prepared, report);
+    }
+    else
+    {
+        report.modelLabel = prepared.answeredBy;
+    }
+    const bool settled = forgetGate.writeUnlessForgotten(
+        groupId, mark, [&] { settleReplay(*entry, raw, prepared, report); });
+    if (!settled)
+        dropForgotten(groupId, report);
+    return report;
+}
+
+void ReflectionService::settleReplay(const LearningBacklogEntry &entry, const std::string &raw, Prepared &prepared,
+                                     ReflectionReport &report)
+{
+    const std::string head = "回想：群 " + std::to_string(entry.owner) + " 积压 #" + std::to_string(entry.id);
+    const auto retryLater = [&](const std::string &what)
+    {
+        const LearningBacklogEntry after = backlog->failedAgain(entry.id);
         if (after.id != 0)
-            LOG_WARNING(head + " 重发没成（" + report.modelLabel + "，" + std::to_string(report.latencyMs) +
+            LOG_WARNING(head + " " + what + "（" + report.modelLabel + "，" + std::to_string(report.latencyMs) +
                         " ms，连续第 " + std::to_string(after.failures) + " 次），" +
                         (after.retryAfter != 0 ? std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) +
                                                      " 分钟后再试"
                                                : std::string("重试用完，等模型恢复后再补；存满 7 天丢弃")));
-        return report;
+    };
+    if (raw.empty())
+    {
+        report.skipped = "模型没有返回";
+        retryLater("重发没成");
+        return;
     }
-    apply(groupId, raw, prepared, report);
-    backlog->done(entry->id);
+    const ReflectionOutput unwritten = apply(entry.owner, raw, prepared, report);
+    // 都写成了才删原件。没删成也留着回答（里面什么都不剩）：下次只补删，不重问、不重写
+    if (!unwritten.empty() || !backlog->done(entry.id))
+    {
+        report.skipped = "结果没写进去";
+        prepared.answer = reflectionOutputJson(unwritten);
+        prepared.answeredBy = report.modelLabel;
+        const std::string context = contextJson(prepared);
+        if (backlog->updateContext(entry.id, context))
+            unsavedContexts.erase(entry.id);
+        else
+            unsavedContexts[entry.id] = context;
+        retryLater("的结果没全写进库");
+        return;
+    }
+    unsavedContexts.erase(entry.id);
     LOG_INFO(head + " 补上了（" + report.modelLabel + "，" + std::to_string(report.latencyMs) + " ms）：经历 " +
              std::to_string(report.experiences) + " 次，读法 " + std::to_string(report.readings) + " 条，检验 " +
              std::to_string(report.checked) + " 条，账本写入 " + std::to_string(report.written) + " 条，群卡写入 " +
              std::to_string(report.cardWritten) + " 项，挡掉 " + std::to_string(report.rejected) + " 条");
-    backlog->recovered();
-    return report;
+    if (report.ran)
+        backlog->recovered(); // 只补写、没问模型的那次说明不了模型恢复了
 }
 
 std::string ReflectionService::ask(std::uint64_t groupId, const Target &target, const Prepared &prepared,
@@ -782,9 +939,10 @@ std::string ReflectionService::ask(std::uint64_t groupId, const Target &target, 
     return raw;
 }
 
-void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, const Prepared &prepared,
-                              ReflectionReport &report)
+ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::string &raw, const Prepared &prepared,
+                                          ReflectionReport &report)
 {
+    ReflectionOutput unwritten;
     report.runId = utils::uniqueId("reflect");
     const std::vector<std::string> &decisionIds = prepared.decisionIds;
     const std::vector<std::string> &material = prepared.material;
@@ -822,6 +980,8 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
                                     .dump();
         if (recorder.recordFeedback(std::move(feedback)))
             ++report.readings;
+        else
+            unwritten.readings.push_back(reading);
     }
 
     // ---- 说话方式一次至多新增 kMaxStyleAddsPerRun 条（ADR-044）：多出的丢弃，计入挡掉 ----
@@ -910,7 +1070,11 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
         context.note = {{"by", "reflection"}, {"model", report.modelLabel}};
         const KnowledgeRunResult result = ledger.apply(changes, context);
         if (!result.ok)
+        {
             LOG_WARNING("回想：群 " + std::to_string(groupId) + " 账本写入失败：" + result.error);
+            unwritten.checks = output->checks;
+            unwritten.changes = output->changes;
+        }
         for (const std::string &applied : result.applied)
             ++(applied == "confirm" || applied == "contradict" ? report.checked : report.written);
         report.rejected += result.rejected.size();
@@ -933,18 +1097,24 @@ void ReflectionService::apply(std::uint64_t groupId, const std::string &raw, con
                 reason = "写了在场的人";
             if (reason.empty())
             {
-                const GroupCards::WriteResult written = groupCards->write(groupId, fact.attribute, fact.value);
-                if (written.ok)
+                const CardWrite written = writeCardItem(*groupCards, groupId, fact, reason);
+                if (written == CardWrite::Written)
                 {
                     ++report.cardWritten;
                     continue;
                 }
-                reason = written.error;
+                if (written == CardWrite::Failed)
+                {
+                    LOG_WARNING("回想：群 " + std::to_string(groupId) + " 群卡一项没写进库");
+                    unwritten.groupCard.push_back(fact);
+                    continue;
+                }
             }
             ++report.rejected;
             LOG_INFO("回想：群 " + std::to_string(groupId) + " 群卡一项没收（" + reason + "）");
         }
     }
+    return unwritten;
 }
 
 ConsolidationRequest ReflectionService::requestConsolidation()
@@ -1297,6 +1467,12 @@ std::string ReflectionService::contextJson(const Prepared &prepared)
             utterances.push_back({{"key", utterance.messageKey}, {"user", utterance.speaker}, {"text", utterance.text}});
         value["utterances"] = std::move(utterances);
     }
+    // 模型回过、没写进去的部分：没有时不写这两项，存下的请求和以前一样
+    if (!prepared.answer.empty())
+    {
+        value["answer"] = prepared.answer;
+        value["answered_by"] = prepared.answeredBy;
+    }
     return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
@@ -1312,6 +1488,8 @@ bool ReflectionService::fromContextJson(const std::string &text, Prepared &prepa
         prepared.nicknames = value.value("nicknames", std::vector<std::string>{});
         prepared.presentUsers = value.value("present_users", std::set<std::uint64_t>{});
         prepared.experiences = value.value("experiences", std::size_t{0});
+        prepared.answer = value.value("answer", std::string());
+        prepared.answeredBy = value.value("answered_by", std::string());
         prepared.used = value.value("used", std::map<std::string, std::vector<std::int64_t>>{});
         // ADR-044 之前存下的积压没有说话人：留空（不知道），说话方式与说话形态核对不了，其余照旧
         prepared.utterances.reset();

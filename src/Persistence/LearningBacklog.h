@@ -5,7 +5,7 @@
  * 学习积压（ADR-037）：学习类的后台模型调用（群聊回想、私聊长期记忆提取）换过的模型都没成时，把这次
  * 发给模型的请求原样拷贝一份存进 learning_backlog 表——system 提示词、user 提示词、处理结果要用的上下文，
  * 重启不丢，之后原样重发。存的是拷贝，不引用别处的内容：群聊缓冲过期、对话被撤回都不影响它；只有
- * #重置上下文 会删掉那个人的私聊积压。
+ * #重置上下文 会删掉那个人的私聊积压，忘掉一个群（forget_guidance）会删掉那个群的回想积压。
  * 规则（LearningBacklogRules）：存进来后每 10 分钟重试一次、至多 3 次；用完就等模型恢复——任何一次学习调用
  * 成功（不论哪一种、哪个群哪个人）就把所有积压重新排上、马上到点，由各自的服务一条一条补；存满 7 天丢弃。
  * 机制不懂各种学习：kind 区分种类、owner 是群号或 QQ 号，怎么重发、怎么处理结果由各自的服务决定。
@@ -58,16 +58,18 @@ public:
     // 这一种里有没有到点该重发的；最早到点的那一条
     bool hasDue(const std::string &kind);
     std::optional<LearningBacklogEntry> due(const std::string &kind);
-    // 重发成功：删掉
-    void done(std::int64_t id);
+    // 重发成功：删掉。没删成返回 false（这条还会到点）
+    bool done(std::int64_t id);
+    // 换掉这条的上下文（模型已经回了、结果没写进去时，把回答一起存下，下次不用再问）；没写成返回 false
+    bool updateContext(std::int64_t id, const std::string &contextJson);
     // 重发又没成：次数加一，还在 3 次重试以内排 10 分钟后，用完等模型恢复。返回这条现在的样子（已不在时 id 为 0）
     LearningBacklogEntry failedAgain(std::int64_t id);
     // 模型恢复了（任何一次学习调用成功）：还没到点的、等恢复的全部马上到点，次数从头算。返回重新排上的条数
     std::size_t recovered();
     // 丢掉存满 7 天的，返回条数
     std::size_t expire();
-    // #重置上下文：这个人这一种的积压全删
-    void clearOwner(const std::string &kind, std::uint64_t owner);
+    // #重置上下文、忘掉一个群：这个属主这一种的积压全删。返回删掉的条数（0 = 本来就没有）；没删成返回空
+    std::optional<std::size_t> clearOwner(const std::string &kind, std::uint64_t owner);
     // 这一种的全部积压（按编号；排查与测试用）
     std::vector<LearningBacklogEntry> list(const std::string &kind);
 

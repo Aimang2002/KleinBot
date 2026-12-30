@@ -150,17 +150,33 @@ std::optional<LearningBacklogEntry> LearningBacklog::due(const std::string &kind
     return entry;
 }
 
-void LearningBacklog::done(std::int64_t id)
+bool LearningBacklog::done(std::int64_t id)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
-        return;
+        return false;
     sqlite3_stmt *stmt = prepare(db, "DELETE FROM learning_backlog WHERE id=?;");
     if (stmt == nullptr)
-        return;
+        return false;
     sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(id));
-    sqlite3_step(stmt);
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool LearningBacklog::updateContext(std::int64_t id, const std::string &contextJson)
+{
+    std::lock_guard<std::mutex> lock(dbMutex);
+    if (db == nullptr)
+        return false;
+    sqlite3_stmt *stmt = prepare(db, "UPDATE learning_backlog SET context_json=? WHERE id=?;");
+    if (stmt == nullptr)
+        return false;
+    sqlite3_bind_text(stmt, 1, contextJson.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(id));
+    const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 LearningBacklogEntry LearningBacklog::failedAgain(std::int64_t id)
@@ -228,18 +244,23 @@ std::size_t LearningBacklog::expire()
     return dropped;
 }
 
-void LearningBacklog::clearOwner(const std::string &kind, std::uint64_t owner)
+std::optional<std::size_t> LearningBacklog::clearOwner(const std::string &kind, std::uint64_t owner)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    if (db == nullptr)
-        return;
-    sqlite3_stmt *stmt = prepare(db, "DELETE FROM learning_backlog WHERE kind=? AND owner=?;");
-    if (stmt == nullptr)
-        return;
-    sqlite3_bind_text(stmt, 1, kind.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(owner));
-    sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
+    std::optional<std::size_t> removed;
+    sqlite3_stmt *stmt =
+        db != nullptr ? prepare(db, "DELETE FROM learning_backlog WHERE kind=? AND owner=?;") : nullptr;
+    if (stmt != nullptr)
+    {
+        sqlite3_bind_text(stmt, 1, kind.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(owner));
+        if (sqlite3_step(stmt) == SQLITE_DONE)
+            removed = static_cast<std::size_t>(sqlite3_changes(db));
+        sqlite3_finalize(stmt);
+    }
+    if (!removed)
+        LOG_ERROR("学习积压：按属主清除失败（" + kind + "）");
+    return removed;
 }
 
 std::vector<LearningBacklogEntry> LearningBacklog::list(const std::string &kind)

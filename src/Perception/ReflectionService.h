@@ -15,7 +15,8 @@
  * 游标不早于 24 小时前（群缓冲的保留期；更早的经历没有现场可看，第一次回想不从头翻旧账）：地板推过
  * 还没回想的经历时，这些经历作废，记一条 WARNING 并把推进后的游标存下（只在确有作废时写，所以只记一次）。
  * 换过的模型都没成时（ADR-037）：这次发给模型的请求原样存进学习积压，游标照常前移，之后原样重发（10 分钟一次、
- * 至多 3 次，用完等模型恢复后补，存满 7 天丢弃）。没接积压时（测试）照旧：游标不动，退避 30 分钟再自动试
+ * 至多 3 次，用完等模型恢复后补，存满 7 天丢弃）。模型回了、但有一部分没写进库时同样存进去，另带上没写成的那部分
+ * 回答：之后只补写这部分，不再问模型；写成了才删原件。形状不合格被挡掉的不算没写成。没接积压时（测试）照旧：游标不动，退避 30 分钟再自动试
  *（2026-11-22 真机：第一轮从 10 月底的决策翻起，另一群超时后每分钟重试）。
  * 调度（资源预算，代码常量 ReflectionRules；按积压，ADR-033）：pollingThread 每 3 秒调 pump，内部 60 秒
  * 节流；每群自动回想的条件是“待回想的经历攒够 10 次，或最早一次已等了 6 小时”且“距上次 ≥ 30 分钟”，
@@ -33,7 +34,8 @@
  * 取消，返回空后这次回想按“模型没返回”结束：不记读法、不写账本、游标不动，只在进度里写上退避截止
  *（retry_after）。同群不会并行（队列去重 + 线程只有一条），游标在读法与账本写完之后才前移，所以一次
  * 经历至多回想一次；进程中途退出最多丢这一次回想，下次重来。
- * 回想期间部署者按群清除认识：apply 在自己的事务里写，清除也是事务，先后都成立，不做协调。
+ * 忘掉一个群（forgetGroup）：账本条目、群卡、这个群的学习积压一起删，游标越过此刻——之前的群聊不再回想，之后
+ * 的照常；正在进行的回想与补积压作废，回来后什么都不写（ForgetGate：读材料前取 mark，写回结果整段在闸里）。
  * 失败只记日志（条数与 id，没有正文）。析构顺序：组合根在决策库、记录器、账本、群内容库之后构造本类，
  * 先于它们析构；pollingThread 在 shutdown 之后才 join，shutdown 后的 pump 是空操作。
  *
@@ -43,6 +45,7 @@
 #include "../Persistence/LearningBacklog.h"
 #include "../Affect/Reflection.h"
 #include "../Port/BotIdentity.h"
+#include "../utils/ForgetGate.h"
 #include "../utils/Live.h"
 
 #include <condition_variable>
@@ -66,6 +69,15 @@ class DecisionRecorder;
 class DecisionStore;
 class DeployerFacts;
 class KnowledgeLedger;
+
+// 忘掉一个群的结果：各部分删掉几条（0 = 本来就没有）；空 = 那一部分没删成，再忘一次会接着删
+struct GroupForgetResult
+{
+    std::optional<std::size_t> knowledge; // 账本条目
+    std::optional<std::size_t> card;      // 群卡的项
+    std::optional<std::size_t> backlog;   // 学习积压里等着重发的回想
+    bool cardOff = false;                 // 长期记忆关着：群卡读不到也删不了，没有动
+};
 
 // 群卡的一项说话形态有没有足够的证据（ADR-044 原则二：证据到哪一层就记到哪一层），两步都过才写：
 // 1. 材料够不够：群友的文字消息（按 messageKey 去重，只有图片、表情等占位的不算，见 hasWordsBesideLabels）
@@ -222,6 +234,9 @@ public:
     // 原样重发一条到点的学习积压（工作线程调用；测试直接调）：用存下的提示词与上下文，不再读群聊缓冲
     ReflectionReport replayDue();
 
+    // 忘掉一个群（forget_guidance 调，见文件头）。各部分互不影响：一部分没删成，其余照删
+    GroupForgetResult forgetGroup(std::uint64_t groupId);
+
     // 整理（经历层 S5，ADR-041）：把在用的、不是教导的做法（全局的与早先挂在某个群上的 habit）连同检验记录
     // 交给她理一遍，合并、改写成全局模板或放下；关于群、关于人的旧条目与教导的不动。没有自动调度，只由部署者
     // 经 tidy_guidance 触发。分两步，中间隔着部署者：
@@ -274,6 +289,9 @@ private:
         // 每次经历当时用着的认识（经历编号 → 认识编号）：检验只能针对它们（ADR-040）。
         // 旧的积压没有这一项：读出来是空的，那次重发的检验一条都不收
         std::map<std::string, std::vector<std::int64_t>> used;
+        // 模型回过、还没写进去的那部分（reflectionOutputJson）与回答它的模型；空 = 还没有回答
+        std::string answer;
+        std::string answeredBy;
     };
     enum class QueueState
     {
@@ -288,17 +306,31 @@ private:
     void enqueueReplay();
     // 调模型：换过模型时 report.modelLabel 记实际回答的那个；没成返回空
     std::string ask(std::uint64_t groupId, const Target &target, const Prepared &prepared, ReflectionReport &report);
-    // 处理模型的回复：读法 → 反馈、检验与认识 → 账本、群卡（实时回想与补积压共用）
-    void apply(std::uint64_t groupId, const std::string &raw, const Prepared &prepared, ReflectionReport &report);
+    // 处理模型的回复：读法 → 反馈、检验与认识 → 账本、群卡（实时回想与补积压共用）。
+    // 返回没写进库的那部分（空 = 都写成了；被护栏挡掉的不算）
+    ReflectionOutput apply(std::uint64_t groupId, const std::string &raw, const Prepared &prepared,
+                           ReflectionReport &report);
+    // 模型返回之后要写的一切（结果、积压、进度），在 forgetGate 里调
+    void settle(std::uint64_t groupId, const std::string &raw, Prepared &prepared, ReflectionProgress progress,
+                const ReflectionProgress &scanned, std::int64_t now, bool manual, ReflectionReport &report);
+    void settleReplay(const LearningBacklogEntry &entry, const std::string &raw, Prepared &prepared,
+                      ReflectionReport &report);
+    void storeForLater(std::uint64_t groupId, const Prepared &prepared, ReflectionProgress progress,
+                       const ReflectionProgress &scanned, std::int64_t now, ReflectionReport &report);
+    static void dropForgotten(std::uint64_t groupId, ReflectionReport &report);
+    std::optional<std::size_t> forgetKnowledge(std::uint64_t groupId);
+    std::optional<std::size_t> forgetGroupCard(std::uint64_t groupId);
     static std::string contextJson(const Prepared &prepared);
     static bool fromContextJson(const std::string &text, Prepared &prepared);
     bool isQueued(std::uint64_t groupId) const; // 已排队或正在回想
     // 游标地板：不早于 24 小时前；地板高于游标时清掉 cursorDecision。地板推过还没回想的决策时，
     // 它们作废：记 WARNING（条数）并把推进后的进度存下；没有作废的不写库
-    void floorCursor(std::uint64_t groupId, ReflectionProgress &progress, std::int64_t now);
+    // mark 要在读 progress 之前取
+    void floorCursor(std::uint64_t groupId, ReflectionProgress &progress, std::int64_t now, ForgetGate::Mark mark);
     void workerLoop();
     ReflectionProgress loadProgress(std::uint64_t groupId) const;
-    bool saveProgress(std::uint64_t groupId, const ReflectionProgress &progress);
+    void saveProgress(std::uint64_t groupId, const ReflectionProgress &progress);
+    void rememberProgress(std::uint64_t groupId, const ReflectionProgress &progress, bool saved);
     // 游标（progress 的 cursor 与 cursorDecision）之后、后续窗口已关闭的经历（至多 limit 次）；
     // scanned 带出扫过的最后一条决策的位置（cursor = 它的时刻，cursorDecision = 它的决策号），
     // 回想完把游标推到这里；没扫到决策时等于传入的游标
@@ -318,6 +350,14 @@ private:
     TextSource factsSource;
     GroupCards *groupCards = nullptr;
     LearningBacklog *backlog = nullptr;
+
+    ForgetGate forgetGate; // 最外层的锁：持有时可以取账本、积压、群卡的锁，反过来不行
+
+    // 没写进库的进度：以它为准，免得库写不进时每分钟重跑同一批、每次都问模型。写成一次就清掉
+    mutable std::mutex progressMutex;
+    std::map<std::uint64_t, ReflectionProgress> unsavedProgress;
+    // 没写进库的积压上下文（带着模型的回答），同样的用处。只有补积压的线程用
+    std::map<std::int64_t, std::string> unsavedContexts;
 
     bool learningFrozen = ReflectionRules::kLearningFrozen;
     std::int64_t lastPump = 0;
