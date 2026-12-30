@@ -301,7 +301,8 @@ TEST(StructuredFactStoreTest, ExplicitForgetRetractsAllVersions)
     store.upsert(makeStructuredMemory(10, "user:self.favorite_game", "原神", 10, 11));
     store.upsert(makeStructuredMemory(10, "user:self.favorite_game", "塞尔达传说", 20, 21));
 
-    store.deactivate(10, "user:self.favorite_game");
+    EXPECT_EQ(store.forget(makeStructuredMemory(10, "user:self.favorite_game", "", 30, 31)),
+              MemoryWriteResult::Forgotten);
 
     EXPECT_TRUE(store.searchFacts(
         10, {{"user:self", "favorite_game", "current"}}, 10).empty());

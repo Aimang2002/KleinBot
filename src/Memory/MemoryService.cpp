@@ -90,12 +90,18 @@ bool isWithdrawn(const MemoryTurn &turn, int64_t firstSourceId)
            (firstSourceId > 0 && std::max(turn.source_start_id, turn.source_end_id) >= firstSourceId);
 }
 
-// 存着的请求里有没有被撤回的轮次。行号全是 0 = 整批都没落库
+// 列给模型参考的已有记忆里有被撤回的，模型可能把它又写进结果
+bool knewWithdrawn(int64_t knownSourceId, int64_t firstSourceId)
+{
+    return firstSourceId > 0 && knownSourceId >= firstSourceId;
+}
+
+// 存着的请求里有没有被撤回的内容。行号全是 0 = 整批都没落库
 bool isWithdrawn(const ExtractionRequest &request, int64_t firstSourceId)
 {
     if (!request.hasSourceRows)
         return false;
-    return request.hasUnsavedTurns || request.sourceEndId <= 0 ||
+    return request.hasUnsavedTurns || request.sourceEndId <= 0 || knewWithdrawn(request.knownSourceId, firstSourceId) ||
            (firstSourceId > 0 && request.sourceEndId >= firstSourceId);
 }
 
@@ -146,8 +152,10 @@ std::string backlogContext(const ExtractionRequest &request)
                           {"source_end_id", request.sourceEndId},
                           {"origin", request.origin},
                           {"has_source_rows", request.hasSourceRows},
-                          {"has_unsaved_turns", request.hasUnsavedTurns}}
-        .dump();
+                          {"has_unsaved_turns", request.hasUnsavedTurns},
+                          {"known_source_id", request.knownSourceId},
+                          {"answer", request.answer}}
+        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace); // 回答是模型给的，可能有坏字节
 }
 
 // 存下的那份请求；以前存的没有后面几样来源，按默认算
@@ -164,6 +172,8 @@ ExtractionRequest storedRequest(const LearningBacklogEntry &entry)
         request.origin = context.value("origin", std::string());
         request.hasSourceRows = context.value("has_source_rows", true);
         request.hasUnsavedTurns = context.value("has_unsaved_turns", false);
+        request.knownSourceId = context.value("known_source_id", std::int64_t{0});
+        request.answer = context.value("answer", std::string());
     }
     catch (const std::exception &)
     {
@@ -382,7 +392,7 @@ std::string MemoryService::recallForMessage(uint64_t user_id, const std::string 
     return result;
 }
 
-void MemoryService::clearUser(uint64_t user_id)
+bool MemoryService::clearUser(uint64_t user_id)
 {
     std::lock_guard<std::mutex> undoing(undoMutex);
     {
@@ -391,10 +401,12 @@ void MemoryService::clearUser(uint64_t user_id)
         if (extracting && extracting->user_id == user_id)
             extracting.reset();
     }
-    if (backlog != nullptr)
-        backlog->clearOwner(kBacklogKind, user_id); // #重置上下文：这个人的学习积压一起删（ADR-037）
-    store.clearUser(user_id);
+    keptAnswers.clear(); // 里面可能有这个人的；别人的至多再问一次模型
+    // #重置上下文：这个人的学习积压一起删（ADR-037）
+    const bool backlogCleared = backlog == nullptr || backlog->clearOwner(kBacklogKind, user_id).has_value();
+    const bool cleared = store.clearUser(user_id);
     ++cardGen; // 这个人的卡片一起清掉了
+    return backlogCleared && cleared;
 }
 
 void MemoryService::removeBySourceFrom(uint64_t user_id, int64_t firstSourceId)
@@ -419,7 +431,13 @@ std::vector<SourceSpan> MemoryService::dropWithdrawnBacklog(uint64_t user_id, in
         const ExtractionRequest request = storedRequest(entry);
         if (entry.owner != user_id || !isWithdrawn(request, firstSourceId))
             continue;
-        backlog->done(entry.id);
+        keptAnswers.erase(entry.id);
+        if (!backlog->done(entry.id))
+        {
+            voidBacklog.insert(entry.id);
+            LOG_ERROR("长期记忆提取：积压 #" + std::to_string(entry.id) +
+                      " 含有被撤回的内容，没删成；不再重发它，稍后再删");
+        }
         dropped.push_back({request.sourceStartId, request.sourceEndId, request.origin});
         std::lock_guard<std::mutex> lock(queueMutex);
         if (extracting && extracting->backlogId == entry.id)
@@ -451,7 +469,7 @@ void MemoryService::rebuildQueue(uint64_t user_id, std::vector<MemoryTurn> retur
     if (extracting && extracting->user_id == user_id)
     {
         std::vector<MemoryTurn> &turns = extracting->turns;
-        if (std::any_of(turns.begin(), turns.end(), withdrawn))
+        if (std::any_of(turns.begin(), turns.end(), withdrawn) || knewWithdrawn(extracting->knownSourceId, firstSourceId))
         {
             returning.insert(returning.begin(), turns.begin(), turns.end());
             extracting.reset();
@@ -574,6 +592,9 @@ void MemoryService::processBatch(uint64_t user_id, const std::vector<MemoryTurn>
         if (!stillExtracting())
             return; // 刚取出来就被撤回或重置了
         request = extractor.buildRequest(user_id, turns, store.extractionContext(user_id, batchText, reach));
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (extracting)
+            extracting->knownSourceId = request.knownSourceId;
     }
     const ExtractionOutcome outcome = send(user_id, request, modelName);
 
@@ -584,26 +605,30 @@ void MemoryService::processBatch(uint64_t user_id, const std::vector<MemoryTurn>
     if (outcome.status == ExtractionOutcome::Status::Failed)
     {
         if (counts)
-            storeInBacklog(user_id, request);
+            storeInBacklog(user_id, request, "换过的模型都没成");
         return;
     }
-    if (counts)
-        applyMutations(user_id, outcome.mutations);
     if (backlog != nullptr)
         backlog->recovered(); // 学习调用成功一次 = 模型恢复了：积压全部重新排上（ADR-037）
+    if (counts && !applyMutations(user_id, outcome.mutations))
+    {
+        request.answer = outcome.answer;
+        storeInBacklog(user_id, request, "模型回了但没写进库");
+    }
 }
 
-void MemoryService::storeInBacklog(uint64_t user_id, const ExtractionRequest &request)
+void MemoryService::storeInBacklog(uint64_t user_id, const ExtractionRequest &request, const std::string &reason)
 {
-    // 换过的模型都没成（ADR-037）：把这次发给模型的请求原样存进学习积压，之后原样重发
-    if (backlog == nullptr)
-        return;
-    const std::int64_t id =
-        backlog->store(kBacklogKind, user_id, request.systemPrompt, request.userPrompt, backlogContext(request));
-    if (id != 0)
-        LOG_WARNING("长期记忆提取：用户 " + std::to_string(user_id) + " 换过的模型都没成，这次的请求原样存进积压（#" +
-                    std::to_string(id) + "），" +
-                    std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) + " 分钟后重发");
+    // 把这次发给模型的请求原样存进学习积压，之后原样重发；模型已经回了的连同回答一起存，之后只补写（ADR-037）
+    const std::int64_t id = backlog == nullptr ? 0
+                                               : backlog->store(kBacklogKind, user_id, request.systemPrompt,
+                                                                request.userPrompt, backlogContext(request));
+    const std::string head = "长期记忆提取：用户 " + std::to_string(user_id) + " " + reason;
+    if (id == 0)
+        LOG_ERROR(head + "，也没能存进积压，这一批没有记下");
+    else
+        LOG_WARNING(head + "，这次的请求原样存进积压（#" + std::to_string(id) + "），" +
+                    std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) + " 分钟后再试");
 }
 
 ExtractionOutcome MemoryService::send(uint64_t user_id, const ExtractionRequest &request, const std::string &modelName)
@@ -615,24 +640,28 @@ ExtractionOutcome MemoryService::send(uint64_t user_id, const ExtractionRequest 
     return extractor.send(user_id, request, chain);
 }
 
-void MemoryService::applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations)
+bool MemoryService::applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations)
 {
-    for (const auto &mutation : mutations)
+    std::vector<MemoryMutation> allowed;
+    for (const MemoryMutation &mutation : mutations)
     {
         // 人物卡的谓词是保留的（ADR-032）：卡片只由 update_person_card 与程序写，批量提取不碰
-        if (isPersonCardPredicate(mutation.item.predicate) ||
-            isPersonCardPredicate(mutation.item.memory_key))
-            continue;
-        if (mutation.action != "delete")
-            store.upsert(mutation.item, handling.currentValue);
-        else if (handling.currentValue == CurrentValueRule::NewestSource)
-            store.deactivate(user_id, mutation.item.memory_key, mutation.item.source_start_id);
-        else
-            store.deactivate(user_id, mutation.item.memory_key);
+        if (!isPersonCardPredicate(mutation.item.predicate) && !isPersonCardPredicate(mutation.item.memory_key))
+            allowed.push_back(mutation);
     }
-    if (!mutations.empty())
-        LOG_INFO("长期记忆已更新，用户：" + std::to_string(user_id) +
-                 "，条目数：" + std::to_string(mutations.size()));
+    if (allowed.empty())
+        return true;
+    const std::string head = "长期记忆，用户 " + std::to_string(user_id) + "：";
+    const std::optional<MemoryWriteCounts> counts = store.apply(allowed);
+    if (!counts)
+    {
+        LOG_ERROR(head + "失败 " + std::to_string(allowed.size()) + " 条，整批都没写进去");
+        return false;
+    }
+    LOG_INFO(head + "写入 " + std::to_string(counts->written) + " 条，忘掉 " + std::to_string(counts->forgotten) +
+             " 条，要忘但没找到 " + std::to_string(counts->notFound) + " 条，说得比现在的早、没改 " +
+             std::to_string(counts->unchanged) + " 条");
+    return true;
 }
 
 bool MemoryService::replayDue(const std::string &modelName)
@@ -640,43 +669,78 @@ bool MemoryService::replayDue(const std::string &modelName)
     if (backlog == nullptr)
         return false;
     std::optional<LearningBacklogEntry> entry;
+    ExtractionRequest request;
     {
         std::lock_guard<std::mutex> undoing(undoMutex);
+        dropVoidBacklog();
         entry = backlog->due(kBacklogKind);
-        if (!entry)
+        if (!entry || voidBacklog.count(entry->id) != 0)
             return false;
+        request = storedRequest(*entry);
+        if (const auto kept = keptAnswers.find(entry->id); kept != keptAnswers.end())
+            request.answer = kept->second;
         std::lock_guard<std::mutex> lock(queueMutex);
         if (stopping)
             return false;
         extracting = Extracting{entry->owner, {}, entry->id};
     }
     const uint64_t user_id = entry->owner;
-    const ExtractionRequest request = storedRequest(*entry); // 原样重发存下的那份（ADR-037）
-    const ExtractionOutcome outcome = send(user_id, request, modelName);
+    const bool answered = !request.answer.empty();
+    const ExtractionOutcome outcome =
+        answered ? ExtractionOutcome{ExtractionOutcome::Status::Done,
+                                     MemoryExtractor::readAnswer(user_id, request, request.answer), request.answer}
+                 : send(user_id, request, modelName); // 原样重发存下的那份（ADR-037）
 
     std::lock_guard<std::mutex> undoing(undoMutex);
     const bool counts = finishExtracting();
     if (outcome.status == ExtractionOutcome::Status::Cancelled)
         return false;
-    const std::string head = "长期记忆提取：积压 #" + std::to_string(entry->id) + "（用户 " + std::to_string(user_id) + "）";
     if (outcome.status == ExtractionOutcome::Status::Failed)
     {
-        const LearningBacklogEntry after = backlog->failedAgain(entry->id);
-        if (after.id != 0)
-            LOG_WARNING(head + "重发没成（连续第 " + std::to_string(after.failures) + " 次），" +
-                        (after.retryAfter != 0 ? std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) +
-                                                     " 分钟后再试"
-                                               : std::string("重试用完，等模型恢复后再补；存满 7 天丢弃")));
+        retryLater(*entry, "重发没成");
         return false;
     }
-    if (counts)
+    if (!answered)
+        backlog->recovered(); // 只补写、没问模型的那次说明不了模型恢复了
+    if (!counts)
+        return true;
+    // 写进去了才删原件。没删成就只留一份空的回答：下次只补删，不重问、不重写
+    const bool written = applyMutations(user_id, outcome.mutations);
+    if (!written || !backlog->done(entry->id))
     {
-        applyMutations(user_id, outcome.mutations);
-        backlog->done(entry->id);
-        LOG_INFO(head + "补上了");
+        keepAnswer(*entry, request, written ? R"({"memories":[]})" : outcome.answer);
+        retryLater(*entry, written ? "补上了，但没从积压里删掉" : "的结果没写进库");
+        return false;
     }
-    backlog->recovered();
+    keptAnswers.erase(entry->id);
+    LOG_INFO("长期记忆提取：积压 #" + std::to_string(entry->id) + "（用户 " + std::to_string(user_id) + "）补上了");
     return true;
+}
+
+void MemoryService::retryLater(const LearningBacklogEntry &entry, const std::string &what)
+{
+    const LearningBacklogEntry after = backlog->failedAgain(entry.id);
+    if (after.id != 0)
+        LOG_WARNING("长期记忆提取：积压 #" + std::to_string(entry.id) + "（用户 " + std::to_string(entry.owner) + "）" +
+                    what + "（连续第 " + std::to_string(after.failures) + " 次），" +
+                    (after.retryAfter != 0 ? std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) +
+                                                 " 分钟后再试"
+                                           : std::string("重试用完，等模型恢复后再补；存满 7 天丢弃")));
+}
+
+void MemoryService::keepAnswer(const LearningBacklogEntry &entry, ExtractionRequest request, const std::string &answer)
+{
+    request.answer = answer;
+    if (backlog->updateContext(entry.id, backlogContext(request)))
+        keptAnswers.erase(entry.id);
+    else
+        keptAnswers[entry.id] = answer; // 库还写不进去：先记在进程里，免得每次都再问一遍模型
+}
+
+void MemoryService::dropVoidBacklog()
+{
+    for (auto id = voidBacklog.begin(); id != voidBacklog.end();)
+        id = backlog->done(*id) ? voidBacklog.erase(id) : std::next(id);
 }
 
 bool MemoryService::stillExtracting()
@@ -736,11 +800,11 @@ std::vector<std::string> MemoryService::predicatesInUse(uint64_t owner, const st
     return store.predicatesInUse(owner, subjectPrefix, predicatePrefix);
 }
 
-std::size_t MemoryService::clearSubject(uint64_t owner, const std::string &subjectKey)
+std::optional<std::size_t> MemoryService::clearSubject(uint64_t owner, const std::string &subjectKey)
 {
     if (!storeOpen)
-        return 0;
-    const std::size_t removed = store.clearSubject(owner, subjectKey);
+        return std::nullopt;
+    const std::optional<std::size_t> removed = store.clearSubject(owner, subjectKey);
     ++cardGen;
     return removed;
 }

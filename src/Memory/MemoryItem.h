@@ -66,13 +66,6 @@ struct SourceSpan
     std::string origin;
 };
 
-// 同一件事有两种说法时，哪一种算现在的
-enum class CurrentValueRule
-{
-    LastWritten,  // 后写进来的
-    NewestSource, // 来源行号大的：早说的话晚写进来时，不改现在的值
-};
-
 struct MemoryMutation
 {
     std::string action;
@@ -97,6 +90,8 @@ struct ExtractionContext
 {
     std::vector<KnownSubject> subjects;
     std::vector<KnownMemory> related;
+    // related 里最晚的来源行号（借来的不算）：撤回到它之前，这份参考里就有被撤回的内容
+    int64_t latest_source_id = 0;
 };
 
 // 写入质量的规则常量（S3c，ADR-038）

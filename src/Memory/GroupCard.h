@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -63,8 +64,8 @@ struct GroupCardBackend
     std::function<std::vector<SubjectSlot>(const std::string &subjectKey, const std::string &prefix)> slots;
     // 写一项（write.value 为空 = 清掉）
     std::function<bool(const SubjectSlotWrite &write)> set;
-    // 删掉一个主体的全部事实与历史；返回删掉的项数
-    std::function<std::size_t(const std::string &subjectKey)> clear;
+    // 删掉一个主体的全部事实与历史；返回删掉的项数，没删成返回空
+    std::function<std::optional<std::size_t>(const std::string &subjectKey)> clear;
     // 记忆库里卡片可能变了的代数（与人物卡共用）；缓存据此失效
     std::function<std::uint64_t()> generation;
     // 所有群的群卡用过的项名（谓词，带前缀），按用过的群数从多到少（S3c）；可空 = 不列别的群的项名
@@ -77,6 +78,7 @@ public:
     struct WriteResult
     {
         bool ok = false;
+        bool storageFailed = false;      // 没写上是因为库没写成，再写一次可能就成；为假则是内容不合规矩
         std::string error;               // 给模型看的一句中文原因
         std::vector<GroupCardItem> card; // 写完之后的卡
     };
@@ -89,8 +91,8 @@ public:
     std::vector<GroupCardItem> load(std::uint64_t groupId);
     // 写一项：attribute 去首尾空白后不能为空；value 去首尾空白后为空 = 清掉这一项
     WriteResult write(std::uint64_t groupId, const std::string &attribute, const std::string &value);
-    // 删掉这个群的整张卡（连同历史）；返回删掉的项数
-    std::size_t clear(std::uint64_t groupId);
+    // 删掉这个群的整张卡（连同历史）；返回删掉的项数，没删成返回空
+    std::optional<std::size_t> clear(std::uint64_t groupId);
 
     // 群聊里带上的一段：标题行 + 每项一行；卡是空的、未启用返回空串
     std::string section(std::uint64_t groupId);

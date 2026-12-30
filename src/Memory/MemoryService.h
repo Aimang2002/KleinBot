@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -36,7 +37,6 @@ struct MemoryHandling
     // 提取一批对话之前，列给模型参考的已有记忆里，来自 origin 的这一批看得到哪些；没给 = 都看得到。
     // 模型会把参考到的内容写进这一批的结果，结果却记成这一批的来源，所以要由调用方限定
     std::function<RecallReach(const std::string &origin)> knownTo;
-    CurrentValueRule currentValue = CurrentValueRule::LastWritten;
 };
 
 class MemoryService
@@ -80,7 +80,8 @@ public:
     std::string recallForMessage(uint64_t user_id, const std::string &text,
                                  int64_t currentMessageId = 0, RecallTrace *trace = nullptr,
                                  const RecallReach &reach = {});
-    void clearUser(uint64_t user_id);
+    // 这个人的长期记忆与没补上的积压一起删；有一样没删成返回假
+    bool clearUser(uint64_t user_id);
     // 撤回这个人来源号 ≥ firstSourceId 的轮次；0 = 被撤回的都没落库。没落库的轮次分不清先后，每次撤回都一并去掉。
     // 和被撤回的混在一批里的其余轮次重新排队提取
     void removeBySourceFrom(uint64_t user_id, int64_t firstSourceId);
@@ -100,7 +101,7 @@ public:
     std::vector<SubjectSlot> subjectSlots(uint64_t owner, const std::string &subjectKey,
                                           const std::string &predicatePrefix);
     bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
-    std::size_t clearSubject(uint64_t owner, const std::string &subjectKey);
+    std::optional<std::size_t> clearSubject(uint64_t owner, const std::string &subjectKey);
     // 见 MemoryStore::predicatesInUse（群卡的跨群项名，S3c）；记忆库不可用时为空
     std::vector<std::string> predicatesInUse(uint64_t owner, const std::string &subjectPrefix,
                                              const std::string &predicatePrefix);
@@ -130,6 +131,7 @@ private:
         uint64_t user_id = 0;
         std::vector<MemoryTurn> turns; // 重发积压时为空
         int64_t backlogId = 0;         // 0 = 不是重发积压
+        int64_t knownSourceId = 0;     // 同 ExtractionRequest::knownSourceId
     };
 
     std::string recallWith(const MemoryOptions &options, uint64_t user_id,
@@ -144,10 +146,18 @@ private:
     void processBatch(uint64_t user_id, const std::vector<MemoryTurn> &turns, const std::string &modelName);
     // 按顺序换模型发一次（组合根的顺序，没给就只用 memory.model）
     ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const std::string &modelName);
-    void applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations);
-    void storeInBacklog(uint64_t user_id, const ExtractionRequest &request);
-    // 原样重发一条到点的学习积压（ADR-037）；补上了返回真
+    // 一批要么都写进去，要么都没写（返回假）
+    bool applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations);
+    // reason 写进日志：为什么存进来
+    void storeInBacklog(uint64_t user_id, const ExtractionRequest &request, const std::string &reason);
+    // 补一条到点的学习积压（ADR-037）：模型没回过的原样重发，回过、只是没写进库的只补写；补上了返回真
     bool replayDue(const std::string &modelName);
+    // 重发、补写又没成：按重试规则排下一次
+    void retryLater(const LearningBacklogEntry &entry, const std::string &what);
+    // 模型回了却没写进库：把回答和请求存在一起，下次只补写
+    void keepAnswer(const LearningBacklogEntry &entry, ExtractionRequest request, const std::string &answer);
+    // 该删没删成的积压再删一次
+    void dropVoidBacklog();
     // 正在提取的还作不作数（撤回与重置会让它作废）
     bool stillExtracting();
     // 同上，并且从此不再有正在提取的
@@ -175,6 +185,9 @@ private:
     // 撤回、重置与后台线程的“写请求”“收结果”互斥：撤回做完之后，不会再有它之前的内容写进请求、记忆库或积压。
     // 等模型回复时不持有。锁的顺序：会话服务的锁 → undoMutex → queueMutex；各个库自己的锁在最里面
     std::mutex undoMutex;
+    // 下面两样由 undoMutex 保护，只在库写不进去的那段时间里有东西
+    std::set<int64_t> voidBacklog;                        // 含有被撤回的内容、却没删成的积压：不再重发
+    std::unordered_map<int64_t, std::string> keptAnswers; // 积压编号 → 模型的回答，没能和请求存在一起的
     std::mutex queueMutex; // 保护 pending、extracting、stopping；持有时不碰数据库
     std::condition_variable queueChanged;
     const MemoryHandling handling;

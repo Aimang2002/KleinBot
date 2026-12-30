@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "Asset/ImageAssetStore.h"
+#include "Command/ResetContextCommand.h"
 #include "Memory/MemoryService.h"
 #include "MessageFixture.h"
 #include "Persistence/LearningBacklog.h"
@@ -795,13 +796,13 @@ TEST(UndoKeepsLearningTest, HistoryBehindAKeptFactIsWithdrawnAndItsBatchExtracte
         fact.source_start_id = 3;
         fact.source_end_id = 4;
         fact.origin = kThere;
-        seed.upsert(fact, CurrentValueRule::NewestSource);
+        seed.upsert(fact);
         fact.canonical_text = "最喜欢山海棋";
         fact.value_text = "山海棋";
         fact.source_start_id = 1;
         fact.source_end_id = 6;
         fact.origin = kHere;
-        seed.upsert(fact, CurrentValueRule::NewestSource);
+        seed.upsert(fact);
     }
     world.start();
     world.undo();
@@ -812,4 +813,35 @@ TEST(UndoKeepsLearningTest, HistoryBehindAKeptFactIsWithdrawnAndItsBatchExtracte
     EXPECT_TRUE(contains(sent[0], "这边第一句")) << sent[0];
     EXPECT_FALSE(contains(sent[0], "山海棋")) << sent[0];
     EXPECT_FALSE(contains(sent[0], "要撤回的")) << sent[0];
+}
+
+// ---------- 彻底重置 ----------
+
+// 有一样没删成就照实说，不说“全部删除”；库好了再发一次就清干净
+TEST(ResetContextTest, SaysSoWhenSomethingWasNotDeleted)
+{
+    for (const std::string table : {"conversations", "memories", "memory_fact_history", "learning_backlog", "image_assets"})
+    {
+        UndoWorld world(1);
+        world.start();
+        world.say("第一句");
+        ASSERT_TRUE(world.waitForMemory(1));
+        world.backlog.store(MemoryService::kBacklogKind, kUser, "系统", "存下的请求", "{}");
+        runSql(world.dbPath, "INSERT INTO memory_fact_history (user_id, memory_key, subject_key, predicate, value_text,"
+                             " memory_type, canonical_text, search_text, status, created_at)"
+                             " VALUES (10,'k','user:self','city','甲城','profile','甲城','甲城','active',1);"
+                             "INSERT INTO image_assets (asset_id, user_id, source, local_path, mime_type, created_at)"
+                             " VALUES ('a',10,'user','/none','image/png',1);");
+        runSql(world.dbPath, "CREATE TRIGGER broken BEFORE DELETE ON " + table +
+                                 " BEGIN SELECT RAISE(ABORT, '测试：删不掉'); END;");
+        ResetContextCommand command(world.session);
+        const InboundMessage message{};
+        const CommandContext context{kUser, 0, "private", message};
+        const auto said = [&] { return std::get<TextMessage>(command.execute(context).payload).content; };
+        EXPECT_EQ(said(), "没清干净，有一部分旧内容还在。请稍后再发一次。") << table;
+        EXPECT_FALSE(runSql(world.dbPath, "SELECT 1 FROM " + table + ";").empty()) << table;
+        runSql(world.dbPath, "DROP TRIGGER broken;");
+        EXPECT_EQ(said(), "上下文已彻底重置，对话、长期记忆与图片资源全部删除。") << table;
+        EXPECT_TRUE(runSql(world.dbPath, "SELECT 1 FROM " + table + ";").empty()) << table;
+    }
 }

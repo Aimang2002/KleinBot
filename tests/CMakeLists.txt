@@ -22,6 +22,7 @@ add_executable(kleinbot_tests
     EngagementTests.cpp
     EngagementTurnTests.cpp
     EventRoutingTests.cpp
+    FactIdentityTests.cpp
     FactsCardTests.cpp
     FsUtilTests.cpp
     GlanceTests.cpp

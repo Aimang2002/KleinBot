@@ -46,7 +46,7 @@ public:
     std::string readBase64(const ImageAsset &asset) const;
     void attachToConversation(uint64_t user_id, const std::string &asset_id, int64_t message_id);
 
-    void clearUser(uint64_t user_id);
+    bool clearUser(uint64_t user_id); // 没删成返回 false，图片文件也不动
     void removeByConversationFrom(uint64_t user_id, int64_t first_message_id);
 
     // 短时缓冲清理（群实例用）：删除 created_at < now-ttlSeconds 的行，以及每个 owner

@@ -47,7 +47,7 @@ SubjectSlotWrite slotWrite(std::uint64_t groupId, const std::string &attribute, 
     write.subjectType = "group";
     write.subjectName = write.subjectKey; // 只进实体表，不渲染给她看
     write.predicate = kPredicatePrefix + attribute;
-    // 属主 0 下所有群共用一个命名空间：memory_key 带上群号才唯一（清掉一项时按它找）
+    // 属主 0 下所有群共用一个命名空间：memory_key 带上群号才唯一
     write.memoryKey = write.subjectKey + "|" + write.predicate;
     write.value = value;
     write.canonicalText = value.empty() ? std::string() : attribute + "：" + value;
@@ -156,6 +156,7 @@ GroupCards::WriteResult GroupCards::write(std::uint64_t groupId, const std::stri
     }
     if (!backend.set(slotWrite(groupId, attribute, value)))
     {
+        result.storageFailed = true;
         result.error = "群卡没写上";
         return result;
     }
@@ -169,11 +170,11 @@ GroupCards::WriteResult GroupCards::write(std::uint64_t groupId, const std::stri
     return result;
 }
 
-std::size_t GroupCards::clear(std::uint64_t groupId)
+std::optional<std::size_t> GroupCards::clear(std::uint64_t groupId)
 {
     if (groupId == 0 || !backend.clear || !(backend.enabled && backend.enabled()))
         return 0;
-    const std::size_t removed = backend.clear(subjectOf(groupId));
+    const std::optional<std::size_t> removed = backend.clear(subjectOf(groupId));
     std::lock_guard<std::mutex> lock(mutex);
     cache.erase(groupId);
     return removed;

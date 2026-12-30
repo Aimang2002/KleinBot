@@ -89,6 +89,5 @@ MemoryHandling splitMemoryHandling(ConversationKindOf kindOf)
     handling.batching = MemoryBatching::PerConversation;
     handling.knownTo = [kindOf = std::move(kindOf)](const std::string &origin)
     { return isGroup(kindOf, origin) ? groupsOnly(kindOf) : RecallReach{}; };
-    handling.currentValue = CurrentValueRule::NewestSource;
     return handling;
 }

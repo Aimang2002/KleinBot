@@ -443,8 +443,6 @@ TEST(MemoryOriginStoreTest, ValueConfirmedElsewhereSurvivesTheUndoOfItsFirstMent
 
 namespace
 {
-constexpr CurrentValueRule kNewest = CurrentValueRule::NewestSource;
-
 // 这一项事实的历史，按先后：值|从|到|状态
 Lines factHistory(const std::string &path)
 {
@@ -453,28 +451,20 @@ Lines factHistory(const std::string &path)
 }
 } // namespace
 
-// 早说的话晚写进来：给了规则就只进历史；没给还是后写的算现在的
+// 早说的话晚写进来：只进历史，不改现在的值
 TEST(CurrentValueTest, OlderStatementArrivingLateOnlyEntersHistory)
 {
-    for (const CurrentValueRule rule : {kNewest, CurrentValueRule::LastWritten})
-    {
-        const bool newestWins = rule == kNewest;
-        CoalesceTemporaryDirectory directory;
-        const std::string path = directory.path() + "/memory.db";
-        MemoryStore store(path);
-        store.upsert(favoriteGame("云上牌", 20, 21, kThere), rule);
-        store.upsert(favoriteGame("山海棋", 5, 5, kHere, true), rule);
+    CoalesceTemporaryDirectory directory;
+    const std::string path = directory.path() + "/memory.db";
+    MemoryStore store(path);
+    store.upsert(favoriteGame("云上牌", 20, 21, kThere));
+    store.upsert(favoriteGame("山海棋", 5, 5, kHere, true));
 
-        EXPECT_EQ(values(games(store, "current")), Lines{newestWins ? "云上牌" : "山海棋"});
-        EXPECT_EQ(runSql(path, "SELECT canonical_text, origin FROM memories;"),
-                  Lines{newestWins ? "用户最喜欢的游戏是云上牌|" + kThere : "用户最喜欢的游戏是山海棋|" + kHere});
-        if (newestWins)
-        {
-            EXPECT_EQ(factHistory(path), (Lines{"山海棋|5|20|superseded", "云上牌|20|NULL|active"}));
-            EXPECT_EQ(runSql(path, "SELECT origin, has_source_rows FROM memory_fact_history WHERE value_text='山海棋';"),
-                      Lines{kHere + "|0"});
-        }
-    }
+    EXPECT_EQ(values(games(store, "current")), Lines{"云上牌"});
+    EXPECT_EQ(runSql(path, "SELECT canonical_text, origin FROM memories;"), Lines{"用户最喜欢的游戏是云上牌|" + kThere});
+    EXPECT_EQ(factHistory(path), (Lines{"山海棋|5|20|superseded", "云上牌|20|NULL|active"}));
+    EXPECT_EQ(runSql(path, "SELECT origin, has_source_rows FROM memory_fact_history WHERE value_text='山海棋';"),
+              Lines{kHere + "|0"});
 }
 
 TEST(CurrentValueTest, LateStatementTakesItsPlaceBetweenItsNeighbours)
@@ -482,9 +472,9 @@ TEST(CurrentValueTest, LateStatementTakesItsPlaceBetweenItsNeighbours)
     CoalesceTemporaryDirectory directory;
     const std::string path = directory.path() + "/memory.db";
     MemoryStore store(path);
-    store.upsert(favoriteGame("山海棋", 1, 2, kThere), kNewest);
-    store.upsert(favoriteGame("云上牌", 20, 21, kThere), kNewest);
-    store.upsert(favoriteGame("石子棋", 10, 10, kHere, true), kNewest);
+    store.upsert(favoriteGame("山海棋", 1, 2, kThere));
+    store.upsert(favoriteGame("云上牌", 20, 21, kThere));
+    store.upsert(favoriteGame("石子棋", 10, 10, kHere, true));
 
     EXPECT_EQ(factHistory(path),
               (Lines{"山海棋|1|10|superseded", "石子棋|10|20|superseded", "云上牌|20|NULL|active"}));
@@ -500,9 +490,9 @@ TEST(CurrentValueTest, LateStatementBetweenTwoMentionsOfTheCurrentValue)
     CoalesceTemporaryDirectory directory;
     const std::string path = directory.path() + "/memory.db";
     MemoryStore store(path);
-    store.upsert(favoriteGame("云上牌", 3, 4, kThere), kNewest);
-    store.upsert(favoriteGame("云上牌", 10, 11, kThere), kNewest);
-    store.upsert(favoriteGame("山海棋", 5, 5, kHere, true), kNewest);
+    store.upsert(favoriteGame("云上牌", 3, 4, kThere));
+    store.upsert(favoriteGame("云上牌", 10, 11, kThere));
+    store.upsert(favoriteGame("山海棋", 5, 5, kHere, true));
 
     EXPECT_EQ(factHistory(path),
               (Lines{"云上牌|3|5|superseded", "山海棋|5|10|superseded", "云上牌|10|NULL|active"}));
@@ -515,8 +505,8 @@ TEST(CurrentValueTest, RepeatingAnAdjacentValueIsNotANewVersion)
     CoalesceTemporaryDirectory directory;
     const std::string path = directory.path() + "/memory.db";
     MemoryStore store(path);
-    store.upsert(favoriteGame("云上牌", 20, 21, kThere), kNewest);
-    store.upsert(favoriteGame("云上牌", 5, 5, kHere, true), kNewest);
+    store.upsert(favoriteGame("云上牌", 20, 21, kThere));
+    store.upsert(favoriteGame("云上牌", 5, 5, kHere, true));
 
     EXPECT_EQ(factHistory(path), Lines{"云上牌|20|NULL|active"});
     EXPECT_EQ(games(store, "current")[0].source_start_id, 20);
@@ -527,8 +517,8 @@ TEST(CurrentValueTest, EqualNumbersFallBackToWritingOrder)
 {
     CoalesceTemporaryDirectory directory;
     MemoryStore store(directory.path() + "/memory.db");
-    store.upsert(favoriteGame("山海棋", 7, 7, kHere, true), kNewest);
-    store.upsert(favoriteGame("云上牌", 7, 7, kHere, true), kNewest);
+    store.upsert(favoriteGame("山海棋", 7, 7, kHere, true));
+    store.upsert(favoriteGame("云上牌", 7, 7, kHere, true));
 
     EXPECT_EQ(values(games(store, "current")), Lines{"云上牌"});
 }
@@ -538,18 +528,17 @@ TEST(CurrentValueTest, LateForgetRequestLeavesNewerStatementsAlone)
 {
     CoalesceTemporaryDirectory directory;
     MemoryStore store(directory.path() + "/memory.db");
-    const std::string key = "preference.favorite_game";
-    store.upsert(favoriteGame("云上牌", 20, 21, kThere), kNewest);
+    store.upsert(favoriteGame("云上牌", 20, 21, kThere));
 
-    store.deactivate(kUser, key, 5);
+    EXPECT_EQ(store.forget(favoriteGame("", 5, 6, kThere)), MemoryWriteResult::NotFound);
     EXPECT_EQ(values(games(store, "current")), Lines{"云上牌"});
     EXPECT_EQ(store.search(kUser, {"云上牌"}, 5).size(), 1U);
 
-    store.deactivate(kUser, key, 22);
+    EXPECT_EQ(store.forget(favoriteGame("", 22, 23, kThere)), MemoryWriteResult::Forgotten);
     EXPECT_TRUE(games(store, "current").empty());
-    store.upsert(favoriteGame("云上牌", 23, 24, kThere), kNewest);
-    store.deactivate(kUser, key);
-    EXPECT_TRUE(games(store, "current").empty()) << "不给行号就照旧直接撤";
+    store.upsert(favoriteGame("云上牌", 24, 25, kThere));
+    store.forget(favoriteGame("", 0, 0, kThere));
+    EXPECT_TRUE(games(store, "current").empty()) << "没有行号就分不清先后，按刚说的算";
 }
 
 namespace
@@ -569,7 +558,8 @@ std::string extractionInput(MemoryHandling handling, const std::string &origin)
 {
     ServiceHarness harness(1);
     {
-        MemoryStore seed(harness.dbPath);
+        // 主体按更新时间排：两条种子跨了一秒，列出来的顺序就会变
+        MemoryStore seed(harness.dbPath, [] { return std::int64_t{1700000000}; });
         MemoryItem trip = favoriteGame("海边", 1, 2, kHere);
         trip.memory_key = "person:lan.city";
         trip.canonical_text = "阿岚住在海边";
@@ -612,7 +602,7 @@ TEST(MemoryReferenceTest, BatchFromAGroupIsNotShownWhatWasSaidInPrivate)
     EXPECT_EQ(extractionInput(MemoryHandling{}, kHere), fromPrivate);
 }
 
-// 两个会话各攒各的，先说的那批可能后提取：开着时不盖掉后说的
+// 先说的那批可能后提取：不盖掉后说的，会话拆分开没开都一样
 TEST(CurrentValueTest, BatchExtractedLateDoesNotReplaceWhatWasSaidLater)
 {
     const auto gameNamed = [](const std::string &name)
@@ -631,8 +621,7 @@ TEST(CurrentValueTest, BatchExtractedLateDoesNotReplaceWhatWasSaidLater)
         ASSERT_TRUE(ServiceHarness::waitUntil(
             [&] { return runSql(harness.dbPath, "SELECT id FROM memory_fact_history;").size() == 2; }));
 
-        EXPECT_EQ(runSql(harness.dbPath, "SELECT value_text FROM memory_current_facts;"),
-                  Lines{split ? "云上牌" : "山海棋"});
+        EXPECT_EQ(runSql(harness.dbPath, "SELECT value_text FROM memory_current_facts;"), Lines{"云上牌"});
     }
 }
 

@@ -434,22 +434,24 @@ std::optional<time_t> ConversationStore::lastTimestamp(uint64_t user_id, const s
     return timestamp;
 }
 
-void ConversationStore::clearUser(uint64_t user_id)
+bool ConversationStore::clearUser(uint64_t user_id)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (!db)
-        return;
+        return false;
     const char *sql = "DELETE FROM conversations WHERE user_id=?;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
         LOG_ERROR("clearUser prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return;
+        return false;
     }
     sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-    if (sqlite3_step(stmt) != SQLITE_DONE)
+    const bool cleared = sqlite3_step(stmt) == SQLITE_DONE;
+    if (!cleared)
         LOG_ERROR("clearUser step 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(stmt);
+    return cleared;
 }
 
 bool ConversationStore::removeFrom(uint64_t user_id, int64_t firstId)

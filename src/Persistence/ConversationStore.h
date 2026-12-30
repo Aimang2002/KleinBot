@@ -71,7 +71,7 @@ public:
     std::optional<time_t> lastTimestamp(uint64_t user_id, const std::string &origin);
 
     // 删除某用户全部对话（配合 resetChat）
-    void clearUser(uint64_t user_id);
+    bool clearUser(uint64_t user_id); // 没删成返回 false
 
     // 删除某用户 id >= firstId 的行（配合 removePreviousContext）；没删成返回 false，一行都不会少
     bool removeFrom(uint64_t user_id, int64_t firstId);

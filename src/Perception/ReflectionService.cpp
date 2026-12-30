@@ -51,21 +51,13 @@ enum class CardWrite
     Failed    // 库没写进去：值得再写
 };
 
-// 记忆库写失败时 GroupCards 未必报错，所以写完看卡上是不是真有这一项。
-// kStorageError 是 GroupCards::write 在后端报失败时给的那一句，它没有别的办法和形状不合格区分
 CardWrite writeCardItem(GroupCards &cards, std::uint64_t groupId, const ReflectionGroupFact &fact, std::string &error)
 {
-    static const char *const kStorageError = "群卡没写上";
     const GroupCards::WriteResult written = cards.write(groupId, fact.attribute, fact.value);
     error = written.error;
-    if (!written.ok)
-        return error == kStorageError ? CardWrite::Failed : CardWrite::Rejected;
-    const std::string attribute = utils::trim(fact.attribute);
-    const std::string value = utils::trim(fact.value);
-    const auto item = std::find_if(written.card.begin(), written.card.end(),
-                                   [&attribute](const GroupCardItem &each) { return each.attribute == attribute; });
-    const std::string stored = item == written.card.end() ? std::string() : item->value;
-    return stored == value ? CardWrite::Written : CardWrite::Failed;
+    if (written.ok)
+        return CardWrite::Written;
+    return written.storageFailed ? CardWrite::Failed : CardWrite::Rejected;
 }
 
 bool spokenExecution(const ExecutionRecord &execution)
@@ -784,7 +776,7 @@ GroupForgetResult ReflectionService::forgetGroup(std::uint64_t groupId)
                                  result.backlog =
                                      backlog != nullptr ? backlog->clearOwner(kBacklogKind, groupId) : 0;
                                  result.cardOff = groupCards != nullptr && !groupCards->enabled();
-                                 result.card = groupCards != nullptr ? forgetGroupCard(groupId) : 0;
+                                 result.card = groupCards != nullptr ? groupCards->clear(groupId) : 0;
                                  return result;
                              });
 }
@@ -797,15 +789,6 @@ std::optional<std::size_t> ReflectionService::forgetKnowledge(std::uint64_t grou
     progress.cursorDecision.clear();
     const std::optional<std::size_t> removed = ledger.forgetGroup(groupId, progressRow(groupId, progress));
     rememberProgress(groupId, progress, removed.has_value());
-    return removed;
-}
-
-// GroupCards::clear 不报失败：删完再读一次，还读得到就是没删成
-std::optional<std::size_t> ReflectionService::forgetGroupCard(std::uint64_t groupId)
-{
-    const std::size_t removed = groupCards->clear(groupId);
-    if (!groupCards->load(groupId).empty())
-        return std::nullopt;
     return removed;
 }
 

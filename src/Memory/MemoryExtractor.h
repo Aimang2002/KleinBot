@@ -26,6 +26,7 @@ struct ExtractionOutcome
     };
     Status status = Status::Failed;
     std::vector<MemoryMutation> mutations;
+    std::string answer; // 模型回的原文：结果没写进库时留着，再写不用再问
 };
 
 // 一次提取发给模型的东西：system 与 user 提示词，加上结果要记的来源（来源不发给模型）。换过的模型都没成时
@@ -39,6 +40,8 @@ struct ExtractionRequest
     std::string origin;        // 整批来自同一个会话才有值，混着的为空
     bool hasSourceRows = true; // 整批每一轮都有原文行才为真
     bool hasUnsavedTurns = false; // 有没落库的轮次：它不在上面的行号范围里，撤回时要另外认出来
+    std::int64_t knownSourceId = 0; // 列给模型参考的已有记忆里最晚的来源行号，同 ExtractionContext::latest_source_id
+    std::string answer; // 不为空 = 模型已经回了，只是没写进库
 };
 
 // 这些轮次都来自同一个会话时返回它，混着的返回空
@@ -65,6 +68,9 @@ public:
                                    const ExtractionContext &known = {}) const;
     // 按顺序换模型（ADR-037）发一次请求并解析：chain 依次试，首选没成或超时就改用下一个；都没成或 chain 为空算没成
     ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const EndpointChain &chain);
+    // 从模型的回答里读出要写的；读不出来就是没有
+    static std::vector<MemoryMutation> readAnswer(uint64_t user_id, const ExtractionRequest &request,
+                                                  const std::string &answer);
     // 只有一个模型名时的顺序：注册了就是它自己；没注册记 ERROR、返回空
     EndpointChain singleModel(const std::string &modelName) const;
     // buildRequest + send；没有对话时什么都不调

@@ -149,7 +149,7 @@ void UserSessionService::startNewTopicUnlock(const uint64_t user_id, Person &per
     person.context_digest.clear();
 }
 
-void UserSessionService::resetContext(const uint64_t user_id)
+bool UserSessionService::resetContext(const uint64_t user_id)
 {
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
@@ -159,16 +159,17 @@ void UserSessionService::resetContext(const uint64_t user_id)
     user->second.user_chatHistory.clear();
     user->second.history_anchor = 0;
     user->second.context_digest.clear();
-    this->store.clearUser(user_id); // 同步清库
+    bool cleared = this->store.clearUser(user_id); // 同步清库
     this->store.setContextStartId(user_id, 0);
     if (this->memoryService != nullptr)
-        this->memoryService->clearUser(user_id);
+        cleared = this->memoryService->clearUser(user_id) && cleared;
     if (this->imageAssetStore != nullptr)
-        this->imageAssetStore->clearUser(user_id);
+        cleared = this->imageAssetStore->clearUser(user_id) && cleared;
     // 人格回归手动人格/soul.md 原文；手动人格保留（#设置人格 的明确意志）
     user->second.system_prompt = this->store.loadPersona(user_id);
     if (user->second.system_prompt.empty())
         user->second.system_prompt = this->loadSoulFallback(*bot);
+    return cleared;
 }
 
 std::string UserSessionService::resolveModelNameUnlock(uint64_t user_id, Person &person,

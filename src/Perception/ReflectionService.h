@@ -319,7 +319,6 @@ private:
                        const ReflectionProgress &scanned, std::int64_t now, ReflectionReport &report);
     static void dropForgotten(std::uint64_t groupId, ReflectionReport &report);
     std::optional<std::size_t> forgetKnowledge(std::uint64_t groupId);
-    std::optional<std::size_t> forgetGroupCard(std::uint64_t groupId);
     static std::string contextJson(const Prepared &prepared);
     static bool fromContextJson(const std::string &text, Prepared &prepared);
     bool isQueued(std::uint64_t groupId) const; // 已排队或正在回想

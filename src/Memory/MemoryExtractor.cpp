@@ -58,7 +58,7 @@ ExtractionOutcome MemoryExtractor::extract(uint64_t user_id, const std::vector<M
                                            const EndpointChain &chain)
 {
     if (turns.empty())
-        return {ExtractionOutcome::Status::Done, {}};
+        return {ExtractionOutcome::Status::Done, {}, {}};
     return send(user_id, buildRequest(user_id, turns), chain);
 }
 
@@ -87,6 +87,7 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
     request.origin = commonOrigin(turns);
     request.hasSourceRows = hasSourceRows;
     request.hasUnsavedTurns = hasUnsavedTurns;
+    request.knownSourceId = known.latest_source_id;
     request.systemPrompt =
         "你是长期记忆提取器。只提取未来对话仍可能有价值、且能从原文直接确认的信息。"
         "允许类型：profile、preference、relationship、event、state、decision、task、technical。"
@@ -131,7 +132,7 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
                                         const EndpointChain &chain)
 {
     if (chain.empty())
-        return {ExtractionOutcome::Status::Failed, {}};
+        return {ExtractionOutcome::Status::Failed, {}, {}};
     ChatRequest request;
     request.temperature = 0.1;
     request.max_tokens = 1600;
@@ -139,27 +140,30 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
     request.conversation_id = conversationIdOf(ConversationKind::Direct, user_id);
     request.system_prompt = extraction.systemPrompt;
     request.history.push_back({"user", extraction.userPrompt});
-    const int64_t sourceStartId = extraction.sourceStartId;
-    const int64_t sourceEndId = extraction.sourceEndId;
 
     const FailoverResult result = requestInOrder(chain, kPurpose,
                                                  [this, &request](const ModelEndpointOptions &endpoint)
                                                  { return requester(endpoint, request); });
     const ChatResponse &response = result.response;
     if (response.cancelled)
-        return {ExtractionOutcome::Status::Cancelled, {}};
+        return {ExtractionOutcome::Status::Cancelled, {}, {}};
     if (response.code != 200 || response.content.empty())
     {
         LOG_WARNING("长期记忆提取失败，模型返回码：" + std::to_string(response.code));
-        return {ExtractionOutcome::Status::Failed, {}};
+        return {ExtractionOutcome::Status::Failed, {}, {}};
     }
+    return {ExtractionOutcome::Status::Done, readAnswer(user_id, extraction, response.content), response.content};
+}
 
+std::vector<MemoryMutation> MemoryExtractor::readAnswer(uint64_t user_id, const ExtractionRequest &extraction,
+                                                        const std::string &answer)
+{
     std::vector<MemoryMutation> mutations;
     try
     {
-        nlohmann::json root = nlohmann::json::parse(jsonPayload(response.content));
+        nlohmann::json root = nlohmann::json::parse(jsonPayload(answer));
         if (!root.contains("memories") || !root["memories"].is_array())
-            return {ExtractionOutcome::Status::Done, std::move(mutations)};
+            return mutations;
 
         for (const auto &entry : root["memories"])
         {
@@ -187,18 +191,16 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
             }
             mutation.item.importance = clampScore(json_read::valueOr(entry, "importance", 0.5));
             mutation.item.confidence = clampScore(json_read::valueOr(entry, "confidence", 0.5));
-            mutation.item.source_start_id = sourceStartId;
-            mutation.item.source_end_id = sourceEndId;
+            mutation.item.source_start_id = extraction.sourceStartId;
+            mutation.item.source_end_id = extraction.sourceEndId;
             mutation.item.origin = extraction.origin;
             mutation.item.has_source_rows = extraction.hasSourceRows;
 
-            const bool hasStructuredField = !mutation.item.subject_key.empty() ||
-                                            !mutation.item.predicate.empty() ||
-                                            !mutation.item.value_text.empty();
-            const bool hasCompleteStructuredFact = !mutation.item.subject_key.empty() &&
-                                                   !mutation.item.predicate.empty() &&
-                                                   !mutation.item.value_text.empty();
-            if (hasStructuredField && !hasCompleteStructuredFact)
+            // 忘掉一件事不需要值：主体与谓词就说清了是哪一项
+            const bool forgetting = mutation.action == "delete";
+            const bool namesFact = !mutation.item.subject_key.empty() && !mutation.item.predicate.empty() &&
+                                   (forgetting || !mutation.item.value_text.empty());
+            if (!namesFact)
             {
                 mutation.item.subject_key.clear();
                 mutation.item.subject_type.clear();
@@ -207,11 +209,11 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
                 mutation.item.predicate.clear();
                 mutation.item.value_text.clear();
             }
-            if (mutation.item.memory_key.empty() && hasCompleteStructuredFact)
+            if (mutation.item.memory_key.empty() && namesFact)
                 mutation.item.memory_key = mutation.item.subject_key + "." + mutation.item.predicate;
             if (mutation.item.memory_key.empty())
                 continue;
-            if (mutation.action != "delete" && mutation.item.canonical_text.empty())
+            if (!forgetting && mutation.item.canonical_text.empty())
                 continue;
             mutations.push_back(std::move(mutation));
         }
@@ -222,5 +224,5 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
         // 而学习积压在模型恢复时把次数清零，进去了总重试次数没有上限
         LOG_ERROR("长期记忆 JSON 解析失败：" + log_text::reasonOf(error));
     }
-    return {ExtractionOutcome::Status::Done, std::move(mutations)};
+    return mutations;
 }

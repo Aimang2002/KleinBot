@@ -514,11 +514,11 @@ void ImageAssetStore::removeFiles(const std::vector<ImageAsset> &assets) const
     }
 }
 
-void ImageAssetStore::clearUser(uint64_t user_id)
+bool ImageAssetStore::clearUser(uint64_t user_id)
 {
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
-        return;
+        return false;
     std::vector<ImageAsset> assets;
     sqlite3_stmt *select = nullptr;
     const std::string selectSql = selectPrefix() + "WHERE user_id=?;";
@@ -529,15 +529,22 @@ void ImageAssetStore::clearUser(uint64_t user_id)
             assets.push_back(readAsset(select));
     }
     sqlite3_finalize(select);
+    bool removed = false;
     sqlite3_stmt *deleteStatement = nullptr;
     const std::string deleteSql = "DELETE FROM " + table + " WHERE user_id=?;";
     if (sqlite3_prepare_v2(db, deleteSql.c_str(), -1, &deleteStatement, nullptr) == SQLITE_OK)
     {
         sqlite3_bind_int64(deleteStatement, 1, static_cast<sqlite3_int64>(user_id));
-        sqlite3_step(deleteStatement);
+        removed = sqlite3_step(deleteStatement) == SQLITE_DONE;
     }
     sqlite3_finalize(deleteStatement);
+    if (!removed)
+    {
+        LOG_ERROR("图片资源按人清除失败：" + std::string(sqlite3_errmsg(db)));
+        return false;
+    }
     removeFiles(assets);
+    return true;
 }
 
 void ImageAssetStore::removeByConversationFrom(uint64_t user_id, int64_t first_message_id)
