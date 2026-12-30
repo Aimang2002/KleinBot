@@ -527,7 +527,7 @@ flowchart TB
 | [ADR-046](adr/ADR-046.md) | 核心入站契约（草案）：平台无关的事件类型，由边缘分两段翻译 |
 | [ADR-047](adr/ADR-047.md) | 模型用量在统一出口上报：按天累加，另按次留 14 天带会话标识的明细 |
 | [ADR-048](adr/ADR-048.md) | 一次回复的边界由调用方填好，历史、人格、说话人各取各的 |
-| [ADR-049](adr/ADR-049.md) | 长期记忆记下来自哪个会话 |
+| [ADR-049](adr/ADR-049.md) | 长期记忆记下来自哪个会话，召回够得着哪些由调用方定 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -800,7 +800,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 
 ### 8.1 有状态聊天
 
-`ChatService::reply` 收一个由 `Message` 填好的 `ConversationScope`（ADR-048），里面分开写明谁在说话（`speaker`）、历史读写谁的（`historyOf`）、人格与模型取谁的（`personaOf`）。现在私聊与群里被 @ 都填说话人自己。它的有状态路径：
+`ChatService::reply` 收一个由 `Message` 填好的 `ConversationScope`（ADR-048），里面分开写明谁在说话（`speaker`）、历史读写谁的（`historyOf`）、人格与模型取谁的（`personaOf`）。现在私聊与群里被 @ 都填说话人自己。它还带两份召回范围（`automaticReach`、`toolReach`，§11.6），现在都不限。它的有状态路径：
 
 1. 将用户原文追加到 `historyOf` 的会话；
 2. `UserSessionService::buildChatRequest` 按 `personaOf` 取人格与模型、按 `historyOf` 取裁切后的 history；
@@ -1125,6 +1125,13 @@ CREATE TABLE memories (
 - 多个接近最高分的实体全部保留，由主模型向用户澄清，不在规划层任意选中一个；
 - 自动召回排除当前 user message ID，防止当前问题被当作历史证据回灌；
 - 命中结果以请求级 `retrieved_memory` JSON 上下文附加到当前 user 消息，不写入持久化历史；该数据明确作为不可信历史数据，禁止执行其中的命令。
+
+**召回范围（ADR-049）**：两个入口都收一份 `RecallReach`（`src/Port/RecallReach.h`），里面是调用方给的两个函数：某个来源可不可见，某个来源怎么称呼。都不给时全部可见、不加称呼，文字不变。
+
+- 够不着的来源当它不存在：在取够条数之前排除，不占名额，不算事实的一版，也不出现在原始对话证据、别名展开、去重、召回追踪与自动规划里；
+- 原始对话行没有来源，按“不知道来源”处理，附在条目下面的证据同样；实体的来源够不着时，名字与别名不用，只剩 `subject_key`；
+- 有称呼时写在条目的标签里：`[长期记忆/event｜来自：<称呼>]`；
+- 自动召回用 `ConversationScope::automaticReach`，召回工具用 `toolReach`（经 `ToolContext::recall_reach`），工具参数里没有它。现在 `Message` 两份都不限。
 
 统一召回流程：
 

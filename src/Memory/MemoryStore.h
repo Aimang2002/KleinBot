@@ -3,6 +3,7 @@
 
 #include "MemoryItem.h"
 #include "StructuredFact.h"
+#include "../Port/RecallReach.h"
 #include "../utils/WallClock.h"
 #include <cstddef>
 #include <mutex>
@@ -41,13 +42,16 @@ public:
     // 撤回来源行号 ≥ firstSourceId 的记忆，事实退回之前的一版；行号是借来的（has_source_rows 为假）不受影响
     void deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId);
     void clearUser(uint64_t user_id);
+    // 下面的查询都收 reach（ADR-049）：够不着的来源当它不存在，不占条数，也不参与打分与规划。
+    // 实体的名字与别名按实体行自己的来源算，够不着时只剩 subject_key
     std::vector<MemoryItem> search(uint64_t user_id, const std::vector<std::string> &queries,
-                                   std::size_t limit);
+                                   std::size_t limit, const RecallReach &reach = {});
     std::vector<StructuredFactResult> searchFacts(
-        uint64_t user_id, const std::vector<StructuredFactQuery> &queries, std::size_t limit);
+        uint64_t user_id, const std::vector<StructuredFactQuery> &queries, std::size_t limit,
+        const RecallReach &reach = {});
     std::vector<StructuredFactQuery> planFactQueries(uint64_t user_id,
                                                     const std::string &text,
-                                                    std::size_t limit = 5);
+                                                    std::size_t limit = 5, const RecallReach &reach = {});
 
     // 人物卡（ADR-032）：卡片的槽位存成事实表里 subject_key='user:self'、谓词以 card. 开头的当前事实，
     // 历史、按来源回滚、按人清除都沿用事实表的；不建新表、不加列。
@@ -75,7 +79,7 @@ public:
     ExtractionContext extractionContext(uint64_t user_id, const std::string &text);
     // 别名展开（S3c）：queries 里提到某个主体的名字或别名时，补上它的其他叫法（至多 limit 个，已在查询里的不补）
     std::vector<std::string> aliasExpansions(uint64_t user_id, const std::vector<std::string> &queries,
-                                             std::size_t limit);
+                                             std::size_t limit, const RecallReach &reach = {});
 
 private:
     void upsertStructuredFact(const MemoryItem &item, int64_t now);

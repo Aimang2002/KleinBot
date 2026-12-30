@@ -389,6 +389,9 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		scope.personaOf = current_data.user_id;
 		// 共享作用域（ADR-019）：群聊传群号，图片类工具据此先查群资产库
 		scope.sharedScopeId = isGroup ? current_data.group_id : 0;
+		// 两份召回范围现在都不限：全部可见、不加称呼
+		scope.automaticReach = RecallReach{};
+		scope.toolReach = RecallReach{};
 		ChatReply chatReply = this->chatService.reply(
 			scope, conversationText, std::move(currentImage), situationNote, requestContext,
 			enforcedPolicy ? &constraints : nullptr, tailNote,

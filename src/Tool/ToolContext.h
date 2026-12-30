@@ -1,6 +1,7 @@
 #ifndef TOOL_CONTEXT_H
 #define TOOL_CONTEXT_H
 
+#include "../Port/RecallReach.h"
 #include <cstdint>
 #include <string>
 
@@ -17,6 +18,8 @@ struct ToolContext
     uint64_t shared_scope_id = 0;
     // 这次对话的会话标识（Port/Conversation.h）：不透明文字，工具自己调模型时原样带给用量统计
     std::string conversation_id;
+    // 召回类工具够得着哪些来源、怎么称呼它们。只由调用方给，工具参数里没有它
+    RecallReach recall_reach;
 };
 
 // 一次对话所在的场合（工具按 Tool::offeredIn 声明自己适用哪里）。

@@ -1,4 +1,5 @@
-// 记忆的来源（ADR-049）：记下来自哪个会话、行号是不是它自己的原文行。会话标识、对话内容都是编的
+// 记忆的来源（ADR-049）：记下来自哪个会话、行号是不是它自己的原文行；召回按来源过滤与称呼。
+// 会话标识、对话内容都是编的
 
 #include <gtest/gtest.h>
 
@@ -8,6 +9,7 @@
 #include "Memory/PersonCard.h"
 #include "MessageFixture.h"
 #include "Persistence/LearningBacklog.h"
+#include "Tool/RecallConversationTool.h"
 
 #include <sqlite3.h>
 
@@ -534,4 +536,270 @@ TEST(MemoryOriginCardTest, CardSlotsRememberWhereTheyWereWritten)
 
     EXPECT_EQ(runSql(path, "SELECT predicate, origin, has_source_rows FROM memory_current_facts ORDER BY predicate;"),
               (Lines{"card.first_seen||1", "card.wanted_name|" + kHere + "|1"}));
+}
+
+namespace
+{
+RecallReach onlyFrom(const std::string &origin)
+{
+    RecallReach reach;
+    reach.visible = [origin](const std::string &candidate) { return candidate == origin; };
+    return reach;
+}
+
+// 看得见全部，但说得出每条从哪来
+RecallReach everythingNamed()
+{
+    RecallReach reach;
+    reach.nameOf = [](const std::string &origin) -> std::string
+    {
+        if (origin.empty())
+            return "早前";
+        return origin == kHere ? "这边" : "那边";
+    };
+    return reach;
+}
+
+MemoryItem openMemory(const std::string &key, const std::string &text, const std::string &origin)
+{
+    MemoryItem item;
+    item.user_id = kUser;
+    item.memory_key = key;
+    item.memory_type = "event";
+    item.canonical_text = text;
+    item.search_text = text;
+    item.origin = origin;
+    return item;
+}
+
+const std::vector<StructuredFactQuery> kAskGame = {{"user:self", "favorite_game", "current"}};
+} // namespace
+
+// 不给范围时的文字逐字写在这里：以后谁改了它，就是改了发给模型的内容
+TEST(RecallReachTest, WithoutAReachTheTextIsExactlyWhatItWas)
+{
+    ServiceHarness harness(10);
+    const std::int64_t asked = harness.conversations.append(kUser, "user", "最喜欢山海棋", 1000);
+    const std::int64_t answered = harness.conversations.append(kUser, "assistant", "记住了", 1001);
+    harness.conversations.append(kUser, "user", "晚饭吃面", 1002);
+    harness.conversations.append(kUser, "user", "山海棋的棋盘买好了", 1003);
+    {
+        MemoryStore seed(harness.dbPath);
+        seed.upsert(favoriteGame("山海棋", asked, answered, kHere));
+        MemoryItem trip = openMemory("event.match", "用户参加过山海棋比赛", kThere);
+        seed.upsert(trip);
+    }
+    MemoryService &service = harness.start();
+
+    const std::string expected =
+        "按相关性排序的记忆与原始历史：\n"
+        "- [结构化事实/current] 用户本人 (user:self).favorite_game = 山海棋\n"
+        "  原始对话证据：\n"
+        "  [user] 最喜欢山海棋\n"
+        "  [assistant] 记住了\n"
+        "  [user] 晚饭吃面\n"
+        "- [长期记忆/event] 用户参加过山海棋比赛\n"
+        "- [原始对话/user] 山海棋的棋盘买好了\n";
+    EXPECT_EQ(service.recall(kUser, {"山海棋"}, 5, kAskGame), expected);
+    EXPECT_EQ(service.recall(kUser, {"山海棋"}, 5, kAskGame, 0, nullptr, RecallReach{}), expected);
+}
+
+TEST(RecallReachTest, WhatIsOutOfReachShowsUpNowhere)
+{
+    ServiceHarness harness(10);
+    const std::int64_t line = harness.conversations.append(kUser, "user", "山海棋输了好多钱", 1000);
+    std::int64_t visibleId = 0;
+    {
+        MemoryStore seed(harness.dbPath);
+        seed.upsert(favoriteGame("云上牌", line, line, kThere));
+        seed.upsert(openMemory("event.debt", "用户因为山海棋欠了债", kThere));
+        MemoryItem visible = openMemory("event.match", "用户参加过山海棋比赛", kHere);
+        visible.source_start_id = line;
+        visible.source_end_id = line;
+        seed.upsert(visible);
+        for (const MemoryItem &item : seed.search(kUser, {"比赛"}, 5))
+            visibleId = item.id;
+    }
+    MemoryService &service = harness.start();
+
+    RecallTrace trace;
+    const std::string result = service.recall(kUser, {"山海棋"}, 5, kAskGame, 0, &trace, onlyFrom(kHere));
+
+    // 原始对话行没有来源，这里不知道来源的也够不着：它既不单独出现，也不作为证据附在可见的记忆下面
+    EXPECT_EQ(result, "按相关性排序的记忆与原始历史：\n- [长期记忆/event] 用户参加过山海棋比赛\n");
+    EXPECT_EQ(trace.memories, std::vector<std::int64_t>{visibleId});
+    EXPECT_TRUE(trace.facts.empty());
+    EXPECT_TRUE(trace.conversations.empty());
+}
+
+TEST(RecallReachTest, WhatIsOutOfReachDoesNotCrowdOutTheRest)
+{
+    CoalesceTemporaryDirectory directory;
+    std::int64_t now = 1000;
+    MemoryStore store(directory.path() + "/memory.db", [&now] { return now; });
+    store.upsert(openMemory("event.match", "用户参加过山海棋比赛", kHere));
+    // 每个检索词只看最近的几十条：够不着的比这还多，而且都更新
+    for (int index = 0; index < 100; ++index)
+    {
+        ++now;
+        store.upsert(openMemory("event.other" + std::to_string(index), "用户又提到山海棋", kThere));
+    }
+
+    const std::vector<MemoryItem> found = store.search(kUser, {"山海棋"}, 1, onlyFrom(kHere));
+    ASSERT_EQ(found.size(), 1U);
+    EXPECT_EQ(found[0].memory_key, "event.match");
+}
+
+TEST(RecallReachTest, FactVersionsOutOfReachDoNotCountAsVersions)
+{
+    CoalesceTemporaryDirectory directory;
+    MemoryStore store(directory.path() + "/memory.db");
+    store.upsert(favoriteGame("石子棋", 1, 2, kThere));
+    store.upsert(favoriteGame("山海棋", 3, 4, kHere));
+    store.upsert(favoriteGame("叶子牌", 5, 6, kThere));
+    store.upsert(favoriteGame("云上牌", 7, 8, kHere));
+    const auto visible = [&store](const std::string &temporal)
+    { return values(store.searchFacts(kUser, {{"user:self", "favorite_game", temporal}}, 10, onlyFrom(kHere))); };
+
+    EXPECT_EQ(visible("earliest"), Lines{"山海棋"});
+    EXPECT_EQ(visible("previous"), Lines{"山海棋"});
+    EXPECT_EQ(visible("current"), Lines{"云上牌"});
+    EXPECT_EQ(visible("timeline").size(), 2U);
+}
+
+// 实体的名字与别名也是说出来的内容：够不着时不拿来展开查询，事实里也只剩 subject_key
+TEST(RecallReachTest, NamesLearnedOutOfReachStayThere)
+{
+    CoalesceTemporaryDirectory directory;
+    MemoryStore store(directory.path() + "/memory.db");
+    MemoryItem city = favoriteGame("海边", 1, 2, kHere);
+    city.memory_key = "person:lan.city";
+    city.canonical_text = "住在海边";
+    city.search_text = "城市 住 海边";
+    city.subject_key = "person:lan";
+    city.subject_type = "person";
+    city.subject_name = "阿岚";
+    city.predicate = "city";
+    store.upsert(city);
+    MemoryItem nickname = city;
+    nickname.memory_key = "person:lan.pet";
+    nickname.predicate = "pet";
+    nickname.value_text = "猫";
+    nickname.canonical_text = "养猫";
+    nickname.subject_name = "前任阿岚";
+    nickname.subject_aliases = {"小岚岚"};
+    nickname.origin = kThere;
+    store.upsert(nickname);
+
+    EXPECT_FALSE(store.aliasExpansions(kUser, {"小岚岚"}, 8).empty());
+    EXPECT_TRUE(store.aliasExpansions(kUser, {"小岚岚"}, 8, onlyFrom(kHere)).empty());
+    const std::vector<StructuredFactResult> facts =
+        store.searchFacts(kUser, {{"person:lan", "city", "current"}}, 5, onlyFrom(kHere));
+    ASSERT_EQ(facts.size(), 1U);
+    EXPECT_EQ(facts[0].subject_name, "person:lan");
+    EXPECT_EQ(facts[0].subject_aliases, "");
+    // 只凭够不着的别名认不出这个人，也就不会因此去召回
+    EXPECT_FALSE(store.planFactQueries(kUser, "小岚岚住在哪里").empty());
+    EXPECT_TRUE(store.planFactQueries(kUser, "小岚岚住在哪里", 5, onlyFrom(kHere)).empty());
+}
+
+TEST(RecallReachTest, FactOutOfReachDoesNotTriggerAutomaticRecall)
+{
+    ServiceHarness harness(10);
+    {
+        MemoryStore seed(harness.dbPath);
+        seed.upsert(favoriteGame("云上牌", 1, 2, kThere));
+        seed.upsert(openMemory("event.match", "用户参加过游戏比赛", kHere));
+    }
+    MemoryService &service = harness.start();
+    const std::string question = "我最喜欢的游戏是什么";
+
+    EXPECT_TRUE(contains(service.recallForMessage(kUser, question), "云上牌"));
+    RecallTrace trace;
+    EXPECT_EQ(service.recallForMessage(kUser, question, 0, &trace, onlyFrom(kHere)), "");
+    EXPECT_TRUE(trace.empty());
+}
+
+TEST(RecallReachTest, EveryEntrySaysWhereItCameFromWhenNamesAreGiven)
+{
+    ServiceHarness harness(10);
+    const std::int64_t asked = harness.conversations.append(kUser, "user", "最喜欢山海棋", 1000);
+    harness.conversations.append(kUser, "user", "晚饭吃面", 1001);
+    harness.conversations.append(kUser, "user", "山海棋的棋盘买好了", 1002);
+    {
+        MemoryStore seed(harness.dbPath);
+        seed.upsert(favoriteGame("山海棋", asked, asked, kHere));
+        seed.upsert(openMemory("event.match", "用户参加过山海棋比赛", kThere));
+    }
+    MemoryService &service = harness.start();
+
+    EXPECT_EQ(service.recall(kUser, {"山海棋"}, 5, kAskGame, 0, nullptr, everythingNamed()),
+              "按相关性排序的记忆与原始历史：\n"
+              "- [结构化事实/current｜来自：这边] 用户本人 (user:self).favorite_game = 山海棋\n"
+              "  原始对话证据｜来自：早前：\n"
+              "  [user] 最喜欢山海棋\n"
+              "  [user] 晚饭吃面\n"
+              "- [长期记忆/event｜来自：那边] 用户参加过山海棋比赛\n"
+              "- [原始对话/user｜来自：早前] 山海棋的棋盘买好了\n");
+}
+
+// 工具够得着哪里由调用方定，模型填什么参数都改不了
+TEST(RecallReachTest, ToolArgumentsCannotWidenTheReach)
+{
+    ServiceHarness harness(10);
+    MemoryStore(harness.dbPath).upsert(openMemory("event.debt", "用户因为山海棋欠了债", kThere));
+    RecallConversationTool tool(harness.start());
+    ToolContext context;
+    context.user_id = kUser;
+
+    EXPECT_TRUE(contains(tool.execute(R"({"queries":["山海棋"]})", context).model_content, "欠了债"));
+    context.recall_reach = onlyFrom(kHere);
+    const ToolResult limited = tool.execute(
+        R"({"queries":["山海棋"],"recall_reach":"all","reach":["chat-there"],"origin":"chat-there","visible":true,)"
+        R"("user_id":10,"conversation_id":"chat-there"})", context);
+    EXPECT_FALSE(contains(limited.model_content, "欠了债")) << limited.model_content;
+    EXPECT_TRUE(limited.recalled.empty());
+    const nlohmann::json properties = nlohmann::json::parse(tool.parametersSchema())["properties"];
+    EXPECT_EQ(properties.size(), 3U) << "只有 queries、fact_queries、limit";
+}
+
+// 回复前自动带上的，与她自己用工具去查的，各用各的范围
+TEST(RecallReachTest, ReplyUsesOneReachForAutomaticRecallAndAnotherForTheTool)
+{
+    PrivateMessageFixture fixture;
+    MemoryOptions memory = *fixture.liveMemory.get();
+    memory.enabled = true;
+    fixture.liveMemory.set(memory);
+    fixture.tools.registerTool(std::make_unique<RecallConversationTool>(fixture.memory));
+    {
+        MemoryStore seed(fixture.directory.path() + "/conversation.db");
+        seed.upsert(openMemory("event.match", "用户参加过山海棋比赛", kHere));
+        seed.upsert(openMemory("event.debt", "用户因为山海棋欠了债", kThere));
+    }
+    std::mutex mutex;
+    std::vector<ChatRequest> requests;
+    fixture.dock.registerStandard("Fake", std::make_unique<ExtractionPort>(requests, mutex, [&requests]
+    {
+        if (requests.size() > 1)
+            return replyWith("想起来了");
+        ChatResponse call = replyWith("");
+        call.finish_reason = "tool_calls";
+        call.tool_calls = {{"call", KleinRecallConversationToolName, R"({"queries":["山海棋"]})"}};
+        return call;
+    }));
+    ConversationScope scope = scopeOf(kUser);
+    scope.automaticReach = onlyFrom(kHere);
+    scope.toolReach = everythingNamed();
+
+    const ChatReply reply = fixture.chat.reply(scope, "我以前说过山海棋的事吗");
+
+    ASSERT_EQ(requests.size(), 2U);
+    const std::string &question = requests[0].history.back().content;
+    EXPECT_TRUE(contains(question, "山海棋比赛")) << question;
+    EXPECT_FALSE(contains(question, "欠了债")) << question;
+    EXPECT_FALSE(contains(question, "来自：")) << question;
+    const std::string &toolResult = requests[1].history.back().content;
+    EXPECT_TRUE(contains(toolResult, "[长期记忆/event｜来自：那边] 用户因为山海棋欠了债")) << toolResult;
+    EXPECT_EQ(reply.recalled.memories.size(), 1U);
+    EXPECT_EQ(reply.toolRecalled.memories.size(), 2U);
 }

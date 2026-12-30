@@ -51,6 +51,8 @@ flowchart TD
 | `historyOf` | 历史读写谁的 | 两次 `appendMessage`、`buildChatRequest` 的历史与锚点、`setContextDigest` |
 | `personaOf` | 人格与模型取谁的 | `buildChatRequest` 的人格与模型 |
 | `sharedScopeId` | 共享作用域（ADR-019），0 = 没有 | 工具场合、`ToolContext.shared_scope_id`；以后由会话编号顶替（#60） |
+| `automaticReach` | 自动召回够得着哪些来源、怎么称呼（ADR-049），默认不限 | `recallForMessage` |
+| `toolReach` | 召回工具的那一份，可以和上面不同 | `ToolContext.recall_reach` |
 
 现在私聊与群里被 @ 的三个人都填说话人自己。下文的 `user` 指的就是这一个人。
 
@@ -95,7 +97,7 @@ flowchart TD
 
 ## 5. 自动召回注入（110–116 行 + RecallContextInjection）
 
-`recallForMessage(user, text, userMessageId, &trace)`（[卷14 §7](14-长期记忆系统.md#7-recallformessage自动入口221242-行)）：规则识别"以前/还记得/上一版…"或事实型问题（"是什么/最喜欢…"）才有动作；命中后 `attachRecallContext`：
+`recallForMessage(user, text, userMessageId, &trace, scope.automaticReach)`（[卷14 §7](14-长期记忆系统.md#7-recallformessage自动入口221242-行)）：规则识别"以前/还记得/上一版…"或事实型问题（"是什么/最喜欢…"）才有动作；命中后 `attachRecallContext`：
 
 ```
 在最后一条 user 消息 content 前插：

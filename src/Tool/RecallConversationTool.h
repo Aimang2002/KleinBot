@@ -97,7 +97,8 @@ public:
             return {"错误：queries 不能为空。", {}, {}};
         ToolResult result;
         result.model_content = memoryService.recall(ctx.user_id, queries, limit, factQueries,
-                                                    ctx.user_message_id, &result.recalled);
+                                                    ctx.user_message_id, &result.recalled,
+                                                    ctx.recall_reach);
         return result;
     }
 

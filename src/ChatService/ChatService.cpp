@@ -141,7 +141,7 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
 
     RecallTrace automaticTrace;
     const std::string automaticRecall = this->memoryService.recallForMessage(
-        scope.speaker, text, userMessageId, &automaticTrace);
+        scope.speaker, text, userMessageId, &automaticTrace, scope.automaticReach);
     if (!automaticRecall.empty())
     {
         if (attachRecallContext(bundle.request, automaticRecall))
@@ -204,7 +204,8 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
         return this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     };
     ToolLoopResult loop = runToolLoop(bundle.request.history, std::move(response), &this->tools,
-                                      ToolContext{scope.speaker, userMessageId, text, scope.sharedScopeId, scope.id},
+                                      ToolContext{scope.speaker, userMessageId, text, scope.sharedScopeId, scope.id,
+                                                  scope.toolReach},
                                       hooks);
     resultReply.outbound_messages = std::move(loop.outbound_messages);
     resultReply.toolRecalled = loop.recalled;
