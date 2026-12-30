@@ -58,11 +58,11 @@ struct Harness
         value.enabled = [this] { return on; };
         value.slots = [this](std::uint64_t user) { return store.cardSlots(user); };
         value.set = [this](std::uint64_t user, const std::string &predicate, const std::string &text,
-                           const std::string &canonical, std::int64_t source)
+                           const std::string &canonical, std::int64_t source, const std::string &origin)
         {
             ++writes;
             ++generation;
-            return store.setCardSlot(user, predicate, text, canonical, source);
+            return store.setCardSlot(user, predicate, text, canonical, source, origin);
         };
         value.generation = [this] { return generation; };
         return value;

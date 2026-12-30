@@ -28,14 +28,16 @@ struct ExtractionOutcome
     std::vector<MemoryMutation> mutations;
 };
 
-// 一次提取发给模型的东西：system 与 user 提示词，加上结果要记的来源号。换过的模型都没成时原样存进学习积压、
-// 之后原样重发（ADR-037）
+// 一次提取发给模型的东西：system 与 user 提示词，加上结果要记的来源（来源不发给模型）。换过的模型都没成时
+// 原样存进学习积压、之后原样重发（ADR-037）
 struct ExtractionRequest
 {
     std::string systemPrompt;
     std::string userPrompt;
     std::int64_t sourceStartId = 0;
     std::int64_t sourceEndId = 0;
+    std::string origin;        // 整批来自同一个会话才有值，混着的为空
+    bool hasSourceRows = true; // 整批每一轮都有原文行才为真
 };
 
 class MemoryExtractor

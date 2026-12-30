@@ -188,8 +188,8 @@ PersonCardBackend personCardBackend(MemoryService &memory)
     backend.enabled = [&memory] { return memory.isEnabled(); };
     backend.slots = [&memory](std::uint64_t user) { return memory.cardSlots(user); };
     backend.set = [&memory](std::uint64_t user, const std::string &predicate, const std::string &value,
-                            const std::string &canonical, std::int64_t source)
-    { return memory.setCardSlot(user, predicate, value, canonical, source); };
+                            const std::string &canonical, std::int64_t source, const std::string &origin)
+    { return memory.setCardSlot(user, predicate, value, canonical, source, origin); };
     backend.generation = [&memory] { return memory.cardGeneration(); };
     return backend;
 }

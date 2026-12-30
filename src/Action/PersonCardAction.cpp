@@ -94,7 +94,8 @@ ActionResult UpdatePersonCardAction::execute(const nlohmann::json &raw, const Ac
         context.user_id != 0 && target == context.user_id ? context.user_message_id : 0;
     const PersonCards::WriteResult result =
         cards.write(target, stringArgument(arguments, "slot"), stringArgument(arguments, "value"),
-                    index < 0 ? 0 : static_cast<int>(std::min<long long>(index, 99)), sourceId);
+                    index < 0 ? 0 : static_cast<int>(std::min<long long>(index, 99)), sourceId,
+                    context.conversation_id);
     if (!result.ok)
         return textResult("没改：" + result.error + "。");
     const std::string line =

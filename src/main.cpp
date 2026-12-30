@@ -588,8 +588,8 @@ int main(int argc, char **argv)
 			[&memoryService] { return memoryService.isEnabled(); },
 			[&memoryService](std::uint64_t userId) { return memoryService.cardSlots(userId); },
 			[&memoryService](std::uint64_t userId, const std::string &predicate, const std::string &value,
-							 const std::string &canonical, std::int64_t sourceId)
-			{ return memoryService.setCardSlot(userId, predicate, value, canonical, sourceId); },
+							 const std::string &canonical, std::int64_t sourceId, const std::string &origin)
+			{ return memoryService.setCardSlot(userId, predicate, value, canonical, sourceId, origin); },
 			[&memoryService] { return memoryService.cardGeneration(); }},
 		liveSettings.bot);
 	UpdatePersonCardAction updatePersonCardAction(personCards);

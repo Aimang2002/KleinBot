@@ -57,17 +57,25 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
     nlohmann::json conversation = nlohmann::json::array();
     int64_t sourceStartId = 0;
     int64_t sourceEndId = 0;
+    std::string origin = turns.empty() ? std::string() : turns.front().origin;
+    bool hasSourceRows = true;
     for (const auto &turn : turns)
     {
         conversation.push_back({{"user", turn.user_text}, {"assistant", turn.assistant_text}});
         if (sourceStartId == 0 || (turn.source_start_id > 0 && turn.source_start_id < sourceStartId))
             sourceStartId = turn.source_start_id;
         sourceEndId = std::max(sourceEndId, turn.source_end_id);
+        // 提取结果分不清出自哪一轮：混着几个会话就当不知道来源，有一轮的行号是借来的就整批不当原文行用
+        if (turn.origin != origin)
+            origin.clear();
+        hasSourceRows = hasSourceRows && turn.has_source_rows;
     }
 
     ExtractionRequest request;
     request.sourceStartId = sourceStartId;
     request.sourceEndId = sourceEndId;
+    request.origin = origin;
+    request.hasSourceRows = hasSourceRows;
     request.systemPrompt =
         "你是长期记忆提取器。只提取未来对话仍可能有价值、且能从原文直接确认的信息。"
         "允许类型：profile、preference、relationship、event、state、decision、task、technical。"
@@ -170,6 +178,8 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
             mutation.item.confidence = clampScore(json_read::valueOr(entry, "confidence", 0.5));
             mutation.item.source_start_id = sourceStartId;
             mutation.item.source_end_id = sourceEndId;
+            mutation.item.origin = extraction.origin;
+            mutation.item.has_source_rows = extraction.hasSourceRows;
 
             const bool hasStructuredField = !mutation.item.subject_key.empty() ||
                                             !mutation.item.predicate.empty() ||

@@ -235,7 +235,7 @@ ToolResult{
 `src/Action/PersonCardAction.h/.cpp`，名字常量 `KleinUpdatePersonCardToolName`。参数 `{slot, value, user?, index?}`，`slot`、`value` 必填：`slot` ∈ `wanted_name` / `my_name` / `name_for_me` / `note`；`value` 一行，留空 = 清掉；`user` 是那个人的 QQ 号，不填就是正在跟她说话的人（私聊对象 / @ 她的人；话题会话轮里没有这个人，必须填）；`index` 只对 note 有意义（1–5，不填就放进空位）。QQ 号、昵称、是不是部署者、建卡日期由程序给出，不在可写范围里——没有人能靠说一句话变成部署者。
 
 - 开放：私聊与群聊都开放、不要求管理员（`requires_admin=false`）；组合根也把它放进话题会话轮的注册表工具名单。`available()` = `PersonCards::enabled()`（记忆库可用且 `memory.enabled` 为真）。
-- 执行：`PersonCards::write` 当场写库并清掉这个人的缓存，下一次请求里的卡片就是新的；来源号：写的是说话人自己的卡时取这一轮的 `user_message_id`（删掉这一轮时一起撤回），写别人的卡时为 0（那个人删自己的对话不撤它），见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)；成功回“改好了，卡片现在是——<这个人在群聊里的那一行>”，失败回“没改：<原因>。”；`terminal=false`。护栏与上限见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)。
+- 执行：`PersonCards::write` 当场写库并清掉这个人的缓存，下一次请求里的卡片就是新的；来源号：写的是说话人自己的卡时取这一轮的 `user_message_id`（删掉这一轮时一起撤回），写别人的卡时为 0（那个人删自己的对话不撤它），来源会话取 `context.conversation_id`（ADR-049），见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)；成功回“改好了，卡片现在是——<这个人在群聊里的那一行>”，失败回“没改：<原因>。”；`terminal=false`。护栏与上限见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)。
 - 没有使用规则：记不记、怎么叫由她定，描述只讲机制。
 
 ### 6.18 UpdateGroupCardTool `update_group_card`（ADR-036）
@@ -279,7 +279,7 @@ ToolResult{
 
 `ToolContext` 新增 `uint64_t shared_scope_id`（群聊=群号，私聊/无=0），由 `ChatService::reply` 从 `ConversationScope::sharedScopeId` 原样放入，`ChatService` 不解释其含义（仍不碰群/私聊概念）。图片三工具据此选择资产库（卷16 附）；其他工具忽略。
 
-`ToolContext::conversation_id`（ADR-047）是这次对话的会话标识，不透明文字，由调用工具循环的一方填；工具自己调模型时原样带给用量统计，别的用途没有。`ActionTool` 把它转进 `ActionContext::conversation_id`。
+`ToolContext::conversation_id`（ADR-047）是这次对话的会话标识，不透明文字，由调用工具循环的一方填；工具自己调模型时原样带给用量统计；`update_person_card` 用它记下卡片是在哪个会话里写的（ADR-049）。`ActionTool` 把它转进 `ActionContext::conversation_id`。
 
 ## 8. 本章文件清单
 

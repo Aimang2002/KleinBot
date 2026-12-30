@@ -24,6 +24,10 @@ struct MemoryItem
     double confidence = 0.5;
     int64_t source_start_id = 0;
     int64_t source_end_id = 0;
+    // 来自哪个会话（ADR-049）：不透明的会话标识，空 = 不知道来源
+    std::string origin;
+    // 来源行号是否指向 conversations 里它自己的行。假 = 行号是借来的，只用来排先后：不能拿它取原文，也不按它撤回
+    bool has_source_rows = true;
     int64_t created_at = 0;
     int64_t updated_at = 0;
     bool active = true;
@@ -36,6 +40,8 @@ struct MemoryTurn
     std::string assistant_text;
     int64_t source_start_id = 0;
     int64_t source_end_id = 0;
+    std::string origin;          // 同 MemoryItem::origin
+    bool has_source_rows = true; // 同 MemoryItem::has_source_rows
 };
 
 struct MemoryMutation

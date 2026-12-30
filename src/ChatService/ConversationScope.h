@@ -8,7 +8,7 @@
 // 不推断它们之间的关系：下面三个人可以是同一个，也可以各不相同
 struct ConversationScope
 {
-    // 会话标识，不透明（写法见 Port/Conversation.h）。现在只交给用量统计与工具。空 = 没给
+    // 会话标识，不透明（写法见 Port/Conversation.h）。交给用量统计与工具，长期记忆记它作来源。空 = 没给
     std::string id;
     // 谁在说话：权限、长期记忆（召回与提取）、工具替谁办事都按这个人
     std::uint64_t speaker = 0;

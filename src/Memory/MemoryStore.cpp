@@ -84,6 +84,46 @@ std::string joinAliases(const std::vector<std::string> &aliases)
     }
     return result;
 }
+
+bool hasColumn(sqlite3 *db, const std::string &table, const std::string &column)
+{
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, ("PRAGMA table_info(" + table + ");").c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    bool found = false;
+    while (!found && sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        const unsigned char *name = sqlite3_column_text(stmt, 1);
+        found = name != nullptr && column == reinterpret_cast<const char *>(name);
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+bool addColumnIfMissing(sqlite3 *db, const std::string &table, const std::string &column,
+                        const std::string &definition)
+{
+    if (hasColumn(db, table, column))
+        return true;
+    const std::string sql = "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition + ";";
+    char *error = nullptr;
+    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error) == SQLITE_OK)
+        return true;
+    LOG_ERROR("长期记忆补列失败（" + table + "." + column + "）：" + std::string(error ? error : "?"));
+    sqlite3_free(error);
+    return false;
+}
+
+// 来源（ADR-049）：之前建的表没有这两列。旧行补成“不知道来源、有原文行”，与它们实际的情况一致
+bool addOriginColumns(sqlite3 *db)
+{
+    for (const char *table : {"memories", "memory_current_facts", "memory_fact_history"})
+        if (!addColumnIfMissing(db, table, "origin", "TEXT NOT NULL DEFAULT ''") ||
+            !addColumnIfMissing(db, table, "has_source_rows", "INTEGER NOT NULL DEFAULT 1"))
+            return false;
+    // 实体没有来源行号，只需要知道名字与别名从哪来
+    return addColumnIfMissing(db, "memory_entities", "origin", "TEXT NOT NULL DEFAULT ''");
+}
 }
 
 MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
@@ -115,6 +155,8 @@ MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
         " active INTEGER NOT NULL DEFAULT 1,"
         " created_at INTEGER NOT NULL,"
         " updated_at INTEGER NOT NULL,"
+        " origin TEXT NOT NULL DEFAULT '',"
+        " has_source_rows INTEGER NOT NULL DEFAULT 1,"
         " UNIQUE(user_id, memory_key));";
     char *error = nullptr;
     if (sqlite3_exec(db, ddl, nullptr, nullptr, &error) != SQLITE_OK)
@@ -140,6 +182,7 @@ MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
         " aliases TEXT NOT NULL DEFAULT '',"
         " created_at INTEGER NOT NULL,"
         " updated_at INTEGER NOT NULL,"
+        " origin TEXT NOT NULL DEFAULT '',"
         " PRIMARY KEY(user_id, entity_key));"
         "CREATE TABLE IF NOT EXISTS memory_current_facts ("
         " user_id INTEGER NOT NULL,"
@@ -156,6 +199,8 @@ MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
         " source_end_id INTEGER NOT NULL DEFAULT 0,"
         " updated_at INTEGER NOT NULL,"
         " active INTEGER NOT NULL DEFAULT 1,"
+        " origin TEXT NOT NULL DEFAULT '',"
+        " has_source_rows INTEGER NOT NULL DEFAULT 1,"
         " PRIMARY KEY(user_id, subject_key, predicate));"
         "CREATE TABLE IF NOT EXISTS memory_fact_history ("
         " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -174,7 +219,9 @@ MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
         " valid_from_source_id INTEGER NOT NULL DEFAULT 0,"
         " valid_to_source_id INTEGER,"
         " status TEXT NOT NULL,"
-        " created_at INTEGER NOT NULL);"
+        " created_at INTEGER NOT NULL,"
+        " origin TEXT NOT NULL DEFAULT '',"
+        " has_source_rows INTEGER NOT NULL DEFAULT 1);"
         "CREATE INDEX IF NOT EXISTS idx_memory_current_fact_lookup "
         "ON memory_current_facts(user_id, subject_key, predicate, active);"
         "CREATE INDEX IF NOT EXISTS idx_memory_fact_history_lookup "
@@ -184,6 +231,12 @@ MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
     {
         LOG_ERROR("结构化记忆建表失败：" + std::string(error ? error : "?"));
         sqlite3_free(error);
+        sqlite3_close(db);
+        db = nullptr;
+        return;
+    }
+    if (!addOriginColumns(db))
+    {
         sqlite3_close(db);
         db = nullptr;
     }
@@ -211,13 +264,15 @@ void MemoryStore::upsert(const MemoryItem &item)
     const int64_t now = clock();
     const char *sql =
         "INSERT INTO memories (user_id, memory_key, memory_type, canonical_text, search_text,"
-        " importance, confidence, source_start_id, source_end_id, active, created_at, updated_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,1,?,?)"
+        " importance, confidence, source_start_id, source_end_id, active, created_at, updated_at,"
+        " origin, has_source_rows)"
+        " VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?)"
         " ON CONFLICT(user_id, memory_key) DO UPDATE SET"
         " memory_type=excluded.memory_type, canonical_text=excluded.canonical_text,"
         " search_text=excluded.search_text, importance=excluded.importance,"
         " confidence=excluded.confidence, source_start_id=excluded.source_start_id,"
-        " source_end_id=excluded.source_end_id, active=1, updated_at=excluded.updated_at;";
+        " source_end_id=excluded.source_end_id, active=1, updated_at=excluded.updated_at,"
+        " origin=excluded.origin, has_source_rows=excluded.has_source_rows;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
@@ -235,6 +290,8 @@ void MemoryStore::upsert(const MemoryItem &item)
     sqlite3_bind_int64(stmt, 9, static_cast<sqlite3_int64>(item.source_end_id));
     sqlite3_bind_int64(stmt, 10, static_cast<sqlite3_int64>(now));
     sqlite3_bind_int64(stmt, 11, static_cast<sqlite3_int64>(now));
+    sqlite3_bind_text(stmt, 12, item.origin.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 13, item.has_source_rows ? 1 : 0);
     const bool stored = sqlite3_step(stmt) == SQLITE_DONE;
     if (!stored)
         LOG_ERROR("长期记忆 upsert 失败：" + std::string(sqlite3_errmsg(db)));
@@ -286,13 +343,15 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
 
     const char *entitySql =
         "INSERT INTO memory_entities "
-        "(user_id, entity_key, entity_type, canonical_name, aliases, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id, entity_key) DO UPDATE SET "
+        "(user_id, entity_key, entity_type, canonical_name, aliases, created_at, updated_at, origin) "
+        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(user_id, entity_key) DO UPDATE SET "
         "entity_type=excluded.entity_type, "
         "canonical_name=CASE WHEN excluded.canonical_name=excluded.entity_key "
         "THEN memory_entities.canonical_name ELSE excluded.canonical_name END, "
         "aliases=CASE WHEN excluded.aliases='' THEN memory_entities.aliases ELSE excluded.aliases END, "
-        "updated_at=excluded.updated_at;";
+        "updated_at=excluded.updated_at, "
+        // 名字与别名是一次次并起来的，分不清哪个从哪来：来过不止一个会话就当不知道来源
+        "origin=CASE WHEN memory_entities.origin=excluded.origin THEN excluded.origin ELSE '' END;";
     sqlite3_stmt *entityStmt = nullptr;
     if (sqlite3_prepare_v2(db, entitySql, -1, &entityStmt, nullptr) != SQLITE_OK)
     {
@@ -306,6 +365,7 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
     sqlite3_bind_text(entityStmt, 5, aliases.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(entityStmt, 6, static_cast<sqlite3_int64>(now));
     sqlite3_bind_int64(entityStmt, 7, static_cast<sqlite3_int64>(now));
+    sqlite3_bind_text(entityStmt, 8, item.origin.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(entityStmt) != SQLITE_DONE)
         LOG_ERROR("记忆实体 upsert 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(entityStmt);
@@ -352,14 +412,16 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
     const char *factSql =
         "INSERT INTO memory_current_facts "
         "(user_id, memory_key, subject_key, predicate, value_text, memory_type, canonical_text,"
-        " search_text, importance, confidence, source_start_id, source_end_id, updated_at, active)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)"
+        " search_text, importance, confidence, source_start_id, source_end_id, updated_at, active,"
+        " origin, has_source_rows)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)"
         " ON CONFLICT(user_id, subject_key, predicate) DO UPDATE SET"
         " memory_key=excluded.memory_key, value_text=excluded.value_text,"
         " memory_type=excluded.memory_type, canonical_text=excluded.canonical_text,"
         " search_text=excluded.search_text, importance=excluded.importance,"
         " confidence=excluded.confidence, source_start_id=excluded.source_start_id,"
-        " source_end_id=excluded.source_end_id, updated_at=excluded.updated_at, active=1;";
+        " source_end_id=excluded.source_end_id, updated_at=excluded.updated_at, active=1,"
+        " origin=excluded.origin, has_source_rows=excluded.has_source_rows;";
     sqlite3_stmt *factStmt = nullptr;
     if (sqlite3_prepare_v2(db, factSql, -1, &factStmt, nullptr) != SQLITE_OK)
     {
@@ -379,6 +441,8 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
     sqlite3_bind_int64(factStmt, 11, static_cast<sqlite3_int64>(item.source_start_id));
     sqlite3_bind_int64(factStmt, 12, static_cast<sqlite3_int64>(item.source_end_id));
     sqlite3_bind_int64(factStmt, 13, static_cast<sqlite3_int64>(now));
+    sqlite3_bind_text(factStmt, 14, item.origin.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(factStmt, 15, item.has_source_rows ? 1 : 0);
     if (sqlite3_step(factStmt) != SQLITE_DONE)
         LOG_ERROR("当前事实 upsert 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(factStmt);
@@ -390,8 +454,8 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
         "INSERT INTO memory_fact_history "
         "(user_id, memory_key, subject_key, predicate, value_text, memory_type, canonical_text,"
         " search_text, importance, confidence, source_start_id, source_end_id,"
-        " valid_from_source_id, valid_to_source_id, status, created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'active',?);";
+        " valid_from_source_id, valid_to_source_id, status, created_at, origin, has_source_rows)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?,?);";
     sqlite3_stmt *historyStmt = nullptr;
     if (sqlite3_prepare_v2(db, historySql, -1, &historyStmt, nullptr) != SQLITE_OK)
     {
@@ -412,6 +476,8 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
     sqlite3_bind_int64(historyStmt, 12, static_cast<sqlite3_int64>(item.source_end_id));
     sqlite3_bind_int64(historyStmt, 13, static_cast<sqlite3_int64>(item.source_start_id));
     sqlite3_bind_int64(historyStmt, 14, static_cast<sqlite3_int64>(now));
+    sqlite3_bind_text(historyStmt, 15, item.origin.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(historyStmt, 16, item.has_source_rows ? 1 : 0);
     if (sqlite3_step(historyStmt) != SQLITE_DONE)
         LOG_ERROR("事实历史 insert 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(historyStmt);
@@ -480,7 +546,7 @@ void MemoryStore::deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId
         return;
     const char *sql =
         "UPDATE memories SET active=0, updated_at=? "
-        "WHERE user_id=? AND source_end_id>=?;";
+        "WHERE user_id=? AND source_end_id>=? AND has_source_rows=1;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return;
@@ -489,7 +555,42 @@ void MemoryStore::deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId
     sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(firstSourceId));
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    withdrawVersionsBehindKeptFacts(user_id, firstSourceId);
     restoreStructuredFactsBefore(user_id, firstSourceId);
+}
+
+void MemoryStore::withdrawVersionsBehindKeptFacts(uint64_t user_id, int64_t firstSourceId)
+{
+    // 只看当前值留下来的那些项；当前值本身要撤的，由 restoreStructuredFactsBefore 处理
+    const std::string withdrawnVersion =
+        " WHERE user_id=?1 AND source_end_id>=?2 AND has_source_rows=1 AND EXISTS ("
+        "SELECT 1 FROM memory_current_facts c WHERE c.user_id=memory_fact_history.user_id "
+        "AND c.subject_key=memory_fact_history.subject_key "
+        "AND c.predicate=memory_fact_history.predicate AND c.active=1 AND c.has_source_rows=0)";
+    const std::string statements[] = {
+        // 已被取代的旧值：撤掉
+        "UPDATE memory_fact_history SET status='removed', valid_to_source_id=?2" + withdrawnVersion +
+            " AND status='superseded';",
+        // 与当前值相同的那一版（被撤回的对话先说过，后来在别处又确认了一次）：值还作数，来源换成留下的那份
+        "UPDATE memory_fact_history SET (canonical_text, search_text, source_start_id, source_end_id,"
+        " valid_from_source_id, origin, has_source_rows) = ("
+        "SELECT c.canonical_text, c.search_text, c.source_start_id, c.source_end_id,"
+        " c.source_start_id, c.origin, c.has_source_rows FROM memory_current_facts c "
+        "WHERE c.user_id=memory_fact_history.user_id AND c.subject_key=memory_fact_history.subject_key "
+        "AND c.predicate=memory_fact_history.predicate)" + withdrawnVersion + " AND status='active';"};
+    for (const std::string &sql : statements)
+    {
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            LOG_ERROR("撤回事实旧版本 prepare 失败：" + std::string(sqlite3_errmsg(db)));
+            continue;
+        }
+        sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+        sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(firstSourceId));
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
 }
 
 void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSourceId)
@@ -497,7 +598,7 @@ void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSo
     std::vector<std::pair<std::string, std::string>> affected;
     const char *affectedSql =
         "SELECT subject_key, predicate FROM memory_current_facts "
-        "WHERE user_id=? AND active=1 AND source_end_id>=?;";
+        "WHERE user_id=? AND active=1 AND source_end_id>=? AND has_source_rows=1;";
     sqlite3_stmt *affectedStmt = nullptr;
     if (sqlite3_prepare_v2(db, affectedSql, -1, &affectedStmt, nullptr) == SQLITE_OK)
     {
@@ -516,7 +617,7 @@ void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSo
     {
         const char *removeSql =
             "UPDATE memory_fact_history SET status='removed', valid_to_source_id=? "
-            "WHERE user_id=? AND subject_key=? AND predicate=? AND source_end_id>=?;";
+            "WHERE user_id=? AND subject_key=? AND predicate=? AND source_end_id>=? AND has_source_rows=1;";
         sqlite3_stmt *removeStmt = nullptr;
         if (sqlite3_prepare_v2(db, removeSql, -1, &removeStmt, nullptr) == SQLITE_OK)
         {
@@ -531,10 +632,11 @@ void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSo
 
         const char *previousSql =
             "SELECT id, memory_key, value_text, memory_type, canonical_text, search_text,"
-            " importance, confidence, source_start_id, source_end_id "
+            " importance, confidence, source_start_id, source_end_id, origin, has_source_rows "
             "FROM memory_fact_history WHERE user_id=? AND subject_key=? AND predicate=? "
-            "AND source_end_id<? AND status NOT IN ('removed','retracted') "
-            "ORDER BY valid_from_source_id DESC LIMIT 1;";
+            "AND (source_end_id<? OR has_source_rows=0) AND status NOT IN ('removed','retracted') "
+            // 借来的行号会相同，相同时后写的算新
+            "ORDER BY valid_from_source_id DESC, id DESC LIMIT 1;";
         sqlite3_stmt *previousStmt = nullptr;
         if (sqlite3_prepare_v2(db, previousSql, -1, &previousStmt, nullptr) != SQLITE_OK)
             continue;
@@ -572,12 +674,14 @@ void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSo
         const double confidence = sqlite3_column_double(previousStmt, 7);
         const int64_t sourceStartId = static_cast<int64_t>(sqlite3_column_int64(previousStmt, 8));
         const int64_t sourceEndId = static_cast<int64_t>(sqlite3_column_int64(previousStmt, 9));
+        const std::string origin = reinterpret_cast<const char *>(sqlite3_column_text(previousStmt, 10));
+        const bool hasSourceRows = sqlite3_column_int(previousStmt, 11) != 0;
         sqlite3_finalize(previousStmt);
 
         const char *restoreSql =
             "UPDATE memory_current_facts SET memory_key=?, value_text=?, memory_type=?,"
             " canonical_text=?, search_text=?, importance=?, confidence=?, source_start_id=?,"
-            " source_end_id=?, updated_at=?, active=1 "
+            " source_end_id=?, updated_at=?, origin=?, has_source_rows=?, active=1 "
             "WHERE user_id=? AND subject_key=? AND predicate=?;";
         sqlite3_stmt *restoreStmt = nullptr;
         if (sqlite3_prepare_v2(db, restoreSql, -1, &restoreStmt, nullptr) == SQLITE_OK)
@@ -592,9 +696,11 @@ void MemoryStore::restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSo
             sqlite3_bind_int64(restoreStmt, 8, static_cast<sqlite3_int64>(sourceStartId));
             sqlite3_bind_int64(restoreStmt, 9, static_cast<sqlite3_int64>(sourceEndId));
             sqlite3_bind_int64(restoreStmt, 10, static_cast<sqlite3_int64>(clock()));
-            sqlite3_bind_int64(restoreStmt, 11, static_cast<sqlite3_int64>(user_id));
-            sqlite3_bind_text(restoreStmt, 12, key.first.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(restoreStmt, 13, key.second.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(restoreStmt, 11, origin.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(restoreStmt, 12, hasSourceRows ? 1 : 0);
+            sqlite3_bind_int64(restoreStmt, 13, static_cast<sqlite3_int64>(user_id));
+            sqlite3_bind_text(restoreStmt, 14, key.first.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(restoreStmt, 15, key.second.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_step(restoreStmt);
         }
         sqlite3_finalize(restoreStmt);
@@ -652,7 +758,7 @@ std::vector<MemoryItem> MemoryStore::search(uint64_t user_id,
 
     const char *sql =
         "SELECT id, memory_key, memory_type, canonical_text, search_text, importance, confidence,"
-        " source_start_id, source_end_id, created_at, updated_at "
+        " source_start_id, source_end_id, created_at, updated_at, origin, has_source_rows "
         "FROM memories WHERE user_id=? AND active=1 "
         "AND (canonical_text LIKE ? ESCAPE '\\' OR search_text LIKE ? ESCAPE '\\') "
         "ORDER BY updated_at DESC LIMIT ?;";
@@ -686,6 +792,8 @@ std::vector<MemoryItem> MemoryStore::search(uint64_t user_id,
             item.source_end_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 8));
             item.created_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 9));
             item.updated_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 10));
+            item.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 11));
+            item.has_source_rows = sqlite3_column_int(stmt, 12) != 0;
             item.relevance = scoreRecallText(
                 plan, item.canonical_text + " " + item.search_text) +
                 item.importance * 2.0 + item.confidence;
@@ -753,7 +861,8 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 "SELECT f.subject_key, COALESCE(e.entity_type,''),"
                 " COALESCE(e.canonical_name,f.subject_key), COALESCE(e.aliases,''),"
                 " f.predicate, f.value_text, f.memory_type, f.canonical_text, f.search_text,"
-                " f.importance, f.confidence, f.source_start_id, f.source_end_id, f.updated_at "
+                " f.importance, f.confidence, f.source_start_id, f.source_end_id, f.updated_at,"
+                " f.origin, f.has_source_rows "
                 "FROM memory_current_facts f LEFT JOIN memory_entities e "
                 "ON e.user_id=f.user_id AND e.entity_key=f.subject_key "
                 "WHERE f.user_id=? AND f.active=1;";
@@ -778,6 +887,8 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 fact.confidence = sqlite3_column_double(stmt, 10);
                 fact.source_start_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 11));
                 fact.source_end_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 12));
+                fact.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 14));
+                fact.has_source_rows = sqlite3_column_int(stmt, 15) != 0;
                 fact.valid_from_source_id = fact.source_start_id;
                 fact.status = "active";
                 fact.temporal = temporal;
@@ -794,11 +905,13 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 " COALESCE(e.canonical_name,h.subject_key), COALESCE(e.aliases,''),"
                 " h.predicate, h.value_text, h.memory_type, h.canonical_text, h.search_text,"
                 " h.importance, h.confidence, h.source_start_id, h.source_end_id,"
-                " h.valid_from_source_id, COALESCE(h.valid_to_source_id,0), h.status "
+                " h.valid_from_source_id, COALESCE(h.valid_to_source_id,0), h.status,"
+                " h.origin, h.has_source_rows "
                 "FROM memory_fact_history h LEFT JOIN memory_entities e "
                 "ON e.user_id=h.user_id AND e.entity_key=h.subject_key "
                 "WHERE h.user_id=? AND h.status NOT IN ('removed','retracted') "
-                "ORDER BY h.valid_from_source_id ASC;";
+                // 借来的行号会相同，相同时先写的在前
+                "ORDER BY h.valid_from_source_id ASC, h.subject_key, h.predicate, h.id;";
             sqlite3_stmt *stmt = nullptr;
             if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
                 continue;
@@ -823,6 +936,8 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 fact.valid_from_source_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 13));
                 fact.valid_to_source_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 14));
                 fact.status = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 15));
+                fact.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 16));
+                fact.has_source_rows = sqlite3_column_int(stmt, 17) != 0;
                 fact.temporal = temporal;
                 fact.relevance = relevanceFor(fact);
                 if (fact.relevance > 0.0)
@@ -837,8 +952,8 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
             for (auto &entry : grouped)
             {
                 auto &versions = entry.second;
-                std::sort(versions.begin(), versions.end(), [](const StructuredFactResult &left,
-                                                               const StructuredFactResult &right) {
+                std::stable_sort(versions.begin(), versions.end(), [](const StructuredFactResult &left,
+                                                                      const StructuredFactResult &right) {
                     return left.valid_from_source_id < right.valid_from_source_id;
                 });
                 if (temporal == "earliest" && !versions.empty())
@@ -970,7 +1085,7 @@ std::vector<std::pair<std::string, std::string>> MemoryStore::cardSlots(uint64_t
 }
 
 bool MemoryStore::setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                              const std::string &canonicalText, int64_t sourceId)
+                              const std::string &canonicalText, int64_t sourceId, const std::string &origin)
 {
     if (user_id == 0)
         return false;
@@ -983,6 +1098,7 @@ bool MemoryStore::setCardSlot(uint64_t user_id, const std::string &predicate, co
     write.value = value;
     write.canonicalText = canonicalText;
     write.sourceId = sourceId;
+    write.origin = origin;
     return setSubjectSlot(user_id, write);
 }
 
@@ -1044,6 +1160,7 @@ bool MemoryStore::setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write)
     item.confidence = 1.0;
     item.source_start_id = write.sourceId;
     item.source_end_id = write.sourceId;
+    item.origin = write.origin;
     upsertStructuredFact(item, clock());
     return true;
 }

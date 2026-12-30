@@ -22,6 +22,7 @@ struct SubjectSlotWrite
     std::string value;       // 空 = 清掉这一项（当前事实停用、历史关闭）
     std::string canonicalText; // 给召回看的一句；空 = 用 value
     int64_t sourceId = 0;      // 来源号：0 = 不随任何一轮对话回滚
+    std::string origin;        // 在哪个会话里写下的（同 MemoryItem::origin）；空 = 不知道
 };
 
 class MemoryStore
@@ -37,6 +38,7 @@ public:
     bool isOpen() const;
     void upsert(const MemoryItem &item);
     void deactivate(uint64_t user_id, const std::string &memoryKey);
+    // 撤回来源行号 ≥ firstSourceId 的记忆，事实退回之前的一版；行号是借来的（has_source_rows 为假）不受影响
     void deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId);
     void clearUser(uint64_t user_id);
     std::vector<MemoryItem> search(uint64_t user_id, const std::vector<std::string> &queries,
@@ -52,7 +54,7 @@ public:
     // cardSlots：某人当前有效的卡片事实（谓词 → 值）；setCardSlot：写一个槽位，value 为空 = 清掉
     std::vector<std::pair<std::string, std::string>> cardSlots(uint64_t user_id);
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                     const std::string &canonicalText, int64_t sourceId);
+                     const std::string &canonicalText, int64_t sourceId, const std::string &origin = {});
 
     // 某个主体的一组事实（人物卡与群卡共用的机制，ADR-036）。属主 owner 是这些事实属于谁：人物卡是那个人，
     // 群卡不属于任何一个人，记为 0（QQ 号与群号同是数字、可能重号，群号不放进属主）。
@@ -80,6 +82,8 @@ private:
     void deactivateStructuredFact(uint64_t user_id, const std::string &memoryKey,
                                   int64_t validToSourceId, const std::string &status);
     void restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSourceId);
+    // 当前值的行号是借来的：它不撤，但历史里由被撤回的对话写下的版本要处理
+    void withdrawVersionsBehindKeptFacts(uint64_t user_id, int64_t firstSourceId);
     const WallClock clock;
     sqlite3 *db = nullptr;
     mutable std::mutex dbMutex;

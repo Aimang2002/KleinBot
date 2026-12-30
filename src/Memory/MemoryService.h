@@ -40,9 +40,11 @@ public:
     MemoryService(const MemoryService &) = delete;
     MemoryService &operator=(const MemoryService &) = delete;
 
+    // origin：这一轮来自哪个会话，不透明，空 = 不知道。hasSourceRows：两个来源号是不是这个人自己在 conversations
+    // 里的行；假 = 借来的号，只用来排先后。两样都只随记忆存下，不进提取请求
     void enqueueTurn(uint64_t user_id, const std::string &userText,
                      const std::string &assistantText, int64_t sourceStartId,
-                     int64_t sourceEndId);
+                     int64_t sourceEndId, const std::string &origin = {}, bool hasSourceRows = true);
     // trace（S3d 可追溯，ADR-039）：非空时把返回的条目（事实、记忆、原始对话）按返回的顺序接在后面
     std::string recall(uint64_t user_id, const std::vector<std::string> &queries,
                        std::size_t limit,
@@ -60,7 +62,7 @@ public:
     // 时候前进（写槽位、按人清除、按来源回滚），PersonCards 的缓存据此失效。批量提取不写这个前缀
     std::vector<std::pair<std::string, std::string>> cardSlots(uint64_t user_id);
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                     const std::string &canonicalText, int64_t sourceId);
+                     const std::string &canonicalText, int64_t sourceId, const std::string &origin = {});
     std::uint64_t cardGeneration() const { return cardGen.load(); }
     // 某个主体的一组事实（人物卡与群卡共用，ADR-036；见 MemoryStore::subjectSlots）。写入与清除同样让
     // 卡片代数前进，GroupCards 的缓存据此失效

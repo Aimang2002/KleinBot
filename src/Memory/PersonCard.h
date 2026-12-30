@@ -87,9 +87,9 @@ struct PersonCardBackend
     std::function<bool()> enabled;
     // 某人的全部卡片事实：谓词（含 card. 前缀）→ 值
     std::function<std::vector<std::pair<std::string, std::string>>(std::uint64_t)> slots;
-    // 写一个槽位（value 为空 = 清掉）；canonical 是给召回看的一句
+    // 写一个槽位（value 为空 = 清掉）；canonical 是给召回看的一句；origin 是在哪个会话里写下的，空 = 不知道
     std::function<bool(std::uint64_t, const std::string &predicate, const std::string &value,
-                       const std::string &canonical, std::int64_t sourceId)>
+                       const std::string &canonical, std::int64_t sourceId, const std::string &origin)>
         set;
     // 记忆库里卡片可能变了的代数（写入、按人清除、按来源回滚都会变）；缓存据此失效
     std::function<std::uint64_t()> generation;
@@ -122,9 +122,9 @@ public:
     PersonCard ensure(std::uint64_t userId, std::time_t now);
     // 她写一个槽位：slot = wanted_name / my_name / name_for_me / note；note 用 index（1–5）指明哪一条，
     // 0 = 放进第一个空位；value 去首尾空白后为空 = 清掉。sourceId 是写它的那一轮对话的会话行 id
-    //（0 = 不随对话回滚；怎么取见文件头）
+    //（0 = 不随对话回滚；怎么取见文件头）；origin 是在哪个会话里写下的，不透明，空 = 不知道
     WriteResult write(std::uint64_t userId, const std::string &slot, const std::string &value,
-                      int index, std::int64_t sourceId = 0);
+                      int index, std::int64_t sourceId = 0, const std::string &origin = {});
 
     // 私聊：建卡并渲染成 system 段；未启用或 userId 为 0 返回空串
     std::string privateSection(std::uint64_t userId, const std::string &nickname, std::time_t now);

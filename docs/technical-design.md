@@ -527,6 +527,7 @@ flowchart TB
 | [ADR-046](adr/ADR-046.md) | 核心入站契约（草案）：平台无关的事件类型，由边缘分两段翻译 |
 | [ADR-047](adr/ADR-047.md) | 模型用量在统一出口上报：按天累加，另按次留 14 天带会话标识的明细 |
 | [ADR-048](adr/ADR-048.md) | 一次回复的边界由调用方填好，历史、人格、说话人各取各的 |
+| [ADR-049](adr/ADR-049.md) | 长期记忆记下来自哪个会话 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -810,7 +811,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 6. 重新调用模型，最多 5 轮工具循环；
 7. 校验 HTTP 状态码和内容；
 8. 将 assistant 回复写入 `historyOf` 的内存会话和 SQLite；
-9. 将本轮用户原文/助手文本加入 `speaker` 的长期记忆异步队列；
+9. 将本轮用户原文/助手文本加入 `speaker` 的长期记忆异步队列，带上会话标识作来源（ADR-049）；
 10. 回答被截断或被内容过滤拦下时，她的话保持原样，提示的种类放进 `ChatReply::notice`。
 
 群聊背景等临时材料走 `requestContext`：只附在请求副本的最后一条 user 消息尾部，不参与第 1 步落库、第 9 步记忆提取，也不进入自动召回查询（M0 边界，2026-10-25）。模型看到的请求内容与修复前一致，差异只在持久化与召回侧。
@@ -924,7 +925,7 @@ CREATE TABLE user_persona (
 
 `ConversationStore` 自身使用 `dbMutex`，确保数据库连接访问串行化。`UserSessionService::appendMessage` 在同一把会话锁中先修改内存，再调用 `store.append`，因此正常路径下内存和 SQLite 具有 write-through 语义。
 
-SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WAL journal mode。当前没有 schema 版本表、迁移框架或自动备份机制；DDL 通过 `CREATE TABLE IF NOT EXISTS` 完成兼容性最低的初始化。
+SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WAL journal mode。当前没有 schema 版本表、迁移框架或自动备份机制；DDL 通过 `CREATE TABLE IF NOT EXISTS` 完成兼容性最低的初始化；给已有的表加列时，打开库先查有没有这一列，没有才 `ALTER TABLE … ADD COLUMN`（执行记录的 `recall_json`、长期记忆的来源列，§11.4）。
 
 ### 10.6 图片资源存储
 
@@ -1022,7 +1023,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 ### 11.2 异步批处理算法
 
-每次有状态聊天成功后，`ChatService` 将一轮 user（仅用户原文，不含群背景等请求临时上下文）/assistant 文本和对应 SQLite source ID 放入 `MemoryService`：
+每次有状态聊天成功后，`ChatService` 将一轮 user（仅用户原文，不含群背景等请求临时上下文）/assistant 文本和对应 SQLite source ID 放入 `MemoryService`，同时带上来源（ADR-049）：会话标识，以及这两个 source ID 是不是说话人自己的行（历史记在说话人名下时才是）。来源只随记忆存下，不进提取请求。
 
 1. 以用户 ID 聚合 pending batch；
 2. 记录最后更新时间和当前 epoch；
@@ -1033,7 +1034,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 这样模型提取不阻塞用户主回复，但记忆具有最终一致性，刚产生的内容不保证立即可召回。
 
-**换模型与学习积压（ADR-037）**：提取与回想按同一个顺序换模型：`memory.model` → `chat.default_model` → `models.worker`。都没成时，这次发给模型的请求原样拷贝进会话库的 `learning_backlog` 表（`src/Persistence/LearningBacklog`）：种类（`memory` / `reflection`）、属主（QQ 号 / 群号）、system 与 user 提示词、处理结果要用的上下文（提取：来源号；回想：决策号、当时的群聊原文、在场的人、经历次数）、存进来的时刻、连续没成的次数、下一次重发的时刻。存的是拷贝：群聊缓冲过期、撤回对话都不影响它，只有 `#重置上下文` 删掉那个人的私聊积压。存进来后每 10 分钟重发一次、至多 3 次；用完等模型恢复——任何一次学习调用成功就把全部积压马上排上（次数从头算），提取的后台线程每 30 秒、回想的工作线程随 `pump`（60 秒节流）各自一条一条补，补上一条接着补下一条；存满 7 天的丢弃。模型回了但解析不出的算有结果，不进积压。
+**换模型与学习积压（ADR-037）**：提取与回想按同一个顺序换模型：`memory.model` → `chat.default_model` → `models.worker`。都没成时，这次发给模型的请求原样拷贝进会话库的 `learning_backlog` 表（`src/Persistence/LearningBacklog`）：种类（`memory` / `reflection`）、属主（QQ 号 / 群号）、system 与 user 提示词、处理结果要用的上下文（提取：来源号、来源会话与有没有原文行，以前存下的没有后两样，按“不知道来源、有原文行”算；回想：决策号、当时的群聊原文、在场的人、经历次数）、存进来的时刻、连续没成的次数、下一次重发的时刻。存的是拷贝：群聊缓冲过期、撤回对话都不影响它，只有 `#重置上下文` 删掉那个人的私聊积压。存进来后每 10 分钟重发一次、至多 3 次；用完等模型恢复——任何一次学习调用成功就把全部积压马上排上（次数从头算），提取的后台线程每 30 秒、回想的工作线程随 `pump`（60 秒节流）各自一条一条补，补上一条接着补下一条；存满 7 天的丢弃。模型回了但解析不出的算有结果，不进积压。
 
 ### 11.3 记忆提取模型协议
 
@@ -1071,11 +1072,24 @@ CREATE TABLE memories (
     active INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
+    origin TEXT NOT NULL DEFAULT '',
+    has_source_rows INTEGER NOT NULL DEFAULT 1,
     UNIQUE(user_id, memory_key)
 );
 ```
 
 `memory_key` 是用户范围内的逻辑主键。`upsert` 使用 `ON CONFLICT(user_id, memory_key)` 更新规范文本、搜索文本、评分和 source 区间，并重新激活条目。删除采用软删除，将 `active=0`，保留历史行以便审计。
+
+**来源（ADR-049）**：`origin` 是来自哪个会话（不透明的会话标识，空 = 不知道），`has_source_rows` 是来源行号是否指向 `conversations` 里这个人自己的行。为 0 时行号是借来的，只用来排先后：不拿它取原始对话证据，也不按它撤回。一批对话都来自同一个会话才记那个会话，混着的记空。
+
+这次给已有的表加列，按 §22.6 逐条回答：
+
+- 版本与升级：没有版本号，打开库时逐列查，缺哪列补哪列，可以反复启动，中途失败下次接着补。`memories`、`memory_current_facts`、`memory_fact_history` 各执行 `ALTER TABLE <表> ADD COLUMN origin TEXT NOT NULL DEFAULT ''` 与 `ALTER TABLE <表> ADD COLUMN has_source_rows INTEGER NOT NULL DEFAULT 1`，`memory_entities` 只加 `origin`。旧行因此是“不知道来源、有原文行”；
+- 回滚：旧程序能直接打开新库，它的读写都写明列名，多出来的列取默认值。它改写已有的行时不更新来源，那一行会留着上一次的来源；
+- 索引：不加。按人取的行本来就要逐行打分，来源在读出之后判断；
+- 数据库不可用：补列失败记 ERROR，长期记忆降级为不可用，与建表失败相同，聊天照常；
+- 重置、撤回与删除：`#重置上下文` 与按主体清除整行删，来源随行走；`#删除上条对话` 只撤有原文行的（§11.7）；
+- 多连接：补列在构造时做，沿用 5 秒 busy timeout 与 WAL。
 
 ### 11.5 结构化事实表
 
@@ -1085,12 +1099,14 @@ CREATE TABLE memories (
 - `memory_current_facts`：主键为 `(user_id, subject_key, predicate)`，保存当前值、来源、评分和 active 状态；
 - `memory_fact_history`：保存每个属性值版本、来源消息区间、有效 source ID 区间和 `active`、`superseded`、`removed`、`retracted` 状态。
 
-新值写入时关闭旧 active 历史版本，再更新当前事实并插入新 active 版本。相同值被再次确认时更新当前事实来源，不重复创建版本。显式遗忘会撤回该属性的当前值和全部历史；删除最近上下文时，来源位于删除区间内的版本标记为 removed，并自动恢复删除边界之前最近的有效版本。
+当前事实与历史各带自己的 `origin`、`has_source_rows`（含义同 §11.4，ADR-049）：相同值再次确认时，当前事实的来源换成最近那次，历史里这一版的不变。`memory_entities` 只有 `origin`：名字与别名是并起来的，来过不止一个会话就记空。版本先后按来源行号排，行号相同时（借来的行号会相同）按写入先后。
+
+新值写入时关闭旧 active 历史版本，再更新当前事实并插入新 active 版本。相同值被再次确认时更新当前事实来源，不重复创建版本。显式遗忘会撤回该属性的当前值和全部历史；删除最近上下文时，来源位于删除区间内、且有原文行的版本标记为 removed，并自动恢复剩下的里最近的有效版本，来源也恢复成那一版自己的。
 
 人物卡（§11.8）与群卡（§11.9）不经批量提取写这三张表，而是经一组按主体的读写（ADR-036，`MemoryStore`，由 `MemoryService` 转出）：
 
 - `subjectSlots(owner, subjectKey, predicatePrefix)`：属主 `owner` 下主体 `subjectKey` 里谓词以 `predicatePrefix` 开头的当前 active 事实，谓词 → 值，按谓词排序；前缀按字面比较，不用 `LIKE`（前缀里的 `_`、`%` 不当通配符）；
-- `setSubjectSlot(owner, SubjectSlotWrite)`：写一项。`SubjectSlotWrite` 带主体键、主体类型、进实体表的名字、谓词、`memory_key`（属主下唯一，清掉这一项时按它找）、值、给召回看的规范文本与来源号；值非空时按 `profile` 类事实走上面的版本规则（同主体同谓词的新值取代旧值、旧值在历史里记 superseded），值为空时走撤销一条事实的路径（retracted）；
+- `setSubjectSlot(owner, SubjectSlotWrite)`：写一项。`SubjectSlotWrite` 带主体键、主体类型、进实体表的名字、谓词、`memory_key`（属主下唯一，清掉这一项时按它找）、值、给召回看的规范文本、来源号与来源会话；值非空时按 `profile` 类事实走上面的版本规则（同主体同谓词的新值取代旧值、旧值在历史里记 superseded），值为空时走撤销一条事实的路径（retracted）；
 - `clearSubject(owner, subjectKey)`：删掉属主下这个主体的当前事实、历史与实体行，返回删掉的当前事实条数。
 
 属主是这些事实属于谁：人物卡是那个人，群卡不属于任何一个人，记为 0。`MemoryService` 的写入与清除都让卡片代数 `cardGeneration()` 前进，两种卡的缓存据此失效。
@@ -1120,7 +1136,7 @@ CREATE TABLE memories (
 6. 原始历史按同一文本相关性评分，并按消息时间处理同分结果；
 7. 过滤已由结构化事实或长期记忆证据覆盖的重复原始消息；
 8. 将三类候选统一排序并截断到召回上限；
-9. 根据 source ID 区间回取原始对话证据；
+9. 根据 source ID 区间回取原始对话证据，只对有原文行的条目做；
 10. 没有结果时返回明确的未命中提示；自动入口会将该提示折叠为空，不向主模型注入无效证据；有结果时只在本次请求副本中附加动态上下文，不改变稳定 system prompt。
 
 当前召回不使用 Embedding。候选读取仍是多短语 `LIKE`，相关性由完整短语命中、拆分词命中、中文 n-gram 覆盖率共同计算；长期记忆的 `importance` 和 `confidence` 只作为加分项，不能再完全替代查询相关性。`search_text` 的同义表达仍由提取模型生成。
@@ -1142,7 +1158,7 @@ CREATE TABLE memories (
 
 - 删除内存 history 尾部最后一轮；
 - 删除 SQLite 中对应数量的尾部行；
-- 通过首个被删除 source ID，使相关 memory 失效；
+- 通过首个被删除 source ID，使相关 memory 失效；行号是借来的不受影响，它取代掉的旧值若出自被删的对话则从历史里撤掉（ADR-049）；
 - 增加 epoch 并清掉未处理 batch。
 
 worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户在后台提取期间执行重置或回滚，旧 batch 的结果被丢弃，避免删除后的记忆被异步任务重新写回。提取没成要存进学习积压时，先在队列锁里确认 epoch 没变再存，不把刚被清掉的对话存回去；`#删除上条对话` 不动已存的积压（存的是拷贝，ADR-037）。
@@ -1152,7 +1168,7 @@ worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户
 她每次和一个人说话、或这个人在群里在场时，手里都有一张关于这个人的卡片——不靠召回，确定性加载（离线回放里寒暄与不带疑问词的话召回不到，批量提取又有延迟，“以后叫我小白”不会当场生效）。卡片是关于这个人的事实，她随时可以当场改；事实分个人、群、公认三层（ADR-036），人物卡与长期记忆是个人这一层。认识账本只记她的做法（包括说话方式 kind=style，ADR-044）：ADR-035 起不再收挂在某个人身上的新条目（person 条目），此前写下的照旧取用。
 
 - **槽位**（`src/Memory/PersonCard`）：程序给出、谁也改不了的——QQ 号、昵称快照、是不是部署者（只由 `bot.manager_id` 算出）、建卡日期（第一次建卡时写一次，只存不显示）；她自己记的——`wanted_name`（对方希望被怎么叫）、`my_name`（她怎么叫对方）、`name_for_me`（对方怎么叫她）与几条 `note`。
-- **存储**：不建表、不加列，复用 §11.5 的结构化事实表：属主是这个人，`subject_key='user:self'`、谓词带保留前缀 `card.`（`MemoryStore::cardSlots / setCardSlot`，即主体固定为 `user:self`、前缀 `card.` 的 `subjectSlots / setSubjectSlot`，经 `MemoryService` 对外）；批量提取跳过这个前缀（`isPersonCardPredicate`）；按人清除与按来源回滚沿用事实表，卡片一起清掉或回退。来源号决定 `#删除上条对话` 撤不撤：建卡日期是程序给出的事实，来源号为 0，不随对话回滚；她在某一轮里给说话人自己记下的槽位，来源号是那一轮的会话行 id，删掉那一轮就回到上一版；她给别人记下的，来源号为 0，那个人删自己的对话不撤它。`PersonCards` 带缓存，`MemoryService::cardGeneration()` 在写槽位、按人清除、按来源回滚后前进（群卡的写入与清除也让它前进），缓存据此失效。
+- **存储**：不建表、不加列，复用 §11.5 的结构化事实表：属主是这个人，`subject_key='user:self'`、谓词带保留前缀 `card.`（`MemoryStore::cardSlots / setCardSlot`，即主体固定为 `user:self`、前缀 `card.` 的 `subjectSlots / setSubjectSlot`，经 `MemoryService` 对外）；批量提取跳过这个前缀（`isPersonCardPredicate`）；按人清除与按来源回滚沿用事实表，卡片一起清掉或回退。来源号决定 `#删除上条对话` 撤不撤：建卡日期是程序给出的事实，来源号为 0，不随对话回滚；她在某一轮里给说话人自己记下的槽位，来源号是那一轮的会话行 id，删掉那一轮就回到上一版；她给别人记下的，来源号为 0，那个人删自己的对话不撤它。两种都记下是在哪个会话里写的（ADR-049），建卡日期没有来源会话。`PersonCards` 带缓存，`MemoryService::cardGeneration()` 在写槽位、按人清除、按来源回滚后前进（群卡的写入与清除也让它前进），缓存据此失效。
 - **加载**：私聊里作为稳定文本接在 `situationNote` 里进 system（卡片改了才变一次）；群聊在本轮 user 侧，见 §10.8。
 - **更新**：工具 `update_person_card`（§12），私聊与群聊都开放、不要求管理员，当场写库并使缓存失效；护栏只有槽位白名单、单行与长度上限。
 - **开关**：`memory.enabled` 为真且记忆库可用；否则什么都不加、请求逐字不变，工具不出现。
@@ -1165,7 +1181,7 @@ worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户
 
 - **形状**（`src/Memory/GroupCard`，规则常量 `GroupCardRules`）：属性 + 值；每群至多 8 项（不含说话形态），属性至多 16 码点（ADR-044 起由 12 放宽，给“说话形态（…）”留出 10 个字的场合名），值至多 40 码点，都只能是一行，不得有连续 5 个以上的数字（像群号、QQ 号）。同一属性写新的值就取代旧的，旧值在历史里记 superseded；值去首尾空白后为空 = 这一项不再成立、清掉。满 8 项时只能改已有的一项，或先清掉一项再加。护栏只查形状，不判断写得对不对。
 - **说话形态**（ADR-044，`src/Memory/GroupCardShape.h`）：属性名以“说话形态”开头的项记这个群的人整体怎么说话（长短、标点、连发、客气或随意、尺度、怎么起哄），按场合一种一项（“说话形态（平时闲聊）”）；场合是大家当时在干什么、什么气氛，不是聊的话题，由回想的提示词定义。它是关于这个群的事实，只对这个群生效、每轮都带，存储与加载同其余各项；另算项数，每群至多 `kMaxSpeechShapeItems`（6）种场合，满了不再新增场合名、改写已有的照常，不自动删旧的。回想里只给名字不给旧值、值为空的写入忽略、群友的文字消息太少或只有一个人在说时不写（§10.8）；“以‘说话形态’开头”只有 `isSpeechShapeAttribute` 一处判断。
-- **存储**：不建表、不加列，复用 §11.5 的结构化事实表与按主体的读写：属主 `kGroupCardOwner`（0：群卡不属于任何一个人；群号与 QQ 号同是数字、可能重号，所以群号不放进属主），`subject_key='group:<群号>'`，谓词 `card.<属性>`，`memory_key='group:<群号>|card.<属性>'`（属主 0 下所有群共用一个命名空间，带上群号才唯一），来源号恒为 0（不随任何一个人删除自己的对话而回滚）。按人清除、按来源回滚与召回都按属主过滤，碰不到群卡；批量提取也不写属主 0。`GroupCards` 经组合根给的后端 `GroupCardBackend`（`enabled` / `slots` / `set` / `clear` / `generation`）读写 `MemoryService::subjectSlots / setSubjectSlot / clearSubject`，按群缓存，缓存随与人物卡共用的卡片代数失效；写完再丢掉这个群的缓存，下一次请求里就是新的。
+- **存储**：不建表、不加列，复用 §11.5 的结构化事实表与按主体的读写：属主 `kGroupCardOwner`（0：群卡不属于任何一个人；群号与 QQ 号同是数字、可能重号，所以群号不放进属主），`subject_key='group:<群号>'`，谓词 `card.<属性>`，`memory_key='group:<群号>|card.<属性>'`（属主 0 下所有群共用一个命名空间，带上群号才唯一），来源号恒为 0（不随任何一个人删除自己的对话而回滚），来源会话留空（它不参与召回，属于哪个群已经写在主体里）。按人清除、按来源回滚与召回都按属主过滤，碰不到群卡；批量提取也不写属主 0。`GroupCards` 经组合根给的后端 `GroupCardBackend`（`enabled` / `slots` / `set` / `clear` / `generation`）读写 `MemoryService::subjectSlots / setSubjectSlot / clearSubject`，按群缓存，缓存随与人物卡共用的卡片代数失效；写完再丢掉这个群的缓存，下一次请求里就是新的。
 - **加载**：群聊里被 @ 的回复、话题会话轮与判定器（§10.8），放在本轮 user 侧尾部，顺序是群卡、在场的人、她的认识；绝不进 system。私聊不带。
 - **更新**：她在群里用工具 `update_group_card`（§12）当场改一项，改的是当前这个群（群号来自会话，不由模型填）；回想时也可以写（§10.8），同一套护栏，回想这边另挡照抄现场与写了在场的人。管理员私聊里 `forget_guidance` 按 `group:<群号>` 清除认识时，这个群的群卡连同历史一起删（`ForgetGuidanceAction::setGroupFactsEraser`，组合根接到 `GroupCards::clear`）。
 - **开关**：长期记忆可用且 `memory.enabled` 为真（`MemoryService::isEnabled`）；否则什么都不加、请求逐字不变，写卡工具不出现，回想时看到的群卡为空、模型给的群卡项不写也不算挡掉。
@@ -1825,7 +1841,7 @@ Memory worker 的重要规则：
 | DEBT-007 | `Message` 同时做路由和输出策略 | 出现第二个消息平台或 Message 构造函数继续膨胀 | `MessageRouter` + QQ 入站适配器；输出策略由应用层结果或专用策略对象承载 | 先提取纯函数 `classify`、`dispatchTarget`；保持外部行为；最后迁移资源和命令注册 | 现在它仍然是明确的 QQ 适配器，直接拆分会制造更多对象 |
 | DEBT-010 | 长期记忆 pending 不持久化 | 记忆完整性成为产品承诺 | 可恢复的 `memory_jobs` 表或对话 offset 扫描 | 先保存 batch source ID 和状态；worker 幂等；启动恢复未完成任务；保留 epoch | 当前长期记忆是增强功能，原始历史仍可召回 |
 | DEBT-011 | 模型/语音设置只在内存 | 用户要求重启后保留个性化设置 | `user_settings` 表和版本化设置 DTO | 先定义 reset 的设置语义；写入成功后更新内存；启动懒加载；旧用户使用默认值 | 人格已由 `user_persona` 表持久化（见 10.4），模型和语音仍未持久化 |
-| DEBT-012 | SQLite 没有迁移版本 | 表结构需要新增字段或索引 | schema version + 事务迁移 | 增加 `schema_meta`；每次迁移备份/事务；失败停止迁移但保留旧库 | 当前表结构稳定，`IF NOT EXISTS` 足够启动新库但不能迁移旧库 |
+| DEBT-012 | SQLite 没有迁移版本 | 表结构需要新增字段或索引 | schema version + 事务迁移 | 增加 `schema_meta`；每次迁移备份/事务；失败停止迁移但保留旧库 | 当前表结构稳定，`IF NOT EXISTS` 足够启动新库但不能迁移旧库；加列用“先查再 `ALTER TABLE`”逐列补（§10.5），还没有需要改旧数据的迁移 |
 | DEBT-013 | 提醒使用 timestamp 作为 map key | 同一时间允许多个提醒 | 唯一 event ID + 按时间排序的容器 | 先把 value 加 ID；改为 `multimap` 或 priority queue；再决定是否持久化 | 当前提醒创建入口已经缺失，先恢复产品入口再扩展 |
 | DEBT-014 | HTTP 代码在两个 adapter 重复 | 第三个 HTTP 模型适配器出现 | `HttpClient` 只承载传输、代理、超时和响应 | 先锁定三个 adapter 的共同参数；抽纯传输 DTO；适配器继续负责供应商 JSON | 两个实现尚不足以确定稳定抽象 |
 | DEBT-015 | 图片下载缺少安全边界 | 开放公网图片、生产部署或出现恶意 URL | 下载策略对象：协议白名单、DNS/IP 限制、大小、超时、MIME 校验 | 先限制响应大小和总时长；再做 URL/IP 校验；最后接入隔离下载器 | 当前功能已存在，但安全风险不能在公网场景下继续接受 |

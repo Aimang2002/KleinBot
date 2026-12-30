@@ -27,6 +27,8 @@ struct StructuredFactResult
     double confidence = 0.5;
     int64_t source_start_id = 0;
     int64_t source_end_id = 0;
+    std::string origin;          // 同 MemoryItem::origin
+    bool has_source_rows = true; // 同 MemoryItem::has_source_rows
     int64_t valid_from_source_id = 0;
     int64_t valid_to_source_id = 0;
     std::string status;

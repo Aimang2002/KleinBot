@@ -34,7 +34,7 @@ bool coveredByMemory(const TimestampedMessage &message,
         return false;
     for (const auto &memory : memories)
     {
-        if (memory.relevance < minimumRelevance)
+        if (memory.relevance < minimumRelevance || !memory.has_source_rows)
             continue;
         if (message.id >= memory.source_start_id && message.id <= memory.source_end_id)
             return true;
@@ -50,7 +50,7 @@ bool coveredByStructuredFact(const TimestampedMessage &message,
         return false;
     for (const auto &fact : facts)
     {
-        if (fact.relevance + 40.0 < minimumRelevance)
+        if (fact.relevance + 40.0 < minimumRelevance || !fact.has_source_rows)
             continue;
         if (message.id >= fact.source_start_id && message.id <= fact.source_end_id)
             return true;
@@ -89,7 +89,7 @@ MemoryService::~MemoryService()
 
 void MemoryService::enqueueTurn(uint64_t user_id, const std::string &userText,
                                 const std::string &assistantText, int64_t sourceStartId,
-                                int64_t sourceEndId)
+                                int64_t sourceEndId, const std::string &origin, bool hasSourceRows)
 {
     // 开关在队列锁之外取（活值的锁不与 queueMutex 嵌套）
     if (!storeOpen || !config.get()->enabled || userText.empty() || assistantText.empty())
@@ -101,7 +101,7 @@ void MemoryService::enqueueTurn(uint64_t user_id, const std::string &userText,
     PendingBatch &batch = pending[user_id];
     batch.epoch = userEpoch[user_id];
     batch.lastUpdated = std::chrono::steady_clock::now();
-    batch.turns.push_back({userText, assistantText, sourceStartId, sourceEndId});
+    batch.turns.push_back({userText, assistantText, sourceStartId, sourceEndId, origin, hasSourceRows});
     queueChanged.notify_one();
 }
 
@@ -213,8 +213,10 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
                 output << "]";
             }
             output << "\n";
-            auto evidence = conversationStore.loadByIdRange(
-                user_id, fact.source_start_id, fact.source_end_id, 1);
+            std::vector<TimestampedMessage> evidence;
+            if (fact.has_source_rows)
+                evidence = conversationStore.loadByIdRange(
+                    user_id, fact.source_start_id, fact.source_end_id, 1);
             if (!evidence.empty())
             {
                 output << "  原始对话证据：\n";
@@ -232,8 +234,10 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         found.memories.push_back(memory.id);
         output << "- [长期记忆/" << memory.memory_type << "] "
                << memory.canonical_text << "\n";
-        auto evidence = conversationStore.loadByIdRange(
-            user_id, memory.source_start_id, memory.source_end_id, 1);
+        std::vector<TimestampedMessage> evidence;
+        if (memory.has_source_rows)
+            evidence = conversationStore.loadByIdRange(
+                user_id, memory.source_start_id, memory.source_end_id, 1);
         if (!evidence.empty())
         {
             output << "  原始对话证据：\n";
@@ -386,7 +390,9 @@ void MemoryService::processBatch(uint64_t user_id, PendingBatch batch, const std
         if (backlog == nullptr || userEpoch[user_id] != batch.epoch)
             return;
         const nlohmann::json context = {{"source_start_id", request.sourceStartId},
-                                        {"source_end_id", request.sourceEndId}};
+                                        {"source_end_id", request.sourceEndId},
+                                        {"origin", request.origin},
+                                        {"has_source_rows", request.hasSourceRows}};
         const std::int64_t id =
             backlog->store(kBacklogKind, user_id, request.systemPrompt, request.userPrompt, context.dump());
         if (id != 0)
@@ -446,7 +452,7 @@ bool MemoryService::replayDue(const std::string &modelName)
             return false;
         epoch = userEpoch[user_id];
     }
-    // 原样重发存下的那份请求（ADR-037）；来源号在上下文里
+    // 原样重发存下的那份请求（ADR-037）；来源在上下文里，以前存的没有会话与原文行这两样，按默认算
     ExtractionRequest request;
     request.systemPrompt = entry->systemPrompt;
     request.userPrompt = entry->userPrompt;
@@ -455,6 +461,8 @@ bool MemoryService::replayDue(const std::string &modelName)
         const nlohmann::json context = nlohmann::json::parse(entry->contextJson);
         request.sourceStartId = context.value("source_start_id", std::int64_t{0});
         request.sourceEndId = context.value("source_end_id", std::int64_t{0});
+        request.origin = context.value("origin", std::string());
+        request.hasSourceRows = context.value("has_source_rows", true);
     }
     catch (const std::exception &)
     {
@@ -494,11 +502,11 @@ std::vector<std::pair<std::string, std::string>> MemoryService::cardSlots(uint64
 }
 
 bool MemoryService::setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                                const std::string &canonicalText, int64_t sourceId)
+                                const std::string &canonicalText, int64_t sourceId, const std::string &origin)
 {
     if (!storeOpen)
         return false;
-    const bool ok = store.setCardSlot(user_id, predicate, value, canonicalText, sourceId);
+    const bool ok = store.setCardSlot(user_id, predicate, value, canonicalText, sourceId, origin);
     ++cardGen;
     return ok;
 }

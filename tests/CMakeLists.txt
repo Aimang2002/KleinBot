@@ -38,6 +38,7 @@ add_executable(kleinbot_tests
     KnowledgeLedgerTests.cpp
     KnowledgeRecallTests.cpp
     LiveTests.cpp
+    MemoryOriginTests.cpp
     MemoryRecallTests.cpp
     ModelCatalogTests.cpp
     ModelEndpointResolverTests.cpp

@@ -46,7 +46,7 @@ flowchart TD
 
 | 字段 | 含义 | `reply` 里用在哪 |
 | --- | --- | --- |
-| `id` | 会话标识，不透明 | 用量统计、`ToolContext.conversation_id`、滚动摘要的杂务调用 |
+| `id` | 会话标识，不透明 | 用量统计、`enqueueTurn` 的来源（ADR-049）、`ToolContext.conversation_id`、滚动摘要的杂务调用 |
 | `speaker` | 谁在说话 | 工具场合与管理员校验、自动召回、`enqueueTurn`、`ToolContext.user_id` |
 | `historyOf` | 历史读写谁的 | 两次 `appendMessage`、`buildChatRequest` 的历史与锚点、`setContextDigest` |
 | `personaOf` | 人格与模型取谁的 | `buildChatRequest` 的人格与模型 |
@@ -141,7 +141,8 @@ LLM_content = terminalToolResult ? terminalToolContent : response.content
 code != 200 → status=Failed、failure=ModelServiceError（原因抹掉疑似密钥后只进日志，不落助手历史）
 空 → status=NoContent（不落助手历史）
 appendMessage("assistant", LLM_content + 每条"\n"+annotation)
-memoryService.enqueueTurn(user, text, LLM_content, userMsgId, assistantMsgId)
+memoryService.enqueueTurn(speaker, text, LLM_content, userMsgId, assistantMsgId,
+                          scope.id, historyOf == speaker)   // 后两项是来源，见卷14 §1.2
 finish_reason=="length" → notice=Truncated（她的话不变）
 finish_reason=="content_filter" → notice=ContentFiltered（她的话不变）
 suppressTerminalTextReply → status=Silent、text 为空；否则 status=Spoke、text = LLM_content

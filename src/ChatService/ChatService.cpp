@@ -276,8 +276,10 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
             persistedAssistantContent += "\n" + annotation;
         const int64_t assistantMessageId = this->userSession.appendMessage(
             scope.historyOf, "assistant", persistedAssistantContent);
-        this->memoryService.enqueueTurn(
-            scope.speaker, text, LLM_content, userMessageId, assistantMessageId);
+        // 长期记忆按说话人找原文、按说话人撤回：历史记在别人名下时，这两个行号对说话人来说不是自己的行
+        const bool rowsBelongToSpeaker = scope.historyOf == scope.speaker;
+        this->memoryService.enqueueTurn(scope.speaker, text, LLM_content, userMessageId, assistantMessageId,
+                                        scope.id, rowsBelongToSpeaker);
     }
 
     // 6. 回答被截断或拦下：她的话保持原样，这件事另外带出去

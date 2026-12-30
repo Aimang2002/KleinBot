@@ -180,7 +180,7 @@ PersonCard PersonCards::ensure(std::uint64_t userId, std::time_t now)
         return card;
     const std::string date = dateOf(now);
     // 来源号 0：建卡日期是程序给出的事实，不属于哪一轮对话，#删除上条对话 不撤它
-    if (backend.set(userId, kFirstSeen, date, "初次记下这个人的日期：" + date, 0))
+    if (backend.set(userId, kFirstSeen, date, "初次记下这个人的日期：" + date, 0, {}))
     {
         std::lock_guard<std::mutex> lock(mutex);
         cache.erase(userId);
@@ -190,7 +190,7 @@ PersonCard PersonCards::ensure(std::uint64_t userId, std::time_t now)
 
 PersonCards::WriteResult PersonCards::write(std::uint64_t userId, const std::string &slot,
                                             const std::string &rawValue, int index,
-                                            std::int64_t sourceId)
+                                            std::int64_t sourceId, const std::string &origin)
 {
     WriteResult result;
     if (!enabled())
@@ -269,7 +269,7 @@ PersonCards::WriteResult PersonCards::write(std::uint64_t userId, const std::str
         result.error = "slot 只能是 wanted_name / my_name / name_for_me / note";
         return result;
     }
-    if (!backend.set(userId, predicate, value, value.empty() ? std::string() : label + value, sourceId))
+    if (!backend.set(userId, predicate, value, value.empty() ? std::string() : label + value, sourceId, origin))
     {
         result.error = "没写上";
         return result;

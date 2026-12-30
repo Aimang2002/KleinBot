@@ -179,10 +179,10 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
     personBackend.slots = [&groupCardStore](std::uint64_t user) { return groupCardStore.store.cardSlots(user); };
     personBackend.set = [&groupCardStore, &cardGeneration](std::uint64_t user, const std::string &predicate,
                                                            const std::string &value, const std::string &canonical,
-                                                           std::int64_t source)
+                                                           std::int64_t source, const std::string &origin)
     {
         ++cardGeneration;
-        return groupCardStore.store.setCardSlot(user, predicate, value, canonical, source);
+        return groupCardStore.store.setCardSlot(user, predicate, value, canonical, source, origin);
     };
     personBackend.generation = [&cardGeneration] { return cardGeneration; };
     PersonCards personCards(personBackend, identity);
