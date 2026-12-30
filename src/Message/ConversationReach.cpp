@@ -29,6 +29,21 @@ std::string nameInGroup(const ConversationKindOf &kindOf, const std::string &her
         return "私聊";
     return origin == here ? "本群" : "别的群";
 }
+
+bool othersMaySee(const ConversationKindOf &kindOf, const CardEntrySource &source)
+{
+    switch (source.othersMayKnow)
+    {
+    case OthersMayKnow::Yes:
+        return true;
+    case OthersMayKnow::No:
+        return false;
+    case OthersMayKnow::Unmarked:
+        break;
+    }
+    // 会话拆分打开之前记的：称呼照常用，备注只给在群里记的
+    return source.kind == CardEntryKind::Name || isGroup(kindOf, source.origin);
+}
 } // namespace
 
 RecallReach automaticReachInGroup(ConversationKindOf kindOf, std::string here)
@@ -46,11 +61,11 @@ RecallReach toolReachInGroup(ConversationKindOf kindOf, std::string here)
     return reach;
 }
 
-CardNoteReach cardNotesInGroup(ConversationKindOf kindOf, std::string here)
+CardNoteReach cardNotesForOthers(ConversationKindOf kindOf, std::string here)
 {
     CardNoteReach reach;
-    reach.shownUnasked = [kindOf](const std::string &origin) { return isGroup(kindOf, origin); };
-    // 只有来源不明的时不说“私下”：那些也可能是在群里记的
+    reach.shownToOthers = [kindOf](const CardEntrySource &source) { return othersMaySee(kindOf, source); };
+    // 没有私聊记的时不说“私下”：来源不明的也可能是在群里记的
     reach.withheldFact = [kindOf](const std::vector<std::string> &origins) -> std::string
     {
         const bool anyPrivate = std::any_of(origins.begin(), origins.end(), [&kindOf](const std::string &origin)
@@ -60,6 +75,12 @@ CardNoteReach cardNotesInGroup(ConversationKindOf kindOf, std::string here)
     reach.nameOf = [kindOf = std::move(kindOf), here = std::move(here)](const std::string &origin)
     { return nameInGroup(kindOf, here, origin, "以前记的"); };
     return reach;
+}
+
+OriginNameOf reminderPlacesInGroup(ConversationKindOf kindOf, std::string here)
+{
+    return [kindOf = std::move(kindOf), here = std::move(here)](const std::string &origin)
+    { return nameInGroup(kindOf, here, origin, "以前设的"); };
 }
 
 MemoryHandling splitMemoryHandling(ConversationKindOf kindOf)

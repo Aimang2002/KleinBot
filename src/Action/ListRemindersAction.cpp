@@ -12,6 +12,13 @@ std::string repeatLabel(const std::string &repeat)
         return "，每周重复";
     return "";
 }
+
+// 是在哪设的；调用方没给叫法时不说
+std::string placeTag(const OriginNameOf &placeOf, const std::string &origin)
+{
+    const std::string place = placeOf ? placeOf(origin) : std::string();
+    return place.empty() ? std::string() : "[" + place + "] ";
+}
 }
 
 const ActionDescriptor &ListRemindersAction::descriptor() const
@@ -36,7 +43,7 @@ ActionResult ListRemindersAction::execute(const nlohmann::json & /*arguments*/,
     for (const ReminderRecord &record : pending)
         output += "\n编号 " + std::to_string(record.id) + "：" +
                   formatLocal(record.trigger_at) + repeatLabel(record.repeat_rule) +
-                  "：" + record.content +
+                  "：" + placeTag(context.reminder_place_of, record.origin) + record.content +
                   (record.state == reminder_state::kFailed ? "（没能送达，不会再自动发）" : "");
     return {output, {}, {}, false};
 }

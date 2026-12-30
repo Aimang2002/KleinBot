@@ -2,6 +2,7 @@
 #define CONVERSATION_SCOPE_H
 
 #include "../Port/CardNoteReach.h"
+#include "../Port/Conversation.h"
 #include "../Port/RecallReach.h"
 #include <cstdint>
 #include <optional>
@@ -32,8 +33,14 @@ struct ConversationScope
     RecallReach toolReach;
     // 她用工具看得到谁的卡片，空 = 谁的都看不到；和“召回查谁”（speaker）是两回事
     std::vector<std::uint64_t> readableCards;
-    // 卡片上的备注按来源怎么摆、怎么称呼。调用方自己摆卡片时用同一份
+    // 谁的卡片不受 cardNotes 限制：可以整张看，看不看得见都能改
+    std::vector<std::uint64_t> wholeCards;
+    // 卡片上她记的内容哪些给别人看、怎么说明来源。调用方自己摆卡片时用同一份
     CardNoteReach cardNotes;
+    // 改完卡片念回来时，wholeCards 里的人要不要整张念；假 = 也按 cardNotes
+    bool echoWholeCards = false;
+    // 列提醒时怎么说每条是在哪设的；空 = 不说
+    OriginNameOf reminderPlaceOf;
 };
 
 #endif // CONVERSATION_SCOPE_H

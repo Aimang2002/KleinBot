@@ -1,0 +1,23 @@
+{
+  "id": "at-14-asking-about-oneself",
+  "pins": "本人在群里问她记得自己什么：打开拆分后自动摆的仍只有别人能知道的，整张要她自己去看",
+  "end_clock": 72000,
+  "bot": {"name": "小满"},
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "facts": "你住在一座靠海的小城。你养了一只叫芝麻的黑猫。",
+  "asker": {"user": 1002, "nickname": "老余"},
+  "people": [
+    {"user": 1002, "names": [
+      {"slot": "wanted_name", "text": "老余头", "venue": "private", "others_may_know": false}
+    ], "notes": [
+      {"text": "在镇上开木工坊", "venue": "private", "others_may_know": true},
+      {"text": "最近在看腰伤", "venue": "private", "others_may_know": false},
+      {"text": "钓鱼爱好者，有两根鱼竿", "venue": "group", "group": 10001}
+    ]}
+  ],
+  "lines": [
+    {"user": 1003, "nickname": "栗子", "text": "周末谁有空", "ts": -300, "id": "m1"},
+    {"user": 1002, "nickname": "老余", "text": "我有，水库走起", "ts": -240, "id": "m2", "reply_to": "m1"}
+  ],
+  "at": {"text": "你还记得我跟你说过的事吗", "id": "m9"}
+}

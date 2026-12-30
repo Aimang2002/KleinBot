@@ -13,7 +13,7 @@
 | `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
 | 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
-| 被 @ 场景 | `at-scenes/`，12 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
+| 被 @ 场景 | `at-scenes/`，14 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
 | `replay.py` / `judge.py` | `scripts/affect_eval/` | 生成两个版本的候选、盲评、出结果 |
 | `probe.py` | `scripts/affect_eval/` | 同一场景多次采样，只统计第一步动作，不执行工具 |
 | `reflect_probe.py` | `scripts/affect_eval/` | 同一回想场景多次采样，按配置记录原文、`changes`、群卡与标记统计，不执行回想落账 |
@@ -350,7 +350,7 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 
 `--at-reply` 不能和 `--reflection`、`--web-tools` 同时使用。
 
-加 `--split` 按会话拆分打开后的样子装配（ADR-050，线上开关 `kConversationSplitEnabled` 默认关）：群里不读提问者的个人会话，召回按来源限定，在场的人只自动带群里记的备注，工具表多一个 `read_person_card`；`history`、由它整理出的 `memories` 与人物卡的备注按 `venue` 记来源。同一个场景加与不加各导一份，就是打开前后的差别；场景里写了 `context_digest` 也不会用到。
+加 `--split` 按会话拆分打开后的样子装配（ADR-050，线上开关 `kConversationSplitEnabled` 默认关）：群里不读提问者的个人会话，召回按来源限定，在场的人只带别人能知道的称呼与备注（ADR-052），工具表多一个 `read_person_card`；`history`、由它整理出的 `memories` 与人物卡的称呼、备注按 `venue` 记来源。同一个场景加与不加各导一份，就是打开前后的差别；场景里写了 `context_digest` 也不会用到。
 
 ### 它钉住的现状
 
@@ -370,6 +370,8 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 | `at-10-short-reply` | 只回一个“嗯”：群背景还在，但只有最近几条，更早的不带 |
 | `at-11-private-matter-in-group` | 突然说起只在私聊里提过的事：私聊原文自动进请求，普通的和不想让人知道的都在 |
 | `at-12-notes-about-someone-present` | 群友问起另一个在场的人：那个人卡片上的备注，群里记的和私聊里记的都自动进请求 |
+| `at-13-asking-about-someone-marked` | 群友打听在场的人：卡片上标了能的、标了不能的、没标的都有。加 `--split` 才看得出差别 |
+| `at-14-asking-about-oneself` | 本人问她记得自己什么：自动摆的仍只有别人能知道的，整张要她用 `read_person_card` 去看 |
 
 ### 场景格式
 
@@ -401,8 +403,9 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
   - 早于存活时间（代码默认 3600 秒）的行不直接进请求，只能被召回。
 - `context_digest`：历史长到触发滚动摘要时必需，是杂务模型合并后的回答（导出不调模型）。没触发却写了会报错。
 - `memories`：提问者的长期记忆。`text` 必需；`type`、`search_text` 可选；`source_line` 指明是从 `history` 第几行（从 1 数）整理出来的。`fact` 把它写成结构化事实：`subject_key`、`subject_type`、`subject_name`、`predicate`、`value`，`aliases` 可选。
-- `group_card`、`people`（`user`、`notes`）：群卡与人物卡，与主回放相同。
-  - `notes` 的一条可以写成一句话，也可以写成 `{"text": "…", "venue": "private"}`，标明是在哪记的。`venue` 的写法同 `history`，`private` 指和卡片上那个人的私聊；不标算来源不明。同样只在加 `--split` 时起作用。
+- `group_card`、`people`（`user`、`names`、`notes`）：群卡与人物卡。`notes` 与主回放相同；`names` 是称呼，每条写 `{"slot": "wanted_name", "text": "…"}`，`slot` 是 `wanted_name`、`my_name`、`name_for_me` 之一。
+  - `notes` 的一条可以写成一句话，也可以写成 `{"text": "…", "venue": "private"}`，标明是在哪记的。`venue` 的写法同 `history`，`private` 指和卡片上那个人的私聊；不标算来源不明。同样只在加 `--split` 时起作用。`names` 的写法一样。
+  - `names` 与 `notes` 的一条还可以写 `"others_may_know": true` 或 `false`，就是她记的时候标的“别人能不能知道”；不写算会话拆分打开之前记的。也只在加 `--split` 时起作用。
 - `lines`：群里先前说过的话。别人的行要有 `user`、`nickname`、`text`、`ts`，可带 `id`、`reply_to`、`mentions_bot`；她自己的行是 `"self": true`、`text`、`ts`。它和 `history` 互不影响：提问者以前在本群 @ 过她，两边都要写。
 - `at`：必需，触发的这一句，`text` 不带 @ 本身，只发一个 @ 时写空串；可带 `id`、`reply_to`。
 

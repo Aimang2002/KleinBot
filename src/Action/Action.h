@@ -2,6 +2,7 @@
 #define ACTION_H
 
 #include "../Port/CardNoteReach.h"
+#include "../Port/Conversation.h"
 #include "../Port/OutboundMessage.h"
 #include "../Port/UsageGuidance.h"
 #include "../../Library/nlohmann/json.hpp"
@@ -27,7 +28,11 @@ struct ActionContext
     bool has_source_rows = true; // 这两个同 ToolContext
     int64_t borrowed_source_id = 0;
     std::string model_name; // 同 ToolContext::model_name
-    CardNoteReach card_notes; // 同 ToolContext::card_notes
+    // 这四个同 ToolContext
+    std::vector<uint64_t> whole_cards;
+    CardNoteReach card_notes;
+    bool echo_whole_cards = false;
+    OriginNameOf reminder_place_of;
 };
 
 struct ActionResult

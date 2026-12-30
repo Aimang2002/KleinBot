@@ -57,6 +57,7 @@
 #include "../Affect/AffectOptions.h"
 #include "../Affect/GroupPresence.h"
 #include "../Port/BotIdentity.h"
+#include "../Port/CardNoteReach.h"
 #include "../utils/Live.h"
 #include "GroupContextStore.h"
 #include "../../Library/nlohmann/json_fwd.hpp"
@@ -200,6 +201,10 @@ public:
     // 人物卡（ADR-032）：可空 = 不带。非空且长期记忆开着时，在场的人（与取用同一批人）各一行，放在现场
     // 事实之后、她的认识之前（本轮 user 侧）；判定器看同一份。cards 由组合根持有、须比本服务活得久
     void setPersonCards(PersonCards *cards) { this->personCards = cards; }
+    // 在这个群里，卡片上哪些内容给别人看（ADR-052）：在场的人那几行、判定器、写卡片的工具都按它。
+    // 会话轮没有说话人，所以谁的卡片都不能整张看。空 = 全都摆出来
+    using CardNotesOf = std::function<CardNoteReach(std::uint64_t groupId)>;
+    void setCardNotesOf(CardNotesOf cardNotesOf) { this->cardNotesOf = std::move(cardNotesOf); }
     // 群卡（ADR-036）：可空；启动期接线一次
     void setGroupCards(GroupCards *cards) { this->groupCards = cards; }
     // 会话轮可用的注册表工具（如 inspect_image / generate_image / send_image /
@@ -325,6 +330,7 @@ private:
     const affect::DeployerFacts *deployerFacts = nullptr;
     affect::KnowledgeLedger *knowledgeLedger = nullptr;
     PersonCards *personCards = nullptr;
+    CardNotesOf cardNotesOf;
     GroupCards *groupCards = nullptr;
     const ToolRegistry *tools = nullptr;
     std::vector<std::string> turnToolNames; // setTools 过滤后的会话轮注册表工具名

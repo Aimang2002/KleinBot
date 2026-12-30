@@ -20,7 +20,10 @@ MemoryHandling splitMemoryHandling(ConversationKindOf kindOf);
 RecallReach automaticReachInGroup(ConversationKindOf kindOf, std::string here);
 // 她自己去查的：说话人的全部，每条说明从哪来
 RecallReach toolReachInGroup(ConversationKindOf kindOf, std::string here);
-// 在场的人的备注：只自动摆在群里记的，不管是哪个群；其余的只说有，她自己去看时说明在哪记的
-CardNoteReach cardNotesInGroup(ConversationKindOf kindOf, std::string here);
+// 卡片上她记的称呼与备注，哪些能给这个人以外的人知道（ADR-052），群里、私聊里同一份：标了的按标注；
+// 没标的是会话拆分打开之前记的，称呼照常给，备注只给在群里记的，不管是哪个群。其余的只说有；她自己去看时说明在哪记的
+CardNoteReach cardNotesForOthers(ConversationKindOf kindOf, std::string here);
+// 在群里列提醒时，每条是在哪设的怎么说
+OriginNameOf reminderPlacesInGroup(ConversationKindOf kindOf, std::string here);
 
 #endif // CONVERSATION_REACH_H

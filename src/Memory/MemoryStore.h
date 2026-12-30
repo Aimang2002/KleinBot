@@ -22,7 +22,7 @@ struct SubjectSlotWrite
     std::string predicate;   // 谓词（含保留前缀，如 card.）
     std::string memoryKey;   // 属主下唯一：清掉这一项时按它找
     std::string value;       // 空 = 清掉这一项（当前事实停用、历史关闭）
-    std::string canonicalText; // 给召回看的一句；空 = 用 value
+    std::string canonicalText; // 给召回看的一句；空 = 召回与提取里都不出现（程序自己用的记号）
     int64_t sourceId = 0;      // 来源号：0 = 不随任何一轮对话回滚
     std::string origin;        // 在哪个会话里写下的（同 MemoryItem::origin）；空 = 不知道
     bool hasSourceRows = true; // 同 MemoryItem::has_source_rows
@@ -60,7 +60,8 @@ public:
 
     // 人物卡（ADR-032）：卡片的槽位存成事实表里 subject_key='user:self'、谓词以 card. 开头的当前事实，
     // 历史、按来源回滚、按人清除都沿用事实表的；不建新表、不加列。
-    // cardSlots：某人当前有效的卡片事实；setCardSlot：写一个槽位，value 为空 = 清掉
+    // cardSlots：某人当前有效的卡片事实；setCardSlot：写一个槽位，value 为空 = 清掉，
+    // canonicalText 同 SubjectSlotWrite
     std::vector<SubjectSlot> cardSlots(uint64_t user_id);
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
                      const std::string &canonicalText, int64_t sourceId, const std::string &origin = {},
@@ -101,6 +102,8 @@ private:
     void deactivateStructuredFact(uint64_t user_id, const std::string &memoryKey,
                                   int64_t validToSourceId, const std::string &status);
     void restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSourceId);
+    // 撤掉从这一行起的开放记忆
+    void withdrawMemoriesFrom(uint64_t user_id, int64_t firstSourceId);
     // 当前值的行号是借来的：它不撤，但历史里由被撤回的对话写下的版本要处理
     void withdrawVersionsBehindKeptFacts(uint64_t user_id, int64_t firstSourceId);
     const WallClock clock;

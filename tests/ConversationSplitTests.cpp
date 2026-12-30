@@ -6,6 +6,7 @@
 #include "MessageFixture.h"
 
 #include "Action/GetCurrentModelAction.h"
+#include "Action/ListRemindersAction.h"
 #include "Action/PersonCardAction.h"
 #include "Affect/DecisionStore.h"
 #include "Affect/JudgePolicy.h"
@@ -370,15 +371,21 @@ const std::string kOthersPrivate = testConversationIdOf(ConversationKind::Direct
 // 接上人物卡与看卡片的工具；老余说过一句话，所以他在场
 struct CardWorld : SplitWorld
 {
-    CardWorld()
+    explicit CardWorld(std::uint64_t manager = kManager) : SplitWorld(manager)
     {
         bot.message.setPersonCards(&cards);
         bot.tools.registerTool(std::make_unique<ReadPersonCardTool>(cards));
         say(kOtherPerson, "老余", "周末水库有人去吗");
     }
-    void note(std::uint64_t user, const std::string &text, const std::string &origin)
+    void note(std::uint64_t user, const std::string &text, const std::string &origin,
+              OthersMayKnow othersMayKnow = OthersMayKnow::Unmarked)
     {
-        ASSERT_TRUE(cards.write(user, "note", text, 0, 0, origin).ok);
+        ASSERT_TRUE(cards.write(user, "note", text, 0, {0, true, origin, othersMayKnow}).ok);
+    }
+    void name(std::uint64_t user, const std::string &slot, const std::string &text, const std::string &origin,
+              OthersMayKnow othersMayKnow = OthersMayKnow::Unmarked)
+    {
+        ASSERT_TRUE(cards.write(user, slot, text, 0, {0, true, origin, othersMayKnow}).ok);
     }
     // 她用这些参数去看，工具回了什么
     std::string read(const std::string &arguments)
@@ -392,16 +399,19 @@ struct CardWorld : SplitWorld
         return lastQuestion();
     }
 
-    Live<BotIdentity> identity{withManager(kManager).bot};
+    Live<BotIdentity> identity{bot.liveMessage.get()->bot};
     PersonCards cards{cardBackend(bot.memory), identity};
+    UpdatePersonCardAction update{cards, true};
 };
 } // namespace
 
-// 只自动摆群里记的，本群别群都算；至多两条是筛完再数的；称呼照旧
-TEST(ConversationSplitTest, OnlyNotesWrittenInGroupsAreShownUnasked)
+// 开关打开之前记的：备注只自动摆群里记的，本群别群都算，至多两条是筛完再数的；称呼不管在哪记的都照常用
+TEST(ConversationSplitTest, OldNamesStayInUseWhileOldNotesNeedAGroup)
 {
     CardWorld world;
-    ASSERT_TRUE(world.cards.write(kOtherPerson, "my_name", "余哥", 0, 0, kOthersPrivate).ok);
+    world.name(kOtherPerson, "my_name", "余哥", kElsewhere);
+    world.name(kOtherPerson, "wanted_name", "老鱼", kOthersPrivate);
+    world.name(kOtherPerson, "name_for_me", "小克", "");
     world.note(kOtherPerson, "打算年后辞职", kOthersPrivate);
     world.note(kOtherPerson, "以前记的一条", "");
     world.note(kOtherPerson, "爱钓鱼", kHere);
@@ -411,7 +421,8 @@ TEST(ConversationSplitTest, OnlyNotesWrittenInGroupsAreShownUnasked)
     world.ask("老余最近怎么了");
 
     const std::string question = world.lastQuestion();
-    EXPECT_TRUE(contains(question, "\n老余（QQ 8）：你叫对方「余哥」；你记下：爱钓鱼；话痨（你私下还记过关于 TA 的事）"))
+    EXPECT_TRUE(contains(question, "\n老余（QQ 8）：希望你叫「老鱼」；你叫对方「余哥」；对方叫你「小克」；"
+                                   "你记下：爱钓鱼；话痨（你私下还记过关于 TA 的事）"))
         << question;
     EXPECT_FALSE(contains(question, "辞职")) << question;
     EXPECT_FALSE(contains(question, "以前记的一条")) << question;
@@ -431,19 +442,77 @@ TEST(ConversationSplitTest, WithheldNotesAreMentionedOnlyWhenThereAreAny)
     EXPECT_EQ(countOf(question, "记过关于 TA 的事"), 1U) << question;
 }
 
-TEST(ConversationSplitTest, ReadingACardShowsEveryNoteAndWhereItWasWritten)
+// 说话人看自己的：整张都给，称呼也在，每条说明在哪记的
+TEST(ConversationSplitTest, SpeakersSeeTheirOwnWholeCard)
 {
     CardWorld world;
-    world.note(kOtherPerson, "打算年后辞职", kOthersPrivate);
-    world.note(kOtherPerson, "爱钓鱼", kHere);
-    world.note(kOtherPerson, "话痨", kElsewhere);
-    world.note(kOtherPerson, "怕猫", "");
-    world.note(kAsker, "做设计的", kPrivate);
+    world.name(kAsker, "wanted_name", "小青", kPrivate, OthersMayKnow::No);
+    world.name(kAsker, "my_name", "青青", "");
+    world.note(kAsker, "打算年后辞职", kPrivate, OthersMayKnow::No);
+    world.note(kAsker, "爱钓鱼", kHere);
+    world.note(kAsker, "话痨", kElsewhere, OthersMayKnow::No);
+    world.note(kAsker, "怕猫", "");
 
-    EXPECT_EQ(world.read(R"({"user":8})"),
-              "这张卡片上你记下的备注：\n1. [私聊] 打算年后辞职\n2. [本群] 爱钓鱼\n3. [别的群] 话痨\n4. [以前记的] 怕猫");
-    EXPECT_EQ(world.read(R"({"user":"8"})").rfind("这张卡片上你记下的备注：", 0), 0U) << "号码写成字符串也认";
-    EXPECT_EQ(world.read("{}"), "这张卡片上你记下的备注：\n1. [私聊] 做设计的") << "不填就是说话人";
+    const std::string whole = "这张卡片上你记下的：\n[私聊] 对方希望你叫：小青\n[以前记的] 你叫对方：青青\n"
+                              "1. [私聊] 打算年后辞职\n2. [本群] 爱钓鱼\n3. [别的群] 话痨\n4. [以前记的] 怕猫";
+    EXPECT_EQ(world.read("{}"), whole) << "不填就是说话人";
+    EXPECT_EQ(world.read(R"({"user":"7"})"), whole) << "号码写成字符串也认";
+}
+
+// 别人打听时，表里的每一格各有一条；编号是它在卡上的原编号，没给的只说有
+TEST(ConversationSplitTest, OthersGetOnlyWhatTheyMayKnow)
+{
+    struct Case
+    {
+        OthersMayKnow mark;
+        std::string origin;
+        bool noteShown;
+        bool nameShown;
+    };
+    using Mark = OthersMayKnow;
+    const Case cases[] = {
+        {Mark::No, kHere, false, false},      {Mark::No, kElsewhere, false, false},
+        {Mark::No, kOthersPrivate, false, false}, {Mark::No, "", false, false},
+        {Mark::Yes, kHere, true, true},       {Mark::Yes, kElsewhere, true, true},
+        {Mark::Yes, kOthersPrivate, true, true},  {Mark::Yes, "", true, true},
+        {Mark::Unmarked, kHere, true, true},  {Mark::Unmarked, kElsewhere, true, true},
+        {Mark::Unmarked, kOthersPrivate, false, true}, {Mark::Unmarked, "", false, true}};
+    for (const Case &item : cases)
+        for (const std::string slot : {"note", "wanted_name", "my_name", "name_for_me"})
+        {
+            SCOPED_TRACE(slot + "，标注 " + std::to_string(static_cast<int>(item.mark)) + "，来源 " + item.origin);
+            const bool shown = slot == "note" ? item.noteShown : item.nameShown;
+            CardWorld world;
+            world.name(kOtherPerson, slot, "水獭", item.origin, item.mark);
+            const std::string found = world.read(R"({"user":8})");
+            const std::string line = world.seen.chats.front().history.back().content;
+            const std::string fact =
+                item.origin == kOthersPrivate ? "（你私下还记过关于 TA 的事）" : "（你以前还记过关于 TA 的事）";
+            EXPECT_EQ(contains(line, "水獭"), shown) << line;
+            EXPECT_EQ(contains(line, fact), !shown) << line;
+            EXPECT_EQ(contains(found, "水獭"), shown) << found;
+            EXPECT_EQ(contains(found, fact), !shown) << found;
+        }
+}
+
+TEST(ConversationSplitTest, ReadingSomeoneElsesCardKeepsNumbersAndSaysThereIsMore)
+{
+    CardWorld world;
+    world.note(kOtherPerson, "打算年后辞职", kOthersPrivate, OthersMayKnow::No);
+    world.note(kOtherPerson, "做木工的", kOthersPrivate, OthersMayKnow::Yes);
+    world.note(kOtherPerson, "怕猫", "");
+    world.note(kOtherPerson, "爱钓鱼", kHere);
+
+    EXPECT_EQ(world.read(R"({"user":8})"), "这张卡片上你记下的：\n2. [私聊] 做木工的\n4. [本群] 爱钓鱼\n"
+                                           "（你私下还记过关于 TA 的事）");
+}
+
+// 部署者在群里打听别人，也算别人
+TEST(ConversationSplitTest, TheDeployerIsAlsoSomeoneElse)
+{
+    CardWorld world(kAsker); // 阿青就是部署者
+    world.note(kOtherPerson, "打算年后辞职", kOthersPrivate, OthersMayKnow::No);
+    EXPECT_EQ(world.read(R"({"user":8})"), "这张卡片上你记下的：\n（你私下还记过关于 TA 的事）");
 }
 
 // 不在场的人看不到，参数里多写什么都没用；写得不像号码也不拿说话人顶替
@@ -454,29 +523,191 @@ TEST(ConversationSplitTest, ReadingACardIsLimitedToPeoplePresent)
     world.note(kAbsent, "不在场的人的事", kHere);
     world.note(kAsker, "做设计的", kPrivate);
     // 先问这一句：再多问几轮，老余那句就不在这一轮的材料里，他也就不算在场了
-    EXPECT_EQ(world.read(R"({"user":8})"), "这张卡片上没有你记下的备注。") << "在场，只是没记过";
+    EXPECT_EQ(world.read(R"({"user":8})"), "这张卡片上没有你记下的内容。") << "在场，只是没记过";
     for (const char *arguments : {R"({"user":9})", R"({"user":9,"readable_cards":[9],"present":[9]})", R"({"user":0})",
                                   R"({"user":-8})", R"({"user":"老余"})", R"({"user":"99999999999999999999999"})"})
         EXPECT_EQ(world.read(arguments), "看不到这个人的卡片。") << arguments;
 }
 
+namespace
+{
+// 让她在下一轮里用这些参数改卡片
+void willUpdateCard(CardWorld &world, const std::string &arguments)
+{
+    if (!world.bot.tools.schemaFor(KleinUpdatePersonCardToolName))
+        world.bot.tools.registerTool(std::make_unique<ActionTool>(world.update));
+    world.chat = [arguments](const ChatRequest &request)
+    {
+        return request.history.back().role == "tool" ? answer("记下了")
+                                                     : callTool(KleinUpdatePersonCardToolName, arguments);
+    };
+}
+
+// 她在群里、在和阿青的私聊里改卡片，工具回了什么
+std::string updateCard(CardWorld &world, const std::string &arguments)
+{
+    willUpdateCard(world, arguments);
+    world.ask("帮我记一下");
+    return world.lastQuestion();
+}
+std::string updateCardInPrivate(CardWorld &world, const std::string &arguments)
+{
+    willUpdateCard(world, arguments);
+    world.bot.message.handleMessage(privateText(kAsker, "帮我记一下"));
+    return world.lastQuestion();
+}
+} // namespace
+
 // 改卡片的工具会把改完的卡片念一遍：没自动摆的，也不从那里带出来
 TEST(ConversationSplitTest, UpdatingACardDoesNotBringOutWithheldNotes)
 {
     CardWorld world;
-    UpdatePersonCardAction update(world.cards);
-    world.bot.tools.registerTool(std::make_unique<ActionTool>(update));
     world.note(kOtherPerson, "打算年后辞职", kOthersPrivate);
-    world.chat = [](const ChatRequest &request)
+    EXPECT_EQ(updateCard(world, R"({"slot":"note","value":"爱钓鱼","user":8,"others_may_know":true})"),
+              "改好了，卡片现在是——这个人（QQ 8）：你记下：爱钓鱼（你私下还记过关于 TA 的事）");
+    // 群里记、标了不能的，念回来时也不露
+    EXPECT_EQ(updateCard(world, R"({"slot":"note","value":"在看病","user":8,"others_may_know":false})"),
+              "改好了，卡片现在是——这个人（QQ 8）：你记下：爱钓鱼（你私下还记过关于 TA 的事）");
+    EXPECT_EQ(world.cards.load(kOtherPerson).notes[2].source.othersMayKnow, OthersMayKnow::No);
+    EXPECT_EQ(world.cards.load(kOtherPerson).notes[2].source.origin, kHere);
+}
+
+// 开关打开后漏填，群里、私聊里都按不能算：称呼也不会当成以前记的
+TEST(ConversationSplitTest, AMissingAnswerMeansNo)
+{
+    CardWorld world;
+    EXPECT_EQ(updateCard(world, R"({"slot":"wanted_name","value":"老鱼","user":8})"),
+              "改好了，卡片现在是——这个人（QQ 8）：（你以前还记过关于 TA 的事）");
+    EXPECT_EQ(world.cards.load(kOtherPerson).wantedName.source.othersMayKnow, OthersMayKnow::No);
+
+    updateCardInPrivate(world, R"({"slot":"my_name","value":"青青"})");
+    EXPECT_EQ(world.cards.load(kAsker).myName.text, "青青");
+    EXPECT_EQ(world.cards.load(kAsker).myName.source.othersMayKnow, OthersMayKnow::No);
+}
+
+// 看不见的备注换不掉、清不掉，报错里没有内容；库里原样留着
+TEST(ConversationSplitTest, NotesSheCannotSeeCannotBeReplacedOrCleared)
+{
+    CardWorld world;
+    world.note(kOtherPerson, "打算年后辞职", kOthersPrivate);
+    world.note(kOtherPerson, "爱钓鱼", kHere);
+
+    const std::string refusal = "没改：第 1 条已经记着别的，这里看不到它，所以换不掉也清不掉。";
+    EXPECT_EQ(updateCard(world, R"({"slot":"note","index":1,"value":"话痨","user":8,"others_may_know":true})"), refusal);
+    EXPECT_EQ(updateCard(world, R"({"slot":"note","index":1,"value":"","user":8,"others_may_know":true})"), refusal);
+    EXPECT_EQ(world.cards.load(kOtherPerson).notes[0].text, "打算年后辞职");
+
+    // 看得见的照常能换、能清
+    EXPECT_TRUE(contains(updateCard(world, R"({"slot":"note","index":2,"value":"话痨","user":8,"others_may_know":true})"),
+                         "改好了"));
+    EXPECT_EQ(world.cards.load(kOtherPerson).notes[1].text, "话痨");
+    EXPECT_TRUE(contains(updateCard(world, R"({"slot":"note","index":2,"value":"","user":8,"others_may_know":true})"),
+                         "改好了"));
+    EXPECT_TRUE(world.cards.load(kOtherPerson).notes[1].empty());
+}
+
+TEST(ConversationSplitTest, FullNotesPointOnlyAtTheOnesSheCanReplace)
+{
+    const std::string sixth = R"({"slot":"note","value":"第六条","user":8,"others_may_know":true})";
+    CardWorld some;
+    for (int index = 1; index <= 5; ++index)
+        some.note(kOtherPerson, "事" + std::to_string(index), index % 2 == 0 ? kHere : kOthersPrivate);
+    EXPECT_EQ(updateCard(some, sixth), "没改：备注已经放满了，这里换得掉的是第 2、4 条，填 index 指明换掉哪一条。");
+
+    CardWorld none;
+    for (int index = 1; index <= 5; ++index)
+        none.note(kOtherPerson, "事" + std::to_string(index), kOthersPrivate);
+    EXPECT_EQ(updateCard(none, sixth), "没改：备注已经放满了，这里没有换得掉的。");
+
+    CardWorld all;
+    for (int index = 1; index <= 5; ++index)
+        all.note(kOtherPerson, "事" + std::to_string(index), kHere);
+    EXPECT_EQ(updateCard(all, sixth), "没改：已经有 5 条了，填 index 指明换掉哪一条。");
+}
+
+// 说话人自己的可以换，回话里带上被换掉的原文，换错了能写回来
+TEST(ConversationSplitTest, SpeakersOwnNotesCanBeReplacedAndTheOldTextComesBack)
+{
+    CardWorld world;
+    world.note(kAsker, "打算年后辞职", kPrivate, OthersMayKnow::No);
+    EXPECT_EQ(updateCard(world, R"({"slot":"note","index":1,"value":"不辞职了","others_may_know":true})"),
+              "改好了，卡片现在是——这个人（QQ 7）：你记下：不辞职了\n这一格原来记的是：打算年后辞职");
+    EXPECT_EQ(updateCard(world, R"({"slot":"note","index":1,"value":"","others_may_know":true})"),
+              "改好了，这张卡片现在是空的。\n这一格原来记的是：不辞职了");
+}
+
+// 称呼每种只有一格，看不见也能改：当面改口就该生效。换掉的那个不带出来
+TEST(ConversationSplitTest, NamesSheCannotSeeCanStillBeChanged)
+{
+    CardWorld world;
+    world.name(kOtherPerson, "wanted_name", "老鱼", kOthersPrivate, OthersMayKnow::No);
+    EXPECT_EQ(updateCard(world, R"({"slot":"wanted_name","value":"余老师","user":8,"others_may_know":true})"),
+              "改好了，卡片现在是——这个人（QQ 8）：希望你叫「余老师」");
+}
+
+// 私聊里改别人的卡片，和群里同一份规则：看不见的不念、不能换、不能清。部署者来改也一样
+TEST(ConversationSplitTest, PrivateChatsDoNotOpenSomeoneElsesCard)
+{
+    for (const std::uint64_t manager : {kManager, kAsker})
+    {
+        SCOPED_TRACE(manager == kAsker ? "说话的是部署者" : "说话的是别人");
+        CardWorld world(manager);
+        world.name(kOtherPerson, "wanted_name", "老鱼", kOthersPrivate, OthersMayKnow::No);
+        world.note(kOtherPerson, "在看病", kHere, OthersMayKnow::No);
+        world.note(kOtherPerson, "打算年后辞职", kOthersPrivate);
+        world.note(kOtherPerson, "爱钓鱼", kHere);
+
+        EXPECT_EQ(updateCardInPrivate(world, R"({"slot":"my_name","value":"余哥","user":8,"others_may_know":true})"),
+                  "改好了，卡片现在是——这个人（QQ 8）：你叫对方「余哥」；你记下：爱钓鱼（你私下还记过关于 TA 的事）");
+        for (const std::string index : {"1", "2"})
+            for (const std::string value : {"话痨", ""})
+                EXPECT_EQ(updateCardInPrivate(world, R"({"slot":"note","user":8,"others_may_know":true,"index":)" +
+                                                         index + R"(,"value":")" + value + "\"}"),
+                          "没改：第 " + index + " 条已经记着别的，这里看不到它，所以换不掉也清不掉。");
+        EXPECT_EQ(world.cards.load(kOtherPerson).notes[0].text, "在看病");
+        EXPECT_EQ(world.cards.load(kOtherPerson).notes[1].text, "打算年后辞职");
+    }
+}
+
+// 私聊里改自己的：别人不能知道的也念回来，哪一条都能换，换掉的原文带回来。同一件事在群里做，私下的不念
+TEST(ConversationSplitTest, SpeakersHearTheirWholeCardBackOnlyInPrivate)
+{
+    CardWorld world;
+    world.name(kAsker, "wanted_name", "小青", kPrivate, OthersMayKnow::No);
+    world.note(kAsker, "打算年后辞职", kPrivate);
+    world.note(kAsker, "在看病", kPrivate, OthersMayKnow::No);
+    world.note(kAsker, "怕猫", "");
+    const std::string change = R"({"slot":"note","index":1,"value":"不辞职了","others_may_know":false})";
+    EXPECT_EQ(updateCardInPrivate(world, change),
+              "改好了，卡片现在是——这个人（QQ 7）：希望你叫「小青」；你记下：不辞职了；在看病；怕猫\n这一格原来记的是：打算年后辞职");
+    EXPECT_EQ(updateCard(world, change), "改好了，卡片现在是——这个人（QQ 7）：（你私下还记过关于 TA 的事）");
+}
+
+// 拆分关着时，私聊里改别人的卡片和以前一样：整张念回来，哪一条都能换
+TEST(ConversationSplitTest, WithoutTheSplitPrivateChatsUpdateCardsAsBefore)
+{
+    ScriptedPort::Seen seen;
+    PrivateMessageFixture fixture(nullptr, nullptr, nullptr, nullptr, nullptr, {}, false);
+    MemoryOptions memory = *fixture.liveMemory.get();
+    memory.enabled = true;
+    fixture.liveMemory.set(memory);
+    const Live<BotIdentity> identity{fixture.liveMessage.get()->bot};
+    PersonCards cards(cardBackend(fixture.memory), identity);
+    UpdatePersonCardAction update(cards);
+    fixture.message.setPersonCards(&cards);
+    fixture.tools.registerTool(std::make_unique<ActionTool>(update));
+    fixture.dock.registerStandard("Fake", std::make_unique<ScriptedPort>(seen, [](const ChatRequest &request)
     {
         return request.history.back().role == "tool"
                    ? answer("记下了")
-                   : callTool(KleinUpdatePersonCardToolName, R"({"slot":"note","value":"爱钓鱼","user":8})");
-    };
+                   : callTool(KleinUpdatePersonCardToolName, R"({"slot":"note","index":1,"value":"话痨","user":8})");
+    }));
+    ASSERT_TRUE(cards.write(kOtherPerson, "note", "打算年后辞职", 0, {0, true, kOthersPrivate}).ok);
+    ASSERT_TRUE(cards.write(kOtherPerson, "note", "在看病", 0, {0, true, kOthersPrivate, OthersMayKnow::No}).ok);
 
-    world.ask("老余爱钓鱼");
+    fixture.message.handleMessage(privateText(kAsker, "帮我记一下"));
 
-    EXPECT_EQ(world.lastQuestion(), "改好了，卡片现在是——这个人（QQ 8）：你记下：爱钓鱼（你私下还记过关于 TA 的事）");
+    EXPECT_EQ(seen.chats.back().history.back().content, "改好了，卡片现在是——这个人（QQ 8）：你记下：话痨；在看病");
 }
 
 // 私聊里整张卡片照旧都在，也没有看卡片的工具
@@ -526,9 +757,9 @@ TEST(ConversationSplitTest, TheJudgeSeesTheSamePeopleLines)
         PersonCards cards(cardBackend(fixture.memory), identity);
         fixture.message.setPersonCards(&cards);
         const InboundMessage at = groupAt("在吗");
-        ASSERT_TRUE(cards.write(at.user_id, "note", "做设计的", 0, 0,
-                                testConversationIdOf(ConversationKind::Direct, at.user_id)).ok);
-        ASSERT_TRUE(cards.write(at.user_id, "note", "爱钓鱼", 0, 0, kHere).ok);
+        ASSERT_TRUE(cards.write(at.user_id, "note", "做设计的", 0,
+                                {0, true, testConversationIdOf(ConversationKind::Direct, at.user_id)}).ok);
+        ASSERT_TRUE(cards.write(at.user_id, "note", "爱钓鱼", 0, {0, true, kHere}).ok);
 
         fixture.message.handleMessage(at);
 
@@ -538,6 +769,35 @@ TEST(ConversationSplitTest, TheJudgeSeesTheSamePeopleLines)
         EXPECT_TRUE(contains(judged, line)) << judged;
         EXPECT_EQ(contains(judged, "做设计的"), !split) << judged;
     }
+}
+
+// ---------- 提醒是在哪设的 ----------
+
+// 群里列提醒时说明每条在哪设的，内容照给；私聊里和以前一样
+TEST(ConversationSplitTest, RemindersSayWhereTheyWereSetOnlyInGroups)
+{
+    SplitWorld world;
+    ReminderStore store(world.dbPath());
+    ReminderService service(store);
+    ListRemindersAction list(service);
+    world.bot.tools.registerTool(std::make_unique<ActionTool>(list));
+    for (const auto &[content, origin] : std::vector<std::pair<std::string, std::string>>{
+             {"复诊", kPrivate}, {"带鱼竿", kHere}, {"交水费", kElsewhere}, {"浇花", ""}})
+        service.add(kAsker, content, kNoon + 600, "none", origin);
+    world.chat = [](const ChatRequest &request)
+    {
+        return request.history.back().role == "tool" ? answer("就这些") : callTool(KleinListRemindersToolName, "{}");
+    };
+
+    world.ask("我有哪些提醒");
+    const std::string inGroup = world.lastQuestion();
+    for (const char *line : {"：[私聊] 复诊", "：[本群] 带鱼竿", "：[别的群] 交水费", "：[以前设的] 浇花"})
+        EXPECT_TRUE(contains(inGroup, line)) << inGroup;
+
+    world.bot.message.handleMessage(privateText(kAsker, "我有哪些提醒"));
+    const std::string inPrivate = world.lastQuestion();
+    EXPECT_TRUE(contains(inPrivate, "：复诊")) << inPrivate;
+    EXPECT_FALSE(contains(inPrivate, "[")) << inPrivate;
 }
 
 // ---------- “私聊过”这个事实 ----------

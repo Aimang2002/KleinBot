@@ -104,19 +104,19 @@ TEST(PersonCardTest, WriteTakesEffectImmediatelyInCacheAndDatabase)
 {
     Harness harness;
     harness.cards.privateSection(kAqing, "阿青", kNow);
-    const PersonCards::WriteResult written = harness.cards.write(kAqing, "wanted_name", "  小白 ", 0, 80);
+    const PersonCards::WriteResult written = harness.cards.write(kAqing, "wanted_name", "  小白 ", 0, {80});
     ASSERT_TRUE(written.ok) << written.error;
-    EXPECT_EQ(written.card.wantedName, "小白");
+    EXPECT_EQ(written.card.wantedName.text, "小白");
     // 缓存：同一个对象下一次渲染就是新的
     EXPECT_NE(harness.cards.privateSection(kAqing, "阿青", kNow).find("对方希望你叫：小白"), std::string::npos);
     // 数据库：另一个对象（空缓存，等于重启后）读到同样的卡
     PersonCards restarted(harness.backend(), harness.identity);
-    EXPECT_EQ(restarted.load(kAqing).wantedName, "小白");
+    EXPECT_EQ(restarted.load(kAqing).wantedName.text, "小白");
     EXPECT_EQ(slotValue(harness.store, kAqing, "card.wanted_name"), "小白");
 
     // 再改：以新的为准
-    ASSERT_TRUE(harness.cards.write(kAqing, "wanted_name", "小黑", 0, 81).ok);
-    EXPECT_EQ(restarted.load(kAqing).wantedName, "小黑") << "代数变了，别的缓存也失效";
+    ASSERT_TRUE(harness.cards.write(kAqing, "wanted_name", "小黑", 0, {81}).ok);
+    EXPECT_EQ(restarted.load(kAqing).wantedName.text, "小黑") << "代数变了，别的缓存也失效";
     ASSERT_TRUE(harness.cards.write(kAqing, "my_name", "青青", 0).ok);
     ASSERT_TRUE(harness.cards.write(kAqing, "name_for_me", "小克", 0).ok);
     const std::string section = harness.cards.privateSection(kAqing, "阿青", kNow);
@@ -167,12 +167,12 @@ TEST(PersonCardTest, NotesFillReplaceAndClear)
     EXPECT_NE(full.error.find("已经有 5 条了"), std::string::npos);
 
     ASSERT_TRUE(harness.cards.write(kLaoyu, "note", "换掉第三条", 3).ok);
-    EXPECT_EQ(harness.cards.load(kLaoyu).notes[2], "换掉第三条");
+    EXPECT_EQ(harness.cards.load(kLaoyu).notes[2].text, "换掉第三条");
     ASSERT_TRUE(harness.cards.write(kLaoyu, "note", "", 2).ok);
     EXPECT_TRUE(harness.cards.load(kLaoyu).notes[1].empty());
     // 空出来的位置下次先用
     ASSERT_TRUE(harness.cards.write(kLaoyu, "note", "补到第二格", 0).ok);
-    EXPECT_EQ(harness.cards.load(kLaoyu).notes[1], "补到第二格");
+    EXPECT_EQ(harness.cards.load(kLaoyu).notes[1].text, "补到第二格");
 
     EXPECT_FALSE(harness.cards.write(kLaoyu, "note", "", 0).ok) << "清掉要指明哪一条";
     EXPECT_FALSE(harness.cards.write(kLaoyu, "note", "越界", 6).ok);
@@ -232,10 +232,10 @@ TEST(PersonCardTest, NotesCanBeWithheldBySource)
     for (const char *origin : {"甲", "乙", "丙", "乙", "乙"})
     {
         ++index;
-        ASSERT_TRUE(harness.cards.write(kLaoyu, "note", "事" + std::to_string(index), 0, 0, origin).ok);
+        ASSERT_TRUE(harness.cards.write(kLaoyu, "note", "事" + std::to_string(index), 0, {0, true, origin}).ok);
     }
     CardNoteReach reach;
-    reach.shownUnasked = [](const std::string &origin) { return origin == "乙"; };
+    reach.shownToOthers = [](const CardEntrySource &source) { return source.origin == "乙"; };
     std::vector<std::string> withheld;
     reach.withheldFact = [&withheld](const std::vector<std::string> &origins)
     {
@@ -248,7 +248,7 @@ TEST(PersonCardTest, NotesCanBeWithheldBySource)
     EXPECT_EQ(harness.cards.groupLines({{kLaoyu, "老余"}}), head + "你记下：事1；事2") << "不给就和以前一样";
 
     // 全都没摆：只剩那一句；连那一句也不给，这个人就不写
-    reach.shownUnasked = [](const std::string &) { return false; };
+    reach.shownToOthers = [](const CardEntrySource &) { return false; };
     EXPECT_EQ(harness.cards.groupLines({{kLaoyu, "老余"}}, nullptr, reach), head + "（还有）");
     reach.withheldFact = nullptr;
     EXPECT_TRUE(harness.cards.groupLines({{kLaoyu, "老余"}}, nullptr, reach).empty());
@@ -297,13 +297,13 @@ TEST(PersonCardTest, ToolWritesForTheSpeakerByDefaultOrAnExplicitUser)
     const ActionResult own = action.execute({{"slot", "wanted_name"}, {"value", "小白"}}, speaking);
     EXPECT_FALSE(own.terminal);
     EXPECT_NE(own.content.find("希望你叫「小白」"), std::string::npos) << own.content;
-    EXPECT_EQ(harness.cards.load(kAqing).wantedName, "小白");
+    EXPECT_EQ(harness.cards.load(kAqing).wantedName.text, "小白");
 
     // 指明别人
     const ActionResult other =
         action.execute({{"slot", "note"}, {"value", "爱接梗"}, {"user", kLaoyu}}, speaking);
     EXPECT_NE(other.content.find("你记下：爱接梗"), std::string::npos) << other.content;
-    EXPECT_EQ(harness.cards.load(kLaoyu).notes[0], "爱接梗");
+    EXPECT_EQ(harness.cards.load(kLaoyu).notes[0].text, "爱接梗");
     EXPECT_TRUE(harness.cards.load(kAqing).notes[0].empty());
 
     // 会话轮里没有“正在跟她说话的人”：必须填 user
@@ -349,7 +349,7 @@ TEST(PersonCardTest, RollingBackARoundKeepsFirstSeenAndUndoesOnlyWhatSheWroteInT
     // 阿青删掉第 120 行起的那一轮：她在那一轮写的称呼回到上一版，建卡日期不动
     harness.store.deactivateBySourceFrom(kAqing, 120);
     ++harness.generation;
-    EXPECT_EQ(harness.cards.load(kAqing).wantedName, "小白");
+    EXPECT_EQ(harness.cards.load(kAqing).wantedName.text, "小白");
     EXPECT_EQ(slotValue(harness.store, kAqing, "card.first_seen"), firstSeen);
     // 再删到最早一行：她记下的都撤了，建卡日期仍在；下次说话不会以新的日期重建
     harness.store.deactivateBySourceFrom(kAqing, 1);
@@ -364,7 +364,7 @@ TEST(PersonCardTest, RollingBackARoundKeepsFirstSeenAndUndoesOnlyWhatSheWroteInT
     // 老余删自己的对话（他的会话行 id 可能比阿青那一轮小）：她在阿青那一轮里给他记的不撤
     harness.store.deactivateBySourceFrom(kLaoyu, 50);
     ++harness.generation;
-    EXPECT_EQ(harness.cards.load(kLaoyu).notes[0], "爱接梗");
+    EXPECT_EQ(harness.cards.load(kLaoyu).notes[0].text, "爱接梗");
 }
 
 TEST(PersonCardTest, GroupLineMarksTheDeployerByManagerId)
@@ -385,4 +385,230 @@ TEST(PersonCardTest, GroupLineMarksTheDeployerByManagerId)
     bot.managerId = 0;
     fromManager.userId = 0;
     EXPECT_NE(formatGroupLine(bot, fromManager, none).find("] 阿芒: 今天状态不错"), std::string::npos);
+}
+
+// ---------- 别人能不能知道（ADR-052） ----------
+
+namespace
+{
+const char *const kNoteMark = "card.others_may_know.note1";
+
+CardWriteRound roundOf(std::int64_t sourceId, OthersMayKnow othersMayKnow, const std::string &origin = "会话")
+{
+    return {sourceId, true, origin, othersMayKnow};
+}
+
+OthersMayKnow firstNoteMark(Harness &harness)
+{
+    ++harness.generation; // 有的用例绕开卡片直接改库
+    return harness.cards.load(kAqing).notes[0].source.othersMayKnow;
+}
+} // namespace
+
+TEST(PersonCardMarkTest, EverySlotCarriesItsOwnMark)
+{
+    Harness harness;
+    ASSERT_TRUE(harness.cards.write(kAqing, "wanted_name", "小白", 0, roundOf(1, OthersMayKnow::Yes)).ok);
+    ASSERT_TRUE(harness.cards.write(kAqing, "my_name", "青青", 0, roundOf(1, OthersMayKnow::No)).ok);
+    ASSERT_TRUE(harness.cards.write(kAqing, "name_for_me", "小克", 0, roundOf(1, OthersMayKnow::Unmarked)).ok);
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "在看牙", 0, roundOf(1, OthersMayKnow::No)).ok);
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "爱钓鱼", 0, roundOf(1, OthersMayKnow::Yes, "别处")).ok);
+
+    const PersonCard card = PersonCards(harness.backend(), harness.identity).load(kAqing); // 从库里重新读
+    EXPECT_EQ(card.wantedName.source.othersMayKnow, OthersMayKnow::Yes);
+    EXPECT_EQ(card.wantedName.source.origin, "会话");
+    EXPECT_EQ(card.myName.source.othersMayKnow, OthersMayKnow::No);
+    EXPECT_EQ(card.nameForMe.source.othersMayKnow, OthersMayKnow::Unmarked);
+    EXPECT_EQ(card.notes[0].source.othersMayKnow, OthersMayKnow::No);
+    EXPECT_EQ(card.notes[1].source.othersMayKnow, OthersMayKnow::Yes);
+    EXPECT_EQ(card.notes[1].source.origin, "别处");
+    EXPECT_TRUE(slotValue(harness.store, kAqing, "card.others_may_know.name_for_me").empty()) << "没标不多写一条";
+    for (const CardEntry *name : {&card.wantedName, &card.myName, &card.nameForMe})
+        EXPECT_EQ(name->source.kind, CardEntryKind::Name);
+    EXPECT_EQ(card.notes[0].source.kind, CardEntryKind::Note);
+}
+
+// 旧程序、关着开关时改了内容：标注说的不是现在这段文字，按不能算
+TEST(PersonCardMarkTest, AMarkAboutOtherTextMeansNo)
+{
+    Harness harness;
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "爱钓鱼", 1, roundOf(1, OthersMayKnow::Yes)).ok);
+    ASSERT_EQ(firstNoteMark(harness), OthersMayKnow::Yes);
+    // 旧程序只改内容
+    ASSERT_TRUE(harness.store.setCardSlot(kAqing, "card.note1", "在看牙", "关于这个人我记下的：在看牙", 2));
+    EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::No);
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "怕猫", 1, roundOf(3, OthersMayKnow::Unmarked)).ok);
+    EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::No);
+}
+
+TEST(PersonCardMarkTest, TheMarkIsWrittenBeforeTheText)
+{
+    Harness harness;
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "爱钓鱼", 1, roundOf(1, OthersMayKnow::Yes)).ok);
+    PersonCardBackend stopsBeforeText = harness.backend();
+    std::vector<std::string> order;
+    stopsBeforeText.set = [&harness, &order](std::uint64_t user, const std::string &predicate, const std::string &value,
+                                             const std::string &canonical, std::int64_t source,
+                                             const std::string &origin, bool hasSourceRows)
+    {
+        order.push_back(predicate);
+        return predicate != "card.note1" &&
+               harness.store.setCardSlot(user, predicate, value, canonical, source, origin, hasSourceRows);
+    };
+    PersonCards interrupted(stopsBeforeText, harness.identity);
+    EXPECT_FALSE(interrupted.write(kAqing, "note", "在看牙", 1, roundOf(2, OthersMayKnow::No)).ok);
+    EXPECT_EQ(order, (std::vector<std::string>{kNoteMark, "card.note1"}));
+    EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::No);
+    EXPECT_EQ(harness.cards.load(kAqing).notes[0].text, "爱钓鱼");
+}
+
+// 清的时候反过来，先清内容：停在中间，标过“不能”的称呼不会变成没标
+TEST(PersonCardMarkTest, ClearingStopsShortOfDroppingTheMarkAlone)
+{
+    Harness harness;
+    ASSERT_TRUE(harness.cards.write(kAqing, "wanted_name", "小白", 0, roundOf(1, OthersMayKnow::No)).ok);
+    PersonCardBackend cannotClearText = harness.backend();
+    cannotClearText.set = [&harness](std::uint64_t user, const std::string &predicate, const std::string &value,
+                                     const std::string &canonical, std::int64_t source, const std::string &origin,
+                                     bool hasSourceRows)
+    {
+        return predicate != "card.wanted_name" &&
+               harness.store.setCardSlot(user, predicate, value, canonical, source, origin, hasSourceRows);
+    };
+    PersonCards interrupted(cannotClearText, harness.identity);
+    EXPECT_FALSE(interrupted.write(kAqing, "wanted_name", "", 0, roundOf(2, OthersMayKnow::No)).ok);
+    EXPECT_EQ(PersonCards(harness.backend(), harness.identity).load(kAqing).wantedName.source.othersMayKnow,
+              OthersMayKnow::No);
+}
+
+// 拆分打开之前记的称呼，打开后同样的字又记了一次：撤回那一轮就回到没标
+TEST(PersonCardMarkTest, UndoingTheFirstMarkGoesBackToUnmarked)
+{
+    for (const std::string text : {"小白", "阿白"})
+    {
+        Harness harness;
+        ASSERT_TRUE(harness.cards.write(kAqing, "wanted_name", "小白", 0, roundOf(10, OthersMayKnow::Unmarked)).ok);
+        ASSERT_TRUE(harness.cards.write(kAqing, "wanted_name", text, 0, roundOf(20, OthersMayKnow::No)).ok);
+        ASSERT_EQ(harness.cards.load(kAqing).wantedName.source.othersMayKnow, OthersMayKnow::No);
+        harness.store.deactivateBySourceFrom(kAqing, 20);
+        ++harness.generation;
+        EXPECT_EQ(harness.cards.load(kAqing).wantedName.source.othersMayKnow, OthersMayKnow::Unmarked) << text;
+        EXPECT_EQ(harness.cards.load(kAqing).wantedName.text, "小白");
+    }
+}
+
+TEST(PersonCardMarkTest, UndoingARoundBringsBackTheTextAndItsMarkTogether)
+{
+    for (const OthersMayKnow second : {OthersMayKnow::Yes, OthersMayKnow::No})
+        for (const std::string text : {"在看牙", "爱钓鱼"})
+        {
+            Harness harness;
+            ASSERT_TRUE(harness.cards.write(kAqing, "note", "爱钓鱼", 1, roundOf(10, OthersMayKnow::Yes, "甲")).ok);
+            ASSERT_TRUE(harness.cards.write(kAqing, "note", text, 1, roundOf(20, second, "乙")).ok);
+            ASSERT_EQ(firstNoteMark(harness), second);
+            harness.store.deactivateBySourceFrom(kAqing, 20);
+            EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::Yes) << text;
+            EXPECT_EQ(harness.cards.load(kAqing).notes[0].text, "爱钓鱼");
+            EXPECT_EQ(harness.cards.load(kAqing).notes[0].source.origin, "甲");
+            harness.store.deactivateBySourceFrom(kAqing, 10);
+            EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::Unmarked);
+            EXPECT_TRUE(harness.cards.load(kAqing).notes[0].empty());
+            EXPECT_TRUE(slotValue(harness.store, kAqing, kNoteMark).empty());
+        }
+}
+
+// 行号是借来的那一轮：标注和内容一样，都不随对话撤
+TEST(PersonCardMarkTest, MarksWrittenWithBorrowedRowsStayWithTheirText)
+{
+    Harness harness;
+    CardWriteRound borrowed = roundOf(20, OthersMayKnow::No);
+    borrowed.hasSourceRows = false;
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "在看牙", 1, borrowed).ok);
+    harness.store.deactivateBySourceFrom(kAqing, 1);
+    EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::No);
+    EXPECT_EQ(harness.cards.load(kAqing).notes[0].text, "在看牙");
+}
+
+TEST(PersonCardMarkTest, ClearingAnEntryClearsItsMark)
+{
+    // 开关又关上之后清掉的（没标），标注也一样清掉
+    for (const OthersMayKnow whenClearing : {OthersMayKnow::Yes, OthersMayKnow::Unmarked})
+        for (const std::string slot : {"note", "wanted_name"})
+        {
+            Harness harness;
+            ASSERT_TRUE(harness.cards.write(kAqing, slot, "爱钓鱼", 1, roundOf(1, OthersMayKnow::No)).ok);
+            ASSERT_EQ(harness.store.cardSlots(kAqing).size(), 2U);
+            ASSERT_TRUE(harness.cards.write(kAqing, slot, "", 1, roundOf(2, whenClearing)).ok);
+            EXPECT_TRUE(harness.store.cardSlots(kAqing).empty()) << slot;
+        }
+}
+
+// 标注是程序自己的记号：各种召回、规划和提取的参考里都没有它，卡片内容照旧查得到
+TEST(PersonCardMarkTest, MarksNeverShowUpInRecallOrExtraction)
+{
+    Harness harness;
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "爱钓鱼", 1, roundOf(1, OthersMayKnow::Yes)).ok);
+    ASSERT_TRUE(harness.cards.write(kAqing, "note", "爱钓大鱼", 1, roundOf(2, OthersMayKnow::No)).ok);
+    for (const std::string temporal : {"current", "earliest", "previous", "timeline"})
+        for (const std::string predicate : {"others_may_know", "card.others_may_know.note1", "钓鱼", "card", ""})
+            for (const StructuredFactResult &fact :
+                 harness.store.searchFacts(kAqing, {{"user:self", predicate, temporal}}, 50))
+                EXPECT_EQ(fact.predicate, "card.note1") << temporal << " " << predicate;
+    EXPECT_EQ(harness.store.searchFacts(kAqing, {{"user:self", "card.note1", "timeline"}}, 50).size(), 2U);
+    for (const StructuredFactQuery &query :
+         harness.store.planFactQueries(kAqing, "我的 card.others_may_know.note1 爱钓大鱼吗", 50))
+        EXPECT_EQ(query.predicate, "card.note1");
+    EXPECT_TRUE(harness.store.extractionContext(kAqing, "others_may_know 爱钓大鱼 yes no").related.empty());
+}
+
+// 开关关着时，工具的描述与参数逐字不变，写了那个字段也不理
+TEST(PersonCardMarkTest, TheToolIsUnchangedUnlessItAsks)
+{
+    Harness harness;
+    UpdatePersonCardAction action(harness.cards);
+    EXPECT_EQ(action.descriptor().description,
+              "对方的卡片：关于某个人的几项固定信息，每次和他说话、或他在群里在场时你都会看到。"
+              "这个工具改卡片上你自己记的部分，当场生效，以后一直带着。"
+              "slot 有四种：wanted_name 对方希望你怎么叫他；my_name 你自己怎么叫他；name_for_me 他怎么叫你；"
+              "note 你觉得关于这个人最该记住的一句（至多 5 条，放满之后要用 index 指明换掉哪一条）。"
+              "value 留空表示清掉那一项。user 是那个人的 QQ 号；不填就是正在跟你说话的人。"
+              "QQ 号、昵称、是不是部署者由程序给出，改不了。返回改完之后的卡片。");
+    EXPECT_EQ(action.descriptor().parameters_schema.dump(),
+              R"({"properties":{"index":{"description":"slot 为 note 时：第几条（1–5）；不填 = 放进空位","type":"integer"},)"
+              R"("slot":{"description":"要改的槽位","enum":["wanted_name","my_name","name_for_me","note"],"type":"string"},)"
+              R"("user":{"description":"那个人的 QQ 号；不填 = 正在跟你说话的人","type":"integer"},)"
+              R"("value":{"description":"一行，至多 40 字；留空 = 清掉","type":"string"}},)"
+              R"("required":["slot","value"],"type":"object"})");
+    ActionContext speaking;
+    speaking.user_id = kAqing;
+    action.execute({{"slot", "note"}, {"value", "爱钓鱼"}, {"others_may_know", true}}, speaking);
+    EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::Unmarked);
+    EXPECT_EQ(harness.store.cardSlots(kAqing).size(), 1U);
+}
+
+TEST(PersonCardMarkTest, TheToolAsksAndKeepsTheEntryWhenTheAnswerIsMissing)
+{
+    Harness harness;
+    UpdatePersonCardAction action(harness.cards, true);
+    const nlohmann::json &schema = action.descriptor().parameters_schema;
+    EXPECT_EQ(schema.at("properties").at("others_may_know").at("type"), "boolean");
+    EXPECT_EQ(schema.at("required"), (nlohmann::json{"slot", "value", "others_may_know"}));
+    EXPECT_EQ(action.descriptor().description.find("在场时你都会看到"), std::string::npos) << "那句话在群里不再属实";
+
+    ActionContext speaking;
+    speaking.user_id = kAqing;
+    const auto markAfter = [&](nlohmann::json arguments)
+    {
+        arguments["slot"] = "note";
+        arguments["index"] = 1;
+        arguments["value"] = "爱钓鱼";
+        action.execute(arguments, speaking);
+        EXPECT_EQ(harness.cards.load(kAqing).notes[0].text, "爱钓鱼");
+        return firstNoteMark(harness);
+    };
+    EXPECT_EQ(markAfter({{"others_may_know", true}}), OthersMayKnow::Yes);
+    EXPECT_EQ(markAfter({{"others_may_know", false}}), OthersMayKnow::No);
+    EXPECT_EQ(markAfter({{"others_may_know", "也许"}}), OthersMayKnow::No);
+    EXPECT_EQ(markAfter({{"others_may_know", true}}), OthersMayKnow::Yes);
+    EXPECT_EQ(markAfter(nlohmann::json::object()), OthersMayKnow::No);
 }

@@ -2,6 +2,7 @@
 #define TOOL_CONTEXT_H
 
 #include "../Port/CardNoteReach.h"
+#include "../Port/Conversation.h"
 #include "../Port/RecallReach.h"
 #include <cstdint>
 #include <string>
@@ -33,8 +34,14 @@ struct ToolContext
     bool user_images_by_id_only = false;
     // 看得到谁的卡片，不在里面的一律看不到。同 recall_reach，只由调用方给。它与召回查谁（user_id）是两回事
     std::vector<uint64_t> readable_cards;
-    // 卡片上的备注按来源怎么摆、怎么称呼
+    // 谁的卡片不受 card_notes 限制：可以整张看，看不看得见都能改
+    std::vector<uint64_t> whole_cards;
+    // 卡片上她记的内容哪些给别人看、怎么说明来源
     CardNoteReach card_notes;
+    // 改完卡片念回来时，whole_cards 里的人要不要整张念；假 = 也按 card_notes
+    bool echo_whole_cards = false;
+    // 列提醒时怎么说每条是在哪设的；空 = 不说
+    OriginNameOf reminder_place_of;
 };
 
 // 一次对话所在的场合（工具按 Tool::offeredIn 声明自己适用哪里）。

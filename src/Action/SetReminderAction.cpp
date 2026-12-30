@@ -103,7 +103,7 @@ ActionResult SetReminderAction::execute(const nlohmann::json &arguments,
                     std::to_string(ReminderService::kMaxPendingPerUser) +
                     " 条），请先取消部分提醒后再设置。", {}, {}, false};
 
-    const int64_t id = reminders.add(context.user_id, content, *triggerAt, repeat);
+    const int64_t id = reminders.add(context.user_id, content, *triggerAt, repeat, context.conversation_id);
     if (id == 0)
         return {"错误：提醒写入失败，请稍后重试。", {}, {}, false};
     return {"提醒已设置：" + formatLocal(*triggerAt) + repeatLabel(repeat) +

@@ -41,8 +41,9 @@ public:
 
     // 注册提醒：持久化 + 入队，返回编号（失败返回 0）。
     // 不做时间校验（由 Action 层负责），但拒绝空内容与未知重复规则。
+    // origin：在哪个会话里设的，不透明，空 = 不知道
     int64_t add(uint64_t user_id, const std::string &content,
-                int64_t trigger_at, const std::string &repeat_rule);
+                int64_t trigger_at, const std::string &repeat_rule, const std::string &origin = {});
 
     // 用户看得到的提醒：还会触发的，和多次没送到、标成失败的。
     // 一次性提醒“发送中”时不列出，也不能取消：它已经响了，收不回来

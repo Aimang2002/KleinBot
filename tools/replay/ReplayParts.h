@@ -50,11 +50,12 @@ std::string textOf(const nlohmann::json &object, const char *key, const std::str
 std::uint64_t userOf(const nlohmann::json &object);
 void writeFile(const std::string &path, const std::string &text);
 
-// 场景的 group_card 与某个人的 notes：都走线上那套写卡规则，写不进去就抛 DumpError。
-// notes 的一条可以是一句话，也可以是带 text 的对象；originOf 从那个对象看出它是在哪个会话里记的，不给 = 都算不知道
-using NoteOriginOf = std::function<std::string(const nlohmann::json &note, std::uint64_t person)>;
+// 场景的 group_card 与某个人的 names（称呼）、notes（备注）：都走线上那套写卡规则，写不进去就抛 DumpError。
+// names 的一条是带 slot、text 的对象；notes 的一条可以是一句话，也可以是带 text 的对象。对象里可以写
+// others_may_know（真假），不写 = 没标（拆分打开之前记的）。originOf 从那个对象看出它是在哪个会话里记的，不给 = 都算不知道
+using EntryOriginOf = std::function<std::string(const nlohmann::json &entry, std::uint64_t person)>;
 void writeGroupCard(const nlohmann::json &scene, GroupCards &cards);
-void writePersonNotes(const nlohmann::json &person, PersonCards &cards, const NoteOriginOf &originOf = {});
+void writePersonCard(const nlohmann::json &person, PersonCards &cards, const EntryOriginOf &originOf = {});
 
 nlohmann::json messagesJson(const ChatRequest &request);
 nlohmann::json toolsJson(const std::vector<std::string> &schemas);

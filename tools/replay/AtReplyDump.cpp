@@ -119,10 +119,10 @@ std::string originOf(const json &row, std::uint64_t person, const std::string &w
     throw DumpError(where + " 的 venue 要是 private，或 group 再加 group（群号）");
 }
 
-// 人物卡的一条备注是在哪记的；没标 venue 的当不知道，和线上的旧备注一样
-std::string noteOriginOf(const json &note, std::uint64_t person)
+// 人物卡上的一条是在哪记的；没标 venue 的当不知道，和线上的旧记录一样
+std::string entryOriginOf(const json &entry, std::uint64_t person)
 {
-    return note.contains("venue") ? originOf(note, person, "notes 每一条") : std::string();
+    return entry.contains("venue") ? originOf(entry, person, "names 与 notes 每一条") : std::string();
 }
 
 std::string historyTextOf(const json &row)
@@ -374,7 +374,7 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir, bool splitC
     GroupCards groupCards(groupCardBackend(memory));
     writeGroupCard(scene, groupCards);
     for (const json &person : listOf(scene, "people"))
-        writePersonNotes(person, personCards, noteOriginOf);
+        writePersonCard(person, personCards, entryOriginOf);
     const affect::DeployerFacts facts(factsPath);
 
     // ---- 群这一侧 ----
@@ -445,7 +445,7 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir, bool splitC
           "认识账本没有接：它的对照分组按真实日期算，接了导出会随日期变",
           "判定器没有接（线上是影子期，不影响请求）；话题会话没有接（它不改这条路的请求）",
           splitConversations
-              ? "按会话拆分打开装配：history、由它整理出的 memories、人物卡备注按 venue 记了来源，个人会话不进请求"
+              ? "按会话拆分打开装配：history、由它整理出的 memories、人物卡上的称呼与备注按 venue 记了来源，个人会话不进请求"
               : "history 的 venue 只留在场景文件里：现在的代码不区分场合，全部当成提问者的个人会话",
           "历史存活时间与采样参数是代码默认值，线上的以配置为准"}}};
 }

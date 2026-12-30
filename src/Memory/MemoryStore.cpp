@@ -668,6 +668,21 @@ void MemoryStore::deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr || firstSourceId <= 0)
         return;
+    // 一起撤：人物卡的标注与它说的那一条是两条事实，停在中间会让标过“不能”的变成没标（ADR-052）。
+    // 开不了事务也照样撤，不把该撤的留下
+    const bool together = sqlite3_exec(db, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr) == SQLITE_OK;
+    withdrawMemoriesFrom(user_id, firstSourceId);
+    withdrawVersionsBehindKeptFacts(user_id, firstSourceId);
+    restoreStructuredFactsBefore(user_id, firstSourceId);
+    if (together && sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr) != SQLITE_OK)
+    {
+        LOG_ERROR("撤回长期记忆没有写进去：" + std::string(sqlite3_errmsg(db)));
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+    }
+}
+
+void MemoryStore::withdrawMemoriesFrom(uint64_t user_id, int64_t firstSourceId)
+{
     const char *sql =
         "UPDATE memories SET active=0, updated_at=? "
         "WHERE user_id=? AND source_end_id>=? AND has_source_rows=1;";
@@ -679,8 +694,6 @@ void MemoryStore::deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId
     sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(firstSourceId));
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
-    withdrawVersionsBehindKeptFacts(user_id, firstSourceId);
-    restoreStructuredFactsBefore(user_id, firstSourceId);
 }
 
 void MemoryStore::withdrawVersionsBehindKeptFacts(uint64_t user_id, int64_t firstSourceId)
@@ -994,7 +1007,8 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 " f.origin, f.has_source_rows, COALESCE(e.origin,'') "
                 "FROM memory_current_facts f LEFT JOIN memory_entities e "
                 "ON e.user_id=f.user_id AND e.entity_key=f.subject_key "
-                "WHERE f.user_id=? AND f.active=1;";
+                // 没有给召回看的那一句：程序自己用的记号，不出现
+                "WHERE f.user_id=? AND f.active=1 AND f.canonical_text<>'';";
             sqlite3_stmt *stmt = nullptr;
             if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
                 continue;
@@ -1042,7 +1056,7 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 " h.origin, h.has_source_rows, COALESCE(e.origin,'') "
                 "FROM memory_fact_history h LEFT JOIN memory_entities e "
                 "ON e.user_id=h.user_id AND e.entity_key=h.subject_key "
-                "WHERE h.user_id=? AND h.status NOT IN ('removed','retracted') "
+                "WHERE h.user_id=? AND h.status NOT IN ('removed','retracted') AND h.canonical_text<>'' "
                 // 借来的行号会相同，相同时先写的在前
                 "ORDER BY h.valid_from_source_id ASC, h.subject_key, h.predicate, h.id;";
             sqlite3_stmt *stmt = nullptr;
@@ -1146,7 +1160,7 @@ std::vector<StructuredFactQuery> MemoryStore::planFactQueries(
         " COALESCE(e.canonical_name,f.subject_key), COALESCE(e.aliases,''), f.origin, COALESCE(e.origin,'') "
         "FROM memory_current_facts f LEFT JOIN memory_entities e "
         "ON e.user_id=f.user_id AND e.entity_key=f.subject_key "
-        "WHERE f.user_id=? AND f.active=1;";
+        "WHERE f.user_id=? AND f.active=1 AND f.canonical_text<>'';";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return {};
@@ -1292,7 +1306,7 @@ bool MemoryStore::setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write)
     item.user_id = owner;
     item.memory_key = write.memoryKey;
     item.memory_type = "profile";
-    item.canonical_text = write.canonicalText.empty() ? write.value : write.canonicalText;
+    item.canonical_text = write.canonicalText;
     item.search_text = item.canonical_text;
     item.subject_key = write.subjectKey;
     item.subject_type = write.subjectType;

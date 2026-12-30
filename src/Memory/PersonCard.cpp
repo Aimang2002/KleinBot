@@ -5,15 +5,31 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
+#include <optional>
 
 namespace
 {
 const char *const kPrefix = "card.";
-const char *const kWantedName = "card.wanted_name";
-const char *const kMyName = "card.my_name";
-const char *const kNameForMe = "card.name_for_me";
 const char *const kFirstSeen = "card.first_seen";
 const char *const kNotePrefix = "card.note";
+const char *const kMarkPrefix = "card.others_may_know.";
+const char *const kNoteRecallLabel = "关于这个人我记下的：";
+
+// 三种称呼，每种只有一格
+struct NameSlot
+{
+    const char *slot;
+    CardEntry PersonCard::*entry;
+    const char *cardLabel;   // 卡片上怎么写
+    const char *groupLabel;  // 群里那一行怎么写
+    const char *recallLabel; // 给召回看的那句怎么写
+};
+constexpr NameSlot kNameSlots[] = {
+    {"wanted_name", &PersonCard::wantedName, "对方希望你叫：", "希望你叫", "对方希望被叫作："},
+    {"my_name", &PersonCard::myName, "你叫对方：", "你叫对方", "我叫对方："},
+    {"name_for_me", &PersonCard::nameForMe, "对方叫你：", "对方叫你", "对方叫我："},
+};
 
 std::size_t codepointCount(const std::string &text)
 {
@@ -38,30 +54,122 @@ std::string notePredicate(std::size_t index) // 0 起
     return std::string(kNotePrefix) + std::to_string(index + 1);
 }
 
+// 这个谓词存的是卡片上的哪一格；不是她记的那几格返回空指针
+CardEntry *entryAt(PersonCard &card, const std::string &predicate)
+{
+    for (const NameSlot &name : kNameSlots)
+        if (predicate == std::string(kPrefix) + name.slot)
+            return &(card.*name.entry);
+    for (std::size_t index = 0; index < card.notes.size(); ++index)
+        if (predicate == notePredicate(index))
+            return &card.notes[index];
+    return nullptr;
+}
+
+std::string markPredicate(const std::string &entryPredicate)
+{
+    return kMarkPrefix + entryPredicate.substr(std::string(kPrefix).size());
+}
+
+// 标注的值 = 答案 + 它说的那一条的原文
+std::string markValue(OthersMayKnow answer, const std::string &text)
+{
+    return (answer == OthersMayKnow::Yes ? "yes|" : "no|") + text;
+}
+
+// 标注说的不是现在这段文字时按“不能”算
+OthersMayKnow answerFor(const std::string &mark, const std::string &text)
+{
+    return mark == markValue(OthersMayKnow::Yes, text) ? OthersMayKnow::Yes : OthersMayKnow::No;
+}
+
+CardEntryKind kindOfEntry(const std::string &predicate)
+{
+    return predicate.rfind(kNotePrefix, 0) == 0 ? CardEntryKind::Note : CardEntryKind::Name;
+}
+
 PersonCard cardFrom(const std::vector<SubjectSlot> &slots)
 {
     PersonCard card;
-    for (const auto &[predicate, value, origin] : slots)
+    for (const SubjectSlot &slot : slots)
     {
-        if (predicate == kWantedName)
-            card.wantedName = value;
-        else if (predicate == kMyName)
-            card.myName = value;
-        else if (predicate == kNameForMe)
-            card.nameForMe = value;
-        else if (predicate == kFirstSeen)
-            card.firstSeen = value;
-        else
-        {
-            for (std::size_t index = 0; index < PersonCardRules::kMaxNotes; ++index)
-                if (predicate == notePredicate(index))
-                {
-                    card.notes[index] = value;
-                    card.noteOrigins[index] = origin;
-                }
-        }
+        if (slot.predicate == kFirstSeen)
+            card.firstSeen = slot.value;
+        else if (CardEntry *entry = entryAt(card, slot.predicate))
+            *entry = {slot.value, {slot.origin, OthersMayKnow::Unmarked, kindOfEntry(slot.predicate)}};
+    }
+    // 标注要和内容对照，所以等内容都读进来再看
+    const std::string markPrefix = kMarkPrefix;
+    for (const SubjectSlot &slot : slots)
+    {
+        if (slot.predicate.rfind(markPrefix, 0) != 0)
+            continue;
+        if (CardEntry *entry = entryAt(card, kPrefix + slot.predicate.substr(markPrefix.size())))
+            entry->source.othersMayKnow = answerFor(slot.value, entry->text);
     }
     return card;
+}
+
+std::string valueError(const std::string &value)
+{
+    if (value.find('\n') != std::string::npos || value.find('\r') != std::string::npos)
+        return "只能是一行";
+    if (codepointCount(value) > PersonCardRules::kMaxValueCodepoints)
+        return "超过 40 个字";
+    return {};
+}
+
+// 备注放满了怎么说：只引导她去换看得到的
+std::string fullNotesError(const PersonCard &card, const CardView &view)
+{
+    std::string replaceable;
+    std::size_t count = 0;
+    for (std::size_t index = 0; index < card.notes.size(); ++index)
+    {
+        if (!view.shows(card.notes[index]))
+            continue;
+        replaceable += (count == 0 ? "" : "、") + std::to_string(index + 1);
+        ++count;
+    }
+    if (count == card.notes.size())
+        return "已经有 5 条了，填 index 指明换掉哪一条";
+    if (count == 0)
+        return "备注已经放满了，这里没有换得掉的";
+    return "备注已经放满了，这里换得掉的是第 " + replaceable + " 条，填 index 指明换掉哪一条";
+}
+
+// 这条备注写在第几格（0 起）；写不了时返回空，原因放进 error
+std::optional<std::size_t> notePosition(const PersonCard &card, int index, bool clearing, const CardView &view,
+                                        std::string &error)
+{
+    if (index < 0 || index > static_cast<int>(PersonCardRules::kMaxNotes))
+    {
+        error = "index 只能是 1 到 5";
+        return std::nullopt;
+    }
+    if (index == 0)
+    {
+        if (clearing)
+        {
+            error = "要清掉哪一条，填 index";
+            return std::nullopt;
+        }
+        const auto free = std::find_if(card.notes.begin(), card.notes.end(),
+                                       [](const CardEntry &note) { return note.empty(); });
+        if (free == card.notes.end())
+        {
+            error = fullNotesError(card, view);
+            return std::nullopt;
+        }
+        return static_cast<std::size_t>(free - card.notes.begin());
+    }
+    const std::size_t position = static_cast<std::size_t>(index - 1);
+    if (!card.notes[position].empty() && !view.shows(card.notes[position]))
+    {
+        error = "第 " + std::to_string(index) + " 条已经记着别的，这里看不到它，所以换不掉也清不掉";
+        return std::nullopt;
+    }
+    return position;
 }
 } // namespace
 
@@ -73,7 +181,7 @@ bool isPersonCardPredicate(const std::string &predicate)
 bool PersonCard::blank() const
 {
     return wantedName.empty() && myName.empty() && nameForMe.empty() &&
-           std::all_of(notes.begin(), notes.end(), [](const std::string &note) { return note.empty(); });
+           std::all_of(notes.begin(), notes.end(), [](const CardEntry &note) { return note.empty(); });
 }
 
 std::string renderPrivateCard(const PersonCard &card, std::uint64_t qq, bool deployer,
@@ -90,12 +198,9 @@ std::string renderPrivateCard(const PersonCard &card, std::uint64_t qq, bool dep
         text += "\n身份：部署者";
     // 建卡日期只存不显示（2026-11-22 部署者定）：它是建卡那天，不是认识那天，聊了几个月的人
     // 看到“初次记下：今天”会被读成“今天才认识”
-    if (!card.wantedName.empty())
-        text += "\n对方希望你叫：" + card.wantedName;
-    if (!card.myName.empty())
-        text += "\n你叫对方：" + card.myName;
-    if (!card.nameForMe.empty())
-        text += "\n对方叫你：" + card.nameForMe;
+    for (const NameSlot &name : kNameSlots)
+        if (const CardEntry &entry = card.*name.entry; !entry.empty())
+            text += "\n" + std::string(name.cardLabel) + entry.text;
     bool noteHeader = false;
     for (std::size_t index = 0; index < card.notes.size(); ++index)
     {
@@ -106,40 +211,39 @@ std::string renderPrivateCard(const PersonCard &card, std::uint64_t qq, bool dep
             text += "\n你记下的：";
             noteHeader = true;
         }
-        text += "\n" + std::to_string(index + 1) + ". " + card.notes[index];
+        text += "\n" + std::to_string(index + 1) + ". " + card.notes[index].text;
     }
     return text;
 }
 
 std::string renderGroupLine(const PersonCard &card, std::uint64_t qq, bool deployer,
-                            const std::string &nickname, const CardNoteReach &noteReach)
+                            const std::string &nickname, const CardNoteReach &noteReach, std::size_t maxNotes)
 {
     if (qq == 0 || (!deployer && card.blank()))
         return {};
     std::vector<std::string> parts;
     if (deployer)
         parts.push_back("部署者");
-    if (!card.wantedName.empty())
-        parts.push_back("希望你叫「" + card.wantedName + "」");
-    if (!card.myName.empty())
-        parts.push_back("你叫对方「" + card.myName + "」");
-    if (!card.nameForMe.empty())
-        parts.push_back("对方叫你「" + card.nameForMe + "」");
+    std::vector<std::string> withheld;
+    const auto shows = [&noteReach, &withheld](const CardEntry &entry)
+    {
+        if (entry.empty())
+            return false;
+        if (noteReach.showsToOthers(entry.source))
+            return true;
+        withheld.push_back(entry.source.origin);
+        return false;
+    };
+    for (const NameSlot &name : kNameSlots)
+        if (const CardEntry &entry = card.*name.entry; shows(entry))
+            parts.push_back(std::string(name.groupLabel) + "「" + entry.text + "」");
     std::string notes;
     std::size_t shown = 0;
-    std::vector<std::string> withheld;
-    for (std::size_t index = 0; index < card.notes.size(); ++index)
+    for (const CardEntry &note : card.notes)
     {
-        if (card.notes[index].empty())
+        if (!shows(note) || shown >= maxNotes)
             continue;
-        if (!noteReach.showsUnasked(card.noteOrigins[index]))
-        {
-            withheld.push_back(card.noteOrigins[index]);
-            continue;
-        }
-        if (shown >= PersonCardRules::kGroupNotes)
-            continue;
-        notes += (notes.empty() ? "" : "；") + card.notes[index];
+        notes += (notes.empty() ? "" : "；") + note.text;
         ++shown;
     }
     if (!notes.empty())
@@ -152,6 +256,30 @@ std::string renderGroupLine(const PersonCard &card, std::uint64_t qq, bool deplo
     for (std::size_t index = 0; index < parts.size(); ++index)
         line += (index == 0 ? "" : "；") + parts[index];
     return line + withheldFact;
+}
+
+std::string renderCardEntries(const PersonCard &card, const CardView &view)
+{
+    std::string lines;
+    std::vector<std::string> withheld;
+    const auto addLine = [&](const std::string &number, const char *label, const CardEntry &entry)
+    {
+        if (entry.empty())
+            return;
+        if (!view.shows(entry))
+        {
+            withheld.push_back(entry.source.origin);
+            return;
+        }
+        const std::string place = view.reach.nameFor(entry.source.origin);
+        lines += "\n" + number + (place.empty() ? "" : "[" + place + "] ") + label + entry.text;
+    };
+    for (const NameSlot &name : kNameSlots)
+        addLine("", name.cardLabel, card.*name.entry);
+    for (std::size_t index = 0; index < card.notes.size(); ++index)
+        addLine(std::to_string(index + 1) + ". ", "", card.notes[index]);
+    const std::string withheldFact = view.reach.factAbout(withheld);
+    return withheldFact.empty() ? lines : lines + "\n" + withheldFact;
 }
 
 PersonCards::PersonCards(PersonCardBackend backend, const Live<BotIdentity> &bot)
@@ -202,10 +330,37 @@ PersonCard PersonCards::ensure(std::uint64_t userId, std::time_t now)
     return load(userId);
 }
 
+bool PersonCards::slotExists(std::uint64_t userId, const std::string &predicate) const
+{
+    const std::vector<SubjectSlot> slots = backend.slots(userId);
+    return std::any_of(slots.begin(), slots.end(),
+                       [&predicate](const SubjectSlot &slot) { return slot.predicate == predicate; });
+}
+
+bool PersonCards::writeEntry(std::uint64_t userId, const std::string &predicate, const std::string &value,
+                             const std::string &recallText, const CardWriteRound &round)
+{
+    // 先写标注：停在中间时标注对不上内容，按“不能”算。它的召回文字留空，召回里不出现
+    if (round.othersMayKnow != OthersMayKnow::Unmarked &&
+        !backend.set(userId, markPredicate(predicate), markValue(round.othersMayKnow, value), {}, round.sourceId,
+                     round.origin, round.hasSourceRows))
+        return false;
+    return backend.set(userId, predicate, value, recallText, round.sourceId, round.origin, round.hasSourceRows);
+}
+
+bool PersonCards::clearEntry(std::uint64_t userId, const std::string &predicate, const CardWriteRound &round)
+{
+    // 先清内容：反过来停在中间，标过“不能”的会变成没标
+    if (!backend.set(userId, predicate, {}, {}, round.sourceId, round.origin, round.hasSourceRows))
+        return false;
+    const std::string mark = markPredicate(predicate);
+    return !slotExists(userId, mark) ||
+           backend.set(userId, mark, {}, {}, round.sourceId, round.origin, round.hasSourceRows);
+}
+
 PersonCards::WriteResult PersonCards::write(std::uint64_t userId, const std::string &slot,
-                                            const std::string &rawValue, int index,
-                                            std::int64_t sourceId, const std::string &origin,
-                                            bool hasSourceRows)
+                                            const std::string &rawValue, int index, const CardWriteRound &round,
+                                            const CardView &view)
 {
     WriteResult result;
     if (!enabled())
@@ -219,83 +374,50 @@ PersonCards::WriteResult PersonCards::write(std::uint64_t userId, const std::str
         return result;
     }
     const std::string value = utils::trim(rawValue);
-    if (value.find('\n') != std::string::npos || value.find('\r') != std::string::npos)
-    {
-        result.error = "只能是一行";
+    result.error = valueError(value);
+    if (!result.error.empty())
         return result;
-    }
-    if (codepointCount(value) > PersonCardRules::kMaxValueCodepoints)
-    {
-        result.error = "超过 40 个字";
-        return result;
-    }
-    const PersonCard current = load(userId);
     std::string predicate;
-    std::string label;
-    if (slot == "wanted_name")
+    std::string recallLabel;
+    std::string replacedNote;
+    if (slot == "note")
     {
-        predicate = kWantedName;
-        label = "对方希望被叫作：";
-    }
-    else if (slot == "my_name")
-    {
-        predicate = kMyName;
-        label = "我叫对方：";
-    }
-    else if (slot == "name_for_me")
-    {
-        predicate = kNameForMe;
-        label = "对方叫我：";
-    }
-    else if (slot == "note")
-    {
-        if (index < 0 || index > static_cast<int>(PersonCardRules::kMaxNotes))
-        {
-            result.error = "index 只能是 1 到 5";
+        const PersonCard current = load(userId);
+        const std::optional<std::size_t> position = notePosition(current, index, value.empty(), view, result.error);
+        if (!position)
             return result;
-        }
-        std::size_t position = 0;
-        if (index > 0)
-        {
-            position = static_cast<std::size_t>(index - 1);
-        }
-        else if (value.empty())
-        {
-            result.error = "要清掉哪一条，填 index";
-            return result;
-        }
-        else
-        {
-            const auto free = std::find_if(current.notes.begin(), current.notes.end(),
-                                           [](const std::string &note) { return note.empty(); });
-            if (free == current.notes.end())
-            {
-                result.error = "已经有 5 条了，填 index 指明换掉哪一条";
-                return result;
-            }
-            position = static_cast<std::size_t>(free - current.notes.begin());
-        }
-        predicate = notePredicate(position);
-        label = "关于这个人我记下的：";
+        predicate = notePredicate(*position);
+        recallLabel = kNoteRecallLabel;
+        if (view.wholeCard && current.notes[*position].text != value)
+            replacedNote = current.notes[*position].text;
     }
     else
     {
-        // QQ 号、昵称、是不是部署者、初次记下的日期都由程序给出，不在可写的槽位里
-        result.error = "slot 只能是 wanted_name / my_name / name_for_me / note";
-        return result;
+        const auto name = std::find_if(std::begin(kNameSlots), std::end(kNameSlots),
+                                       [&slot](const NameSlot &candidate) { return slot == candidate.slot; });
+        if (name == std::end(kNameSlots))
+        {
+            // QQ 号、昵称、是不是部署者、初次记下的日期都由程序给出，不在可写的槽位里
+            result.error = "slot 只能是 wanted_name / my_name / name_for_me / note";
+            return result;
+        }
+        predicate = std::string(kPrefix) + name->slot;
+        recallLabel = name->recallLabel;
     }
-    if (!backend.set(userId, predicate, value, value.empty() ? std::string() : label + value, sourceId, origin,
-                     hasSourceRows))
-    {
-        result.error = "没写上";
-        return result;
-    }
+    const bool written = value.empty() ? clearEntry(userId, predicate, round)
+                                       : writeEntry(userId, predicate, value, recallLabel + value, round);
     {
         std::lock_guard<std::mutex> lock(mutex);
         cache.erase(userId);
     }
+    if (!written)
+    {
+        result.error = "没写上";
+        return result;
+    }
     result.ok = true;
     result.card = load(userId);
+    result.replacedNote = std::move(replacedNote);
     return result;
 }
 

@@ -8,10 +8,6 @@
 
 namespace
 {
-// 列的顺序与 rowToRecord 一致
-constexpr const char *kSelectColumns =
-    "SELECT id, user_id, content, trigger_at, repeat_rule, created_at,"
-    " state, occurrence_at, attempts FROM reminders ";
 // 还会触发：等着的，和正在送这一次、之后还有下一次的重复提醒
 constexpr const char *kWillTrigger =
     "(state='waiting' OR (state='sending' AND repeat_rule<>'none'))";
@@ -49,7 +45,8 @@ ReminderStore::ReminderStore(const std::string &dbPath)
         " created_at INTEGER NOT NULL,"
         " state TEXT NOT NULL DEFAULT 'waiting',"
         " occurrence_at INTEGER NOT NULL DEFAULT 0,"
-        " attempts INTEGER NOT NULL DEFAULT 0);";
+        " attempts INTEGER NOT NULL DEFAULT 0,"
+        " origin TEXT NOT NULL DEFAULT '');";
     char *err = nullptr;
     if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
     {
@@ -66,6 +63,8 @@ ReminderStore::ReminderStore(const std::string &dbPath)
         db = nullptr;
         return;
     }
+    // 之前建的表没有在哪设的这一列；旧行为空，算不知道
+    hasOriginColumn = addColumnIfMissing(db, "reminders", "origin", "TEXT NOT NULL DEFAULT ''");
     sqlite3_exec(db,
         "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(trigger_at);",
         nullptr, nullptr, nullptr);
@@ -81,6 +80,14 @@ ReminderStore::~ReminderStore()
         sqlite3_close(db);
 }
 
+std::string ReminderStore::selectColumns() const
+{
+    // 列的顺序与 rowToRecord 一致
+    return std::string("SELECT id, user_id, content, trigger_at, repeat_rule, created_at,"
+                       " state, occurrence_at, attempts, ") +
+           (hasOriginColumn ? "origin" : "''") + " FROM reminders ";
+}
+
 ReminderRecord ReminderStore::rowToRecord(sqlite3_stmt *stmt)
 {
     ReminderRecord record;
@@ -94,18 +101,23 @@ ReminderRecord ReminderStore::rowToRecord(sqlite3_stmt *stmt)
     record.state = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
     record.occurrence_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 7));
     record.attempts = sqlite3_column_int(stmt, 8);
+    record.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 9));
     return record;
 }
 
 int64_t ReminderStore::insert(uint64_t user_id, const std::string &content,
-                              int64_t trigger_at, const std::string &repeat_rule)
+                              int64_t trigger_at, const std::string &repeat_rule,
+                              const std::string &origin)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (!db)
         return 0;
     const char *sql =
-        "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at) "
-        "VALUES (?,?,?,?,?);";
+        hasOriginColumn
+            ? "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at, origin) "
+              "VALUES (?,?,?,?,?,?);"
+            : "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at) "
+              "VALUES (?,?,?,?,?);";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
@@ -117,6 +129,8 @@ int64_t ReminderStore::insert(uint64_t user_id, const std::string &content,
     sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(trigger_at));
     sqlite3_bind_text(stmt, 4, repeat_rule.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(stmt, 5, static_cast<sqlite3_int64>(std::time(nullptr)));
+    if (hasOriginColumn)
+        sqlite3_bind_text(stmt, 6, origin.c_str(), -1, SQLITE_TRANSIENT);
     int64_t insertedId = 0;
     if (sqlite3_step(stmt) != SQLITE_DONE)
         LOG_ERROR("reminders insert step 失败：" + std::string(sqlite3_errmsg(db)));
@@ -132,7 +146,7 @@ std::vector<ReminderRecord> ReminderStore::listForUser(uint64_t user_id)
     std::vector<ReminderRecord> out;
     if (!db)
         return out;
-    const std::string sql = std::string(kSelectColumns) + "WHERE user_id=? AND (" + kWillTrigger +
+    const std::string sql = selectColumns() + "WHERE user_id=? AND (" + kWillTrigger +
                             " OR state='failed') ORDER BY trigger_at ASC, id ASC;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
@@ -185,7 +199,7 @@ std::vector<ReminderRecord> ReminderStore::loadByState(const char *state)
     if (!db)
         return out;
     const std::string sql =
-        std::string(kSelectColumns) + "WHERE state=? ORDER BY trigger_at ASC, id ASC;";
+        selectColumns() + "WHERE state=? ORDER BY trigger_at ASC, id ASC;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
     {

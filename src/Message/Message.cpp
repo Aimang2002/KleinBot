@@ -116,7 +116,14 @@ ConversationScope Message::scopeFor(const InboundMessage &data, const std::vecto
 	// 共享作用域（ADR-019）：群聊传群号，图片类工具据此先查群资产库
 	scope.sharedScopeId = isGroup ? data.group_id : 0;
 	// 两份召回范围默认不限：全部可见、不加称呼
-	if (!isGroup || !splitConversations)
+	if (!splitConversations)
+		return scope;
+
+	// 卡片（ADR-052）：本人的事不受限；别人的，部署者来问来改也只到别人能知道的为止
+	scope.wholeCards = {data.user_id};
+	scope.cardNotes = cardNotesForOthers(conversationKindOf, scope.id);
+	scope.echoWholeCards = !isGroup; // 群里别人也在听，本人私下的事不念出来
+	if (!isGroup)
 		return scope;
 
 	// 群自己的边界（ADR-050）：背景是群缓冲，提问者的个人会话不读也不写。人格与她在群里主动开口时
@@ -127,7 +134,7 @@ ConversationScope Message::scopeFor(const InboundMessage &data, const std::vecto
 	scope.automaticReach = automaticReachInGroup(conversationKindOf, scope.id);
 	scope.toolReach = toolReachInGroup(conversationKindOf, scope.id);
 	scope.readableCards = present;
-	scope.cardNotes = cardNotesInGroup(conversationKindOf, scope.id);
+	scope.reminderPlaceOf = reminderPlacesInGroup(conversationKindOf, scope.id);
 	return scope;
 }
 

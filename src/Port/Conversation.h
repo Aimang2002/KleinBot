@@ -40,4 +40,7 @@ inline std::optional<ConversationKind> noConversationKind(const std::string &)
     return std::nullopt;
 }
 
+// 一样东西是在哪个会话里留下的，给模型看时怎么称呼；返回空串 = 不说
+using OriginNameOf = std::function<std::string(const std::string &origin)>;
+
 #endif // CONVERSATION_H

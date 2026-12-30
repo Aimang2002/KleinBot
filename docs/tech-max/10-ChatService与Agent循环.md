@@ -55,7 +55,10 @@ flowchart TD
 | `automaticReach` | 自动召回够得着哪些来源、怎么称呼（ADR-049），默认不限 | `recallForMessage` |
 | `toolReach` | 召回工具的那一份，可以和上面不同 | `ToolContext.recall_reach` |
 | `readableCards` | 她用工具看得到谁的人物卡，默认谁的都看不到（ADR-050） | `ToolContext.readable_cards` |
-| `cardNotes` | 卡片上的备注按来源怎么摆、怎么称呼，默认全摆；`Message` 摆“在场的人”用同一份 | `ToolContext.card_notes` |
+| `wholeCards` | 谁的卡片可以整张看，默认都不行；会话拆分打开时是说话人，群里私聊都一样（ADR-052） | `ToolContext.whole_cards` |
+| `cardNotes` | 卡片上哪些给别人看、来源怎么称呼，默认全摆；`Message` 摆“在场的人”用同一份 | `ToolContext.card_notes` |
+| `echoWholeCards` | 改完卡片念回来时，`wholeCards` 里的人要不要整张念，默认不；会话拆分打开时私聊为真，群里别人也在听，为假（ADR-052） | `ToolContext.echo_whole_cards` |
+| `reminderPlaceOf` | 列提醒时每条在哪设的怎么说，默认不说（ADR-052） | `ToolContext.reminder_place_of` |
 
 现在私聊与群里被 @ 的三个人都填说话人自己。下文的 `user` 指的就是这一个人。会话拆分打开后群里被 @ 不留历史、人格取管理员的（[卷07](07-消息调度与路由.md)）。
 

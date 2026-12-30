@@ -68,20 +68,42 @@ void writeGroupCard(const json &scene, GroupCards &cards)
     }
 }
 
-void writePersonNotes(const json &person, PersonCards &cards, const NoteOriginOf &originOf)
+namespace
+{
+OthersMayKnow othersMayKnowOf(const json &entry)
+{
+    const auto found = entry.find("others_may_know");
+    if (found == entry.end())
+        return OthersMayKnow::Unmarked;
+    if (!found->is_boolean())
+        throw DumpError("others_may_know 要是 true 或 false；不写算拆分打开之前记的");
+    return found->get<bool>() ? OthersMayKnow::Yes : OthersMayKnow::No;
+}
+
+void writeEntry(PersonCards &cards, std::uint64_t user, const std::string &slot, const json &entry,
+                const EntryOriginOf &originOf)
+{
+    CardWriteRound round;
+    if (entry.is_object() && originOf)
+        round.origin = originOf(entry, user);
+    if (entry.is_object())
+        round.othersMayKnow = othersMayKnowOf(entry);
+    const std::string text = entry.is_string() ? entry.get<std::string>() : textOf(entry, "text");
+    const PersonCards::WriteResult written = cards.write(user, slot, text, 0, round);
+    if (!written.ok)
+        throw DumpError("人物卡写不进去：" + written.error);
+}
+} // namespace
+
+void writePersonCard(const json &person, PersonCards &cards, const EntryOriginOf &originOf)
 {
     const std::uint64_t user = userOf(person);
-    const auto notes = person.find("notes");
-    if (notes == person.end() || !notes->is_array())
-        return;
-    for (const json &note : *notes)
-    {
-        const std::string text = note.is_string() ? note.get<std::string>() : textOf(note, "text");
-        const std::string origin = note.is_object() && originOf ? originOf(note, user) : std::string();
-        const PersonCards::WriteResult written = cards.write(user, "note", text, 0, 0, origin);
-        if (!written.ok)
-            throw DumpError("人物卡写不进去：" + written.error);
-    }
+    if (const auto names = person.find("names"); names != person.end() && names->is_array())
+        for (const json &name : *names)
+            writeEntry(cards, user, textOf(name, "slot"), name, originOf);
+    if (const auto notes = person.find("notes"); notes != person.end() && notes->is_array())
+        for (const json &note : *notes)
+            writeEntry(cards, user, "note", note, originOf);
 }
 
 json messagesJson(const ChatRequest &request)

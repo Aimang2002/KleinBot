@@ -923,6 +923,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
     // 没接线或没人有内容时为空，请求逐字不变。放在她的认识之前，同在本轮 user 侧
     // 可追溯（S3d，ADR-039）：这一轮放进请求的条目；工具里查到的另记，都写进执行记录
     RecallTrace recallBefore;
+    const CardNoteReach cardNotes = cardNotesOf ? cardNotesOf(groupId) : CardNoteReach{};
     std::string peopleLines;
     if (personCards != nullptr && personCards->enabled())
     {
@@ -933,7 +934,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         std::vector<PersonPresent> people;
         for (const std::uint64_t id : presentPeople)
             people.push_back({id, nicknames[id]});
-        peopleLines = personCards->groupLines(people, &recallBefore.personCards);
+        peopleLines = personCards->groupLines(people, &recallBefore.personCards, cardNotes);
     }
     // 群卡（ADR-036）：关于这个群的事实，排在在场的人之前，同在本轮 user 侧；没接线或卡是空的时为空
     const std::string groupCardLines =
@@ -1163,6 +1164,11 @@ void EngagementService::runTurn(std::uint64_t groupId)
     hooks.log.notOfferedSuffix = "（群 " + std::to_string(groupId) + "）";
     hooks.log.doneLog = ToolDoneLog::AfterRegistryCall;
 
+    ToolContext toolContext;
+    toolContext.shared_scope_id = groupId;
+    toolContext.conversation_id = conversationId;
+    toolContext.card_notes = cardNotes;
+
     EngagementTurn turn; // 默认 Pass：计划沉默兑现时不调主模型，按今天的 Pass 分支收尾
     std::string checkDeviation; // 结构核对的偏差（经历层 E1），并入执行记录的 deviation_reason
     RecallTrace recallTools;    // 她在工具里查到的（S3d），重说那一趟的也算
@@ -1172,8 +1178,8 @@ void EngagementService::runTurn(std::uint64_t groupId)
     }
     else
     {
-        ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas, conversationId), tools,
-                                          ToolContext{0, 0, std::string(), groupId, conversationId}, hooks);
+        ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas, conversationId), tools, toolContext,
+                                          hooks);
         recallTools.merge(loop.recalled);
         if (loop.stop == ToolLoopStop::ToolCancelled)
             return;
@@ -1215,7 +1221,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
                 appendRetryNote(retryHistory, affect::retryNote(first, turn.text));
                 ToolLoopResult again =
                     runToolLoop(retryHistory, agent(contract, retryHistory, schemas, conversationId), tools,
-                                ToolContext{0, 0, std::string(), groupId, conversationId}, hooks);
+                                toolContext, hooks);
                 recallTools.merge(again.recalled);
                 if (again.stop == ToolLoopStop::ToolCancelled)
                     return;

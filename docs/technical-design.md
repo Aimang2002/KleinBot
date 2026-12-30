@@ -536,6 +536,7 @@ flowchart TB
 | [ADR-049](adr/ADR-049.md) | 长期记忆记下来自哪个会话，召回够得着哪些由调用方定 |
 | [ADR-050](adr/ADR-050.md) | 群里被 @ 用群自己的边界，私聊的内容只有她自己去翻才看得到 |
 | [ADR-051](adr/ADR-051.md) | 平台像插头一样接到核心上，核心只认 `Platform` 接口；第一个插头是命令行 |
+| [ADR-052](adr/ADR-052.md) | 别人在群里打听一个人，她只拿得到这个人愿意让别人知道的 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -828,12 +829,12 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 
 群聊 @ 回复另带三段，都并入同一个 `tailNote`、接在现场事实之后（本轮 user 侧，不进 system）：先是本群的群卡（`memory.enabled` 为真且记忆库可用、卡上有内容时；与 `affect.enabled` 无关，ADR-036，§11.9），再是人物卡的“在场的人”（同一开关；@ 她的人当场建卡，ADR-032，§11.8），最后是“她的认识”（取用，当条消息的 `affect.enabled` 快照为真且接了账本时；现场的人 = 群背景入选的群友 + 触发句发送者，ADR-029，§10.8）；判定器经 `SituationCard` 拿到同样三段。生效期（`affect.enforce=true` 且策略非基线）判定器对 @ 可以选 `no_reply`（ADR-031）：不请求表达模型、不发任何东西，执行记录 `skipped`，这条 @ 不写进她与对方的私聊会话。私聊不取用认识，但对方的卡片作为稳定文本接在 `situationNote` 里进 system（ADR-032）。
 
-**会话拆分打开后群里被 @（ADR-050，临时开关 `kConversationSplitEnabled`，默认关）**：`Message::scopeFor` 填群自己的边界，私聊不变。
+**会话拆分打开后群里被 @（ADR-050，临时开关 `kConversationSplitEnabled`，默认关）**：`Message::scopeFor` 填群自己的边界；私聊只有改卡片的工具不同，改别人的卡按同一份规则（ADR-052，§11.8）。
 
 - `historyOf` 为空：第 1、8、9 步都不做，也没有滚动摘要；请求里只有当前这一句，群背景与各段尾注照常附在它上面；
 - 人格与模型取管理员的，没配管理员时用默认的；
 - 自动召回只带来自群的，召回工具查得到说话人的全部，两处都标明“私聊”“本群”“别的群”“以前的对话”；
-- “在场的人”那几行只自动带在群里记的备注，有没带的加一句“（你私下还记过关于 TA 的事）”；全部备注用 `read_person_card` 看，只看得到这一轮在场的人的（§11.8）；
+- “在场的人”那几行只带别人能知道的称呼与备注，有没带的加一句“（你私下还记过关于 TA 的事）”；`read_person_card` 看得到这一轮在场的人的卡片，说话人自己的给整张，别人的按同一份规则给（ADR-052，§11.8）；
 - “在场的人”之后多一行事实：说话人和她私聊过时，最近一次是哪天；
 - 群背景经 `GroupContextService::assembleAround` 选：没有检索词时也带必选的那几组，触发那句的正文不重复；没开观察的群没有背景；
 - 她真的说出口之后，`Message` 才调 `ChatService::rememberTurn` 送去提取长期记忆，来源是这个群、行号是借来的；
@@ -1137,7 +1138,7 @@ CREATE TABLE memories (
 人物卡（§11.8）与群卡（§11.9）不经批量提取写这三张表，而是经一组按主体的读写（ADR-036，`MemoryStore`，由 `MemoryService` 转出）：
 
 - `subjectSlots(owner, subjectKey, predicatePrefix)`：属主 `owner` 下主体 `subjectKey` 里谓词以 `predicatePrefix` 开头的当前 active 事实，谓词 → 值，按谓词排序；前缀按字面比较，不用 `LIKE`（前缀里的 `_`、`%` 不当通配符）；
-- `setSubjectSlot(owner, SubjectSlotWrite)`：写一项。`SubjectSlotWrite` 带主体键、主体类型、进实体表的名字、谓词、`memory_key`（属主下唯一，清掉这一项时按它找）、值、给召回看的规范文本、来源号、来源会话与来源号是不是借来的；值非空时按 `profile` 类事实走上面的版本规则（同主体同谓词的新值取代旧值、旧值在历史里记 superseded），值为空时走撤销一条事实的路径（retracted）；
+- `setSubjectSlot(owner, SubjectSlotWrite)`：写一项。`SubjectSlotWrite` 带主体键、主体类型、进实体表的名字、谓词、`memory_key`（属主下唯一，清掉这一项时按它找）、值、给召回看的规范文本（空 = 程序自己的记号，召回、查询规划与提取的参考都跳过）、来源号、来源会话与来源号是不是借来的；值非空时按 `profile` 类事实走上面的版本规则（同主体同谓词的新值取代旧值、旧值在历史里记 superseded），值为空时走撤销一条事实的路径（retracted）；
 - `clearSubject(owner, subjectKey)`：删掉属主下这个主体的当前事实、历史与实体行，返回删掉的当前事实条数。
 
 属主是这些事实属于谁：人物卡是那个人，群卡不属于任何一个人，记为 0。`MemoryService` 的写入与清除都让卡片代数 `cardGeneration()` 前进，两种卡的缓存据此失效。
@@ -1207,9 +1208,11 @@ worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户
 
 - **槽位**（`src/Memory/PersonCard`）：程序给出、谁也改不了的——QQ 号、昵称快照、是不是部署者（只由 `bot.manager_id` 算出）、建卡日期（第一次建卡时写一次，只存不显示）；她自己记的——`wanted_name`（对方希望被怎么叫）、`my_name`（她怎么叫对方）、`name_for_me`（对方怎么叫她）与几条 `note`。
 - **存储**：不建表、不加列，复用 §11.5 的结构化事实表：属主是这个人，`subject_key='user:self'`、谓词带保留前缀 `card.`（`MemoryStore::cardSlots / setCardSlot`，即主体固定为 `user:self`、前缀 `card.` 的 `subjectSlots / setSubjectSlot`，经 `MemoryService` 对外）；批量提取跳过这个前缀（`isPersonCardPredicate`）；按人清除与按来源回滚沿用事实表，卡片一起清掉或回退。来源号决定 `#删除上条对话` 撤不撤：建卡日期是程序给出的事实，来源号为 0，不随对话回滚；她在某一轮里给说话人自己记下的槽位，来源号是那一轮的会话行 id，删掉那一轮就回到上一版；她给别人记下的，来源号为 0，那个人删自己的对话不撤它；这一轮没有自己的会话行时，来源号是借来的，写谁的卡都用它，不随谁回滚（ADR-050）。都记下是在哪个会话里写的（ADR-049），建卡日期没有来源会话。`PersonCards` 带缓存，`MemoryService::cardGeneration()` 在写槽位、按人清除、按来源回滚后前进（群卡的写入与清除也让它前进），缓存据此失效。
+- **别人能不能知道**（ADR-052）：会话拆分打开时，`update_person_card` 要写 `others_may_know`。标注另存一条谓词为 `card.others_may_know.<槽位>` 的事实，值里带它说的那一条的原文：没有这条 = 没标（打开之前记的），原文对不上按“不能”算。写时先写标注，清时先清内容；撤回在一个事务里，两条一起回到上一版。
 - **加载**：私聊里作为稳定文本接在 `situationNote` 里进 system（卡片改了才变一次）；群聊在本轮 user 侧，见 §10.8。
 - **更新**：工具 `update_person_card`（§12），私聊与群聊都开放、不要求管理员，当场写库并使缓存失效；护栏只有槽位白名单、单行与长度上限。
-- **备注按来源摆（ADR-050）**：群聊那几行可以收一份 `CardNoteReach`（`src/Port/CardNoteReach.h`），里面是调用方给的三个函数：某个来源的备注要不要自动摆、她自己去看时怎么称呼、有没摆的时候加哪一句。不给就全摆，文字不变。现在只有会话拆分打开后群里被 @ 那条路给；话题会话不给。
+- **给谁看多少（ADR-050、ADR-052）**：群聊那几行与两个卡片工具收一份 `CardNoteReach`（`src/Port/CardNoteReach.h`），里面是调用方给的三个函数：某一条（来源、标注、是称呼还是备注）给不给别人看、她自己去看时来源怎么称呼、有没给的时候加哪一句。不给就全摆，文字不变。规则在 `Message/ConversationReach`：标了的按标注；没标的，称呼照常给，备注只给在群里记的。会话拆分打开后，群里被 @、话题会话与私聊都给同一份；不受限的只有说话人自己（`ConversationScope::wholeCards`）。说话人改自己的卡，私聊里念回来不受限，群里仍按规则念（`echoWholeCards`）。
+- **看不见的备注换不掉**（ADR-052）：`PersonCards::write` 按这一轮看得到哪些拒绝换掉或清掉看不见的备注；说话人自己的可以换，返回里带被换掉的原文。称呼没有这个保护。
 - **开关**：`memory.enabled` 为真且记忆库可用；否则什么都不加、请求逐字不变，工具不出现。
 
 槽位与人数上限、渲染格式见 tech-max 卷14 附“人物卡”。
@@ -1241,11 +1244,11 @@ worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户
 - `remember_guidance` / `review_guidance` / `forget_guidance`：认识账本的记、翻看、忘掉（ADR-028）；只在管理员私聊里开放（`Action::managerPrivateOnly`，场合 `ToolVenue::ManagerPrivate`），`affect.enabled` 为假时不出现。`remember_guidance` 记下的一律是全局的 habit（“当…时，我…”），不再收挂群、挂人的范围（给了就回一句说明，不悄悄当成全局记），可选参数 `search_text` 是检索词，不给时用正文“例：”之前的部分（ADR-035）；翻看、按编号改写与撤回照旧处理说话方式（kind=style），翻看时范围一栏写“说话方式”（ADR-044）；`forget_guidance` 按 `group:<群号>` 清除时连那个群的群卡一起删（ADR-036）；
 - `reflect_now`：让她现在就回想（ADR-030），只把群排进回想服务的队列、在后台跑，回复如实区分排上了、正在回想、已排着队与没有待回想的经历；开放规则同账本工具；
 - `tidy_guidance`：让她把记下的认识整理一遍（ADR-041），参数 `step`：`propose` 出方案（后台跑，账本不动）、`show` 把方案原样发给部署者、`apply` 执行（方案没给部署者看过或与 `show` 同一轮时由代码挡下；评测期冻结时不执行，ADR-042）、`discard` 作废、`undo` 撤回上一次执行的整理；开放规则同账本工具；
-- `update_person_card`：改人物卡上她自己记的槽位（ADR-032），私聊与群聊都开放、不要求管理员，长期记忆开着时才出现；话题会话轮也开放它。
+- `update_person_card`：改人物卡上她自己记的槽位（ADR-032），私聊与群聊都开放、不要求管理员，长期记忆开着时才出现；话题会话轮也开放它。会话拆分打开时多一个必填的 `others_may_know`（ADR-052）。
 
 其他直接 Tool：
 
-- `ReadPersonCardTool`（`read_person_card`）：看一个人卡片上的全部备注，每条标明在哪记的（ADR-050，§11.8）。只在群聊开放，看得到谁由 `ToolContext::readable_cards` 定；会话拆分打开时才注册，话题会话轮不开放；
+- `ReadPersonCardTool`（`read_person_card`）：看一个人卡片上记下的称呼与备注，每条标明在哪记的：说话人自己的给全部，其他在场的人只给别人能知道的（ADR-050、ADR-052，§11.8）。只在群聊开放，看得到谁由 `ToolContext::readable_cards` 定；会话拆分打开时才注册，话题会话轮不开放；
 - `GetTimeTool`：提供当前时间；
 - `RecallConversationTool`：按查询词召回长期记忆或原始历史；
 - `UpdateGroupCardTool`（`update_group_card`）：改这个群的群卡的一项（ADR-036，§11.9），参数 `attribute`、`value`（留空 = 清掉）；只在群聊开放、不要求管理员，长期记忆开着时才出现；话题会话轮也开放它。存取与护栏在 `GroupCards`，工具经 `bind` 接到组合根（同 `leave_topic` 的接法）；非终止，结果回灌后她照常回复。
@@ -1370,7 +1373,16 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 
 ### 15.2 存储与调度
 
-`reminders` 表（与 conversations 同库，WAL）：`id INTEGER PRIMARY KEY AUTOINCREMENT, user_id, content, trigger_at（本地时区 unix 秒）, repeat_rule（none/daily/weekly）, created_at`，加上送达状态三列 `state`（waiting/sending/failed）、`occurrence_at`（还没送到的那一次原定的时间，0 = 没有）、`attempts`（那一次送过几回），带 `trigger_at` 和 `(user_id, trigger_at)` 两个索引。三列都带默认值，旧库打开时补列，旧程序照常能用。
+`reminders` 表（与 conversations 同库，WAL）：`id INTEGER PRIMARY KEY AUTOINCREMENT, user_id, content, trigger_at（本地时区 unix 秒）, repeat_rule（none/daily/weekly）, created_at`，加上送达状态三列 `state`（waiting/sending/failed）、`occurrence_at`（还没送到的那一次原定的时间，0 = 没有）、`attempts`（那一次送过几回），再加 `origin`（在哪个会话里设的，ADR-052），带 `trigger_at` 和 `(user_id, trigger_at)` 两个索引。这四列都带默认值，旧库打开时补列，旧程序照常能用。
+
+`origin` 是不透明的会话标识，由 `set_reminder` 记下，空 = 不知道。会话拆分打开、在群里列提醒时用它说明每条在哪设的；其余时候输出不变。按 §22.6 逐条回答：
+
+- 版本与升级：没有版本号，打开库时查有没有这一列，没有才补，可以反复启动；旧行为空，算“以前设的”；
+- 回滚：旧程序的读写都写明列名，能直接用新库，写进去的行来源为空；
+- 索引：不加，不按它查；
+- 补列失败：记日志，读写都不碰这一列，提醒照常设、照常响，只是不知道在哪设的；
+- 取消与送达：整行删，来源随行走；
+- 多连接：补列在构造时做，沿用已有的 busy timeout 与 WAL。
 
 内存队列为 `std::map<int64_t, std::vector<DueEvent>>`，同秒多事件由 vector 承载（旧 `TimingTast` 的单值 map 会互相覆盖，已随模块删除修复）。单一 mutex 同时保护队列和排队/取消/触发的一致性；`cancel` 校验归属，防止模型伪造编号跨用户删除。
 
@@ -2195,7 +2207,7 @@ cmake --build --preset windows-mingw-release
 
 离线评测留在生产边缘：`tools/replay` 经真实会话轮导出第一份模型请求，默认不接注册表工具；`--web-tools` 只接联网搜索、抓取的真实定义与群会话轮使用说明，执行端用离线假件。`scripts/affect_eval/probe.py` 复用回放脚本做多次采样，只记录第一步动作、不执行工具；在库外 `replay.sqlite` 的 `probes` 表逐条提交，按场景、变体与模型补足样本并输出计数汇总，不写生产库。对应 C++ 回归与 `AffectEvalProbePython` 的覆盖见 tech-max 卷21。
 
-`tools/replay` 的 `--at-reply` 经真实的 `Message::handleMessage` 导出群里被 @ 后的第一份模型请求，配 12 个虚构场景，供改这条路前后逐字节对照。它与 `tests/AtReplyBaselineTests.cpp` 钉住的都是**现状**：会话历史、滚动摘要、召回、长期记忆、人格和模型按提问者存取，不分私聊和群，所以私聊内容会进群聊的请求。带“现状基线”字样的几条是已知问题，会话拆分打开时会有意改掉；打开后的样子写在同一个文件里名字以 `WhenSplit` 结尾的用例与 `tests/ConversationSplitTests.cpp`，整份请求用 `--at-reply --split` 导出（ADR-050）。导出时的时间由注入的时钟给出：这条路上的 `Message`、`ChatService`、`UserSessionService`、`GroupContextService`、`PerceptionChannel`、`MemoryService` 与 `MemoryStore` 构造时都可以收一个 `WallClock`（`utils/WallClock.h`），不给就是系统时间，生产装配不传。
+`tools/replay` 的 `--at-reply` 经真实的 `Message::handleMessage` 导出群里被 @ 后的第一份模型请求，配 14 个虚构场景，供改这条路前后逐字节对照。它与 `tests/AtReplyBaselineTests.cpp` 钉住的都是**现状**：会话历史、滚动摘要、召回、长期记忆、人格和模型按提问者存取，不分私聊和群，所以私聊内容会进群聊的请求。带“现状基线”字样的几条是已知问题，会话拆分打开时会有意改掉；打开后的样子写在同一个文件里名字以 `WhenSplit` 结尾的用例与 `tests/ConversationSplitTests.cpp`，整份请求用 `--at-reply --split` 导出（ADR-050）。导出时的时间由注入的时钟给出：这条路上的 `Message`、`ChatService`、`UserSessionService`、`GroupContextService`、`PerceptionChannel`、`MemoryService` 与 `MemoryStore` 构造时都可以收一个 `WallClock`（`utils/WallClock.h`），不给就是系统时间，生产装配不传。
 
 行为变更至少应验证：
 

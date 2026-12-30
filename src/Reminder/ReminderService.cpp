@@ -103,12 +103,12 @@ void ReminderService::removeFromQueue(int64_t id)
 }
 
 int64_t ReminderService::add(uint64_t user_id, const std::string &content,
-                             int64_t trigger_at, const std::string &repeat_rule)
+                             int64_t trigger_at, const std::string &repeat_rule, const std::string &origin)
 {
     if (content.empty() ||
         (repeat_rule != kNoRepeat && repeat_rule != "daily" && repeat_rule != "weekly"))
         return 0;
-    const int64_t id = store.insert(user_id, content, trigger_at, repeat_rule);
+    const int64_t id = store.insert(user_id, content, trigger_at, repeat_rule, origin);
     if (id == 0)
         return 0;
     DueEvent event;

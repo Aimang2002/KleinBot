@@ -30,6 +30,7 @@ struct ReminderRecord
     // 重试时它是重试的时间，重复提醒发送中时它已经是下一次
     int64_t occurrence_at = 0;
     int attempts = 0; // 那一次已经送过几回
+    std::string origin; // 在哪个会话里设的（Port/Conversation.h），不透明；空 = 不知道
 };
 
 // SQLite 存储适配器：提醒的写入/查询/删除/滚动触发时间。
@@ -47,7 +48,7 @@ public:
 
     // 写入一条提醒，返回自增 id（失败返回 0）
     int64_t insert(uint64_t user_id, const std::string &content,
-                   int64_t trigger_at, const std::string &repeat_rule);
+                   int64_t trigger_at, const std::string &repeat_rule, const std::string &origin = {});
 
     // 某用户还会触发的提醒，加上标成失败的，按 trigger_at 升序
     std::vector<ReminderRecord> listForUser(uint64_t user_id);
@@ -81,7 +82,12 @@ private:
     bool updateRow(const char *operation, const char *sql, const std::vector<int64_t> &values);
     ReminderRecord rowToRecord(sqlite3_stmt *stmt);
 
+    // 查询的开头；没有 origin 列时那一项取空串
+    std::string selectColumns() const;
+
     sqlite3 *db = nullptr;
+    // 补不上 origin 列时为假：提醒照常工作，只是不记在哪设的
+    bool hasOriginColumn = false;
     mutable std::mutex dbMutex;
 };
 

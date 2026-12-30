@@ -14,7 +14,12 @@
 #include "Perception/GroupListService.h"
 #include "Network/OneBotApiChannel.h"
 #include "Port/OutboundDelivery.h"
+#include "Action/PersonCardAction.h"
 #include "Action/WebToolGuidance.h"
+#include "Memory/PersonCard.h"
+#include "Message/ConversationReach.h"
+#include "Protocol/OneBot/OneBotEventTranslator.h"
+#include "Tool/ActionTool.h"
 #include "Tool/ImageToolGuidance.h"
 #include "Tool/LeaveTopicTool.h"
 #include "Tool/SendVoiceTool.h"
@@ -3667,4 +3672,111 @@ TEST(EngagementKnowledgeTest, GroupCardGoesBeforeKnowledgeInUserTurnOnly)
     EXPECT_EQ(after, before.substr(0, knowledgeAt) + "[本群]（关于这个群的事实，你自己记下的；同一项以最新的为准）\n常玩的游戏：原神\n" +
                          before.substr(knowledgeAt));
     EXPECT_EQ(after.find("崩坏三"), std::string::npos) << "别的群的群卡不带";
+}
+
+// ===== 卡片上哪些给别人看（ADR-052）：会话轮与被 @ 时同一份规则 =====
+
+namespace
+{
+// 接上人物卡、判定器与写卡片工具的一轮：小白在场，卡片上能说的、不能说的都有
+struct CardTurn
+{
+    explicit CardTurn(bool split)
+        : cardStore(harness.directory.path() + "/memory.db"),
+          decisions(harness.directory.path() + "/affect.db"),
+          recorder(decisions, affectEnabled(), [this] { return harness.now; }),
+          judge(
+              [this](const std::string &, const std::string &user)
+              {
+                  judged = user;
+                  return judgeReply("group_say");
+              },
+              "judge-model"),
+          cards(backend(), harness.identity), update(cards, split)
+    {
+        const std::string direct = onebot::conversationId({ConversationKind::Direct, kPerson});
+        write("在看牙", direct, OthersMayKnow::No);
+        write("开木工坊", direct, OthersMayKnow::Yes);
+        harness.service->setPersonCards(&cards);
+        if (split)
+            harness.service->setCardNotesOf([](std::uint64_t group)
+                { return cardNotesForOthers(onebot::conversationKindOf,
+                                          onebot::conversationId({ConversationKind::Multi, group})); });
+        harness.service->setDecisionRecorder(&recorder);
+        harness.service->setPolicy(&judge);
+        tools.registerTool(std::make_unique<ActionTool>(update));
+        harness.service->setTools(&tools, {KleinUpdatePersonCardToolName});
+    }
+
+    void write(const std::string &text, const std::string &origin, OthersMayKnow othersMayKnow)
+    {
+        ASSERT_TRUE(cards.write(kPerson, "note", text, 0, {0, true, origin, othersMayKnow}).ok);
+    }
+
+    PersonCardBackend backend()
+    {
+        PersonCardBackend value;
+        value.enabled = [] { return true; };
+        value.slots = [this](std::uint64_t user) { return cardStore.store.cardSlots(user); };
+        value.set = [this](std::uint64_t user, const std::string &predicate, const std::string &text,
+                           const std::string &canonical, std::int64_t source, const std::string &origin,
+                           bool hasSourceRows)
+        { return cardStore.store.setCardSlot(user, predicate, text, canonical, source, origin, hasSourceRows); };
+        return value;
+    }
+
+    // 她这一轮用这些参数改卡片，工具回了什么
+    std::string runWith(const std::string &arguments)
+    {
+        ChatResponse call;
+        call.code = 200;
+        call.finish_reason = "tool_calls";
+        call.tool_calls.push_back({"call-1", KleinUpdatePersonCardToolName, arguments});
+        harness.turnResponses = {call, passResponse()};
+        harness.service->onAtActivated(kGroup, "话题");
+        harness.feed(kGroup, "周末去水库", harness.now);
+        harness.service->runTurn(kGroup);
+        return harness.agentHistories.size() == 2 ? harness.agentHistories[1].back().content : std::string();
+    }
+
+    static constexpr std::uint64_t kGroup = 8823;
+    static constexpr std::uint64_t kPerson = 42;
+    Harness harness;
+    GroupCardFixture cardStore;
+    affect::DecisionStore decisions;
+    affect::DecisionRecorder recorder;
+    std::string judged;
+    affect::JudgePolicy judge;
+    PersonCards cards;
+    UpdatePersonCardAction update;
+    ToolRegistry tools;
+};
+} // namespace
+
+TEST(EngagementCardTest, TurnsFollowTheSameRulesAsReplies)
+{
+    CardTurn turn(true);
+    const std::string refused =
+        turn.runWith(R"({"slot":"note","index":1,"value":"话痨","user":42,"others_may_know":true})");
+
+    const std::string line = "小白（QQ 42）：你记下：开木工坊（你私下还记过关于 TA 的事）";
+    ASSERT_FALSE(turn.harness.agentHistories.empty());
+    const std::string request = turn.harness.agentHistories[0].back().content;
+    EXPECT_NE(request.find(line), std::string::npos) << request;
+    EXPECT_NE(turn.judged.find(line), std::string::npos) << turn.judged;
+    EXPECT_EQ((request + turn.judged + refused).find("看牙"), std::string::npos);
+    EXPECT_EQ(refused, "没改：第 1 条已经记着别的，这里看不到它，所以换不掉也清不掉。");
+    EXPECT_EQ(turn.cards.load(42).notes[0].text, "在看牙");
+}
+
+TEST(EngagementCardTest, WithoutTheRulesEverythingIsShownAsBefore)
+{
+    CardTurn turn(false);
+    const std::string changed = turn.runWith(R"({"slot":"note","index":1,"value":"话痨","user":42})");
+
+    const std::string line = "小白（QQ 42）：你记下：在看牙；开木工坊\n";
+    ASSERT_FALSE(turn.harness.agentHistories.empty());
+    EXPECT_NE(turn.harness.agentHistories[0].back().content.find(line), std::string::npos);
+    EXPECT_NE(turn.judged.find("你记下：在看牙；开木工坊"), std::string::npos) << turn.judged;
+    EXPECT_EQ(changed, "改好了，卡片现在是——这个人（QQ 42）：你记下：话痨；开木工坊");
 }

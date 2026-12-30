@@ -799,7 +799,7 @@ TEST(MemoryOriginCardTest, CardSlotsRememberWhereTheyWereWritten)
     PersonCards cards(backend, bot);
 
     cards.ensure(kUser, 1000);
-    ASSERT_TRUE(cards.write(kUser, "wanted_name", "小白", 0, 7, kHere).ok);
+    ASSERT_TRUE(cards.write(kUser, "wanted_name", "小白", 0, {7, true, kHere}).ok);
 
     EXPECT_EQ(runSql(path, "SELECT predicate, origin, has_source_rows FROM memory_current_facts ORDER BY predicate;"),
               (Lines{"card.first_seen||1", "card.wanted_name|" + kHere + "|1"}));
@@ -854,7 +854,7 @@ TEST(MemoryOriginCardTest, CardWrittenWithoutOwnRowsKeepsItsPlaceInHistory)
                                      "FROM memory_fact_history ORDER BY id;"),
               (Lines{"10|小白|8||1", "10|小黑|12|" + kHere + "|0", "11|阿岚|12|" + kHere + "|0"}));
     service.removeBySourceFrom(kUser, 1);
-    EXPECT_EQ(cards.load(kUser).wantedName, "小黑");
+    EXPECT_EQ(cards.load(kUser).wantedName.text, "小黑");
 }
 
 // 工具拿到的行号：历史是自己的就是这句话那一行；不是自己的，那个号只能借来排先后

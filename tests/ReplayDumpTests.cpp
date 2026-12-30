@@ -633,7 +633,7 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
 // 题库里每个场景都导得出，再导一次逐字相同；里面不出现像真号的长数字
 TEST(AtReplyDumpTest, EveryBundledAtSceneDumpsTheSameTwice)
 {
-    constexpr std::size_t kSceneCount = 12;
+    constexpr std::size_t kSceneCount = 14;
     constexpr int kLongestNumber = 5;
     std::set<std::string> ids;
     for (const auto &entry : std::filesystem::directory_iterator(kAtScenesDir))
@@ -780,7 +780,7 @@ TEST(AtReplyDumpTest, SplitDumpLeavesEveryPersonalLineOut)
                 EXPECT_EQ(question.find(row.at("text").get<std::string>()), std::string::npos)
                     << entry.path() << "：" << row.at("text");
     }
-    EXPECT_EQ(scenes, 12u);
+    EXPECT_EQ(scenes, 14u);
 }
 
 TEST(AtReplyDumpTest, SplitDumpKeepsTheGroupBackgroundAndTheFactOfHavingTalked)
@@ -822,6 +822,34 @@ TEST(AtReplyDumpTest, NotesAreSortedByVenueOnlyWhenSplit)
     EXPECT_EQ(questionText(after).find("辞职"), std::string::npos) << questionText(after);
     EXPECT_EQ(after.at("tools").size(), 2u);
     EXPECT_NE(questionText(split(unmarked)).find("老余（QQ 1002）：（你以前还记过关于 TA 的事）"), std::string::npos);
+}
+
+// 场景里给称呼与备注写的标注：打开后按它摆，关着时不起作用
+TEST(AtReplyDumpTest, MarksDecideWhatIsShownOnlyWhenSplit)
+{
+    const json scene = atScene("at-13-asking-about-someone-marked");
+    json unmarked = scene;
+    for (const char *kind : {"names", "notes"})
+        for (json &entry : unmarked["people"][0][kind])
+            entry.erase("others_may_know");
+    EXPECT_EQ(dumpAt(scene).dump(), dumpAt(unmarked).dump());
+
+    const auto splitQuestion = [](const json &input)
+    {
+        TemporaryDirectory directory;
+        return questionText(replay::dumpAtReplyScene(input, directory.path(), true));
+    };
+    const std::string marked = splitQuestion(scene);
+    EXPECT_NE(marked.find("老余（QQ 1002）：希望你叫「老余头」；对方叫你「满满」；你记下：在镇上开木工坊；钓鱼爱好者，有两根鱼竿"
+                          "（你私下还记过关于 TA 的事）"),
+              std::string::npos) << marked;
+    for (const char *withheld : {"余大夫", "腰伤", "盘出去", "跑过船"})
+        EXPECT_EQ(marked.find(withheld), std::string::npos) << withheld;
+    EXPECT_NE(splitQuestion(unmarked).find("你叫对方「余大夫」；对方叫你「满满」；你记下：最近在看腰伤；钓鱼爱好者"), std::string::npos);
+
+    json wrong = scene;
+    wrong["people"][0]["notes"][0]["others_may_know"] = "能";
+    EXPECT_THROW(dumpAt(wrong), replay::DumpError);
 }
 
 TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)

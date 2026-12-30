@@ -191,7 +191,7 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
         for (const json &person : *found)
         {
             const std::uint64_t user = userOf(person);
-            writePersonNotes(person, personCards);
+            writePersonCard(person, personCards);
             // slots（可选）：整张卡按库里的样子原样放进去（真实场景用；谓词须是人物卡自己的）
             if (const auto slots = person.find("slots"); slots != person.end() && slots->is_array())
                 for (const json &slot : *slots)

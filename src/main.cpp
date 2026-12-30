@@ -611,7 +611,7 @@ int main(int argc, char **argv)
 			{ return memoryService.setCardSlot(userId, predicate, value, canonical, sourceId, origin, hasSourceRows); },
 			[&memoryService] { return memoryService.cardGeneration(); }},
 		liveSettings.bot);
-	UpdatePersonCardAction updatePersonCardAction(personCards);
+	UpdatePersonCardAction updatePersonCardAction(personCards, splitConversations);
 	// 群卡（ADR-036）：关于一个群的事实，与人物卡同一套存储（长期记忆的事实表，属主 0、主体 group:<群号>）。
 	// 长期记忆不可用或 memory.enabled 为假时什么都不加、写群卡工具不出现。先于注册表构造、后于它析构
 	GroupCards groupCards(GroupCardBackend{
@@ -752,7 +752,7 @@ int main(int argc, char **argv)
 	tools.registerTool(std::make_unique<ActionTool>(reflectAction));
 	tools.registerTool(std::make_unique<ActionTool>(consolidateAction));
 	tools.registerTool(std::make_unique<ActionTool>(updatePersonCardAction));
-	// 看卡片上没自动摆出来的备注（ADR-050）：拆分关着时备注全都摆着，用不着它
+	// 看卡片上没自动摆出来的内容（ADR-050）：拆分关着时全都摆着，用不着它
 	if (splitConversations)
 		tools.registerTool(std::make_unique<ReadPersonCardTool>(personCards));
 	std::string registeredTools;
@@ -983,6 +983,10 @@ int main(int argc, char **argv)
 	// 取用（经历层，ADR-029）：与账本工具共用同一个账本；affect.enabled 为真时群聊两条路径与 judge 读它
 	engagementService.setKnowledgeLedger(&knowledgeLedger);
 	engagementService.setPersonCards(&personCards);
+	if (splitConversations)
+		engagementService.setCardNotesOf([](std::uint64_t groupId)
+			{ return cardNotesForOthers(onebot::conversationKindOf,
+									  conversationIdOf(ConversationKind::Multi, groupId)); });
 	engagementService.setGroupCards(&groupCards);
 	groupContextService.setEngagement(&engagementService);
 	// @ 回复路径的 leave_topic 与会话轮的离场动词落到同一处（ADR-024）

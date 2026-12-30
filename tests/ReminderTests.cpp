@@ -530,6 +530,68 @@ TEST(ReminderStoreIntegrationTest, AddsDeliveryColumnsToAnOldTable)
     EXPECT_EQ(service.popDue(nowSeconds()).size(), 1U);
 }
 
+// 旧表没有“在哪设的”这一列：打开时补上，旧行不知道来源，新设的记下来
+TEST(ReminderOriginTest, AddsTheColumnToAnOldTableAndRecordsNewOnes)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/reminders.db";
+    { ReminderStore store(dbPath); }
+    ASSERT_TRUE(executeSql(dbPath, "ALTER TABLE reminders DROP COLUMN origin;"
+                                   "INSERT INTO reminders (user_id, content, trigger_at, created_at)"
+                                   " VALUES (10, '以前的', " +
+                                       std::to_string(nowSeconds()) + ", 1);"));
+    ReminderStore store(dbPath);
+    ReminderService service(store);
+    SetReminderAction action(service);
+    ActionContext context{10, 0, ""};
+    context.conversation_id = "会话甲";
+    action.execute({{"content", "喝水"}, {"time", futureIsoTime()}}, context);
+
+    const auto reminders = service.list(10);
+    ASSERT_EQ(reminders.size(), 2U);
+    EXPECT_EQ(reminders[0].content, "以前的");
+    EXPECT_EQ(reminders[0].origin, "");
+    EXPECT_EQ(reminders[1].origin, "会话甲");
+}
+
+// 补不上这一列（表已经有 2000 列，是 SQLite 的上限）：照常设、列、触发，只是不知道在哪设的
+TEST(ReminderOriginTest, RemindersKeepWorkingWhenTheColumnCannotBeAdded)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/reminders.db";
+    std::string ddl = "CREATE TABLE reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, content TEXT,"
+                      " trigger_at INTEGER, repeat_rule TEXT, created_at INTEGER,"
+                      " state TEXT NOT NULL DEFAULT 'waiting', occurrence_at INTEGER NOT NULL DEFAULT 0,"
+                      " attempts INTEGER NOT NULL DEFAULT 0";
+    for (int column = 10; column <= 2000; ++column)
+        ddl += ", filler" + std::to_string(column) + " INTEGER";
+    ASSERT_TRUE(executeSql(dbPath, ddl + ");"));
+
+    ReminderStore store(dbPath);
+    ASSERT_TRUE(store.isOpen());
+    ReminderService service(store);
+    EXPECT_GT(service.add(10, "喝水", nowSeconds(), "none", "会话甲"), 0);
+    ASSERT_EQ(service.list(10).size(), 1U);
+    EXPECT_EQ(service.list(10)[0].content, "喝水");
+    EXPECT_EQ(service.list(10)[0].origin, "");
+    EXPECT_EQ(service.popDue(nowSeconds()).size(), 1U);
+}
+
+TEST(ReminderOriginTest, TheListSaysWhereOnlyWhenAsked)
+{
+    TemporaryDirectory temporaryDirectory;
+    ReminderStore store(temporaryDirectory.path() + "/reminders.db");
+    ReminderService service(store);
+    ListRemindersAction action(service);
+    const int64_t at = nowSeconds() + 600;
+    service.add(10, "喝水", at, "daily", "会话甲");
+    ActionContext context{10, 0, ""};
+    const std::string head = "当前共有 1 条提醒：\n编号 1：" + formatLocal(at) + "，每天重复：";
+    EXPECT_EQ(action.execute(nlohmann::json::object(), context).content, head + "喝水");
+    context.reminder_place_of = [](const std::string &origin) { return "在" + origin; };
+    EXPECT_EQ(action.execute(nlohmann::json::object(), context).content, head + "[在会话甲] 喝水");
+}
+
 TEST(SetReminderActionTest, RegistersValidReminderAndReportsId)
 {
     TemporaryDirectory temporaryDirectory;

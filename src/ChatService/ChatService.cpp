@@ -222,7 +222,10 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
     toolContext.model_name = bundle.model_name;
     toolContext.user_images_by_id_only = scope.speakerImagesByIdOnly;
     toolContext.readable_cards = scope.readableCards;
+    toolContext.whole_cards = scope.wholeCards;
     toolContext.card_notes = scope.cardNotes;
+    toolContext.echo_whole_cards = scope.echoWholeCards;
+    toolContext.reminder_place_of = scope.reminderPlaceOf;
     ToolLoopResult loop = runToolLoop(bundle.request.history, std::move(response), &this->tools,
                                       toolContext, hooks);
     resultReply.outbound_messages = std::move(loop.outbound_messages);

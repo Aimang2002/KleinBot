@@ -11,10 +11,12 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 /*
- * 看一个人卡片上的全部备注（ADR-050）：在场的人那几行只自动摆出一部分，其余的由她自己来看，每条标明在哪记的。
- * 看得到谁的由调用方定（ToolContext::readable_cards），参数里写谁都越不过它；来源怎么称呼也由调用方给。
+ * 看一个人的卡片（ADR-050、ADR-052），每条标明在哪记的。看得到谁的、谁的可以整张看，都由调用方定
+ *（ToolContext::readable_cards、whole_cards），参数里写谁都越不过它；其余的人只给别人能知道的那部分，
+ * 哪些能给、来源怎么称呼也由调用方给（card_notes）。
  * 只在几个人一起说话的场合开放：一对一时对方的卡片整张都在她眼前。
  */
 class ReadPersonCardTool : public Tool
@@ -26,9 +28,10 @@ public:
 
     std::string description() const override
     {
-        return "看一个人的卡片上你记下的全部备注，包括在场的人那几行里没摆出来的，每条标明是在哪记的。"
+        return "看一个人的卡片上你记下的内容，每条标明是在哪记的。正在跟你说话的人给整张，"
+               "包括在场的人那几行里没摆出来的；其他在场的人只给别人能知道的部分，还记过别的只说有。"
                "只看得到这一轮在场的人的卡片。user 是那个人的号码，就是在场的人那一行里昵称后面括号中的数字；"
-               "不填就是正在跟你说话的人。每条前面的数字是它在卡片上的第几条。";
+               "不填就是正在跟你说话的人。备注前面的数字是它在卡片上的第几条。";
     }
 
     std::string parametersSchema() const override
@@ -51,28 +54,25 @@ public:
         {
             return {"错误：参数无效：" + std::string(error.what()), {}, {}};
         }
-        if (!user || std::find(ctx.readable_cards.begin(), ctx.readable_cards.end(), *user) == ctx.readable_cards.end())
+        if (!user || !includes(ctx.readable_cards, *user))
             return {"看不到这个人的卡片。", {}, {}};
 
-        const PersonCard card = cards.load(*user);
-        std::string notes;
-        for (std::size_t index = 0; index < card.notes.size(); ++index)
-        {
-            if (card.notes[index].empty())
-                continue;
-            const std::string source = ctx.card_notes.nameFor(card.noteOrigins[index]);
-            notes += "\n" + std::to_string(index + 1) + ". " + (source.empty() ? "" : "[" + source + "] ") +
-                     card.notes[index];
-        }
-        if (notes.empty())
-            return {"这张卡片上没有你记下的备注。", {}, {}};
+        const std::string entries =
+            renderCardEntries(cards.load(*user), {ctx.card_notes, includes(ctx.whole_cards, *user)});
+        if (entries.empty())
+            return {"这张卡片上没有你记下的内容。", {}, {}};
         ToolResult result;
-        result.model_content = "这张卡片上你记下的备注：" + notes;
+        result.model_content = "这张卡片上你记下的：" + entries;
         result.recalled.personCards.push_back(*user);
         return result;
     }
 
 private:
+    static bool includes(const std::vector<std::uint64_t> &people, std::uint64_t user)
+    {
+        return std::find(people.begin(), people.end(), user) != people.end();
+    }
+
     // 没写 user = 说话人。写了却不是号码时返回空，不拿说话人顶替：那样会把一个人的事当成另一个人的
     static std::optional<std::uint64_t> requestedUser(const nlohmann::json &arguments, std::uint64_t speaker)
     {
