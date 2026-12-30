@@ -1,12 +1,14 @@
 #ifndef CONVERSATION_STORE_H
 #define CONVERSATION_STORE_H
 
+#include "../Port/RecallReach.h"
 #include "../Port/TimestampedMessage.h"
 #include <sqlite3.h>
 #include <string>
 #include <vector>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 // SQLite 存储适配器：对话历史的落盘/读回/检索/删除。
 // 线程安全由调用方（UserSessionService 的 mutex_message）保证，本类不加锁。
@@ -22,9 +24,9 @@ public:
 
     bool isOpen() const { return db != nullptr; }
 
-    // 追加一条消息（write-through 的写入点）
+    // 追加一条消息（write-through 的写入点）。origin：在哪个会话里说的，不透明，空 = 不知道
     int64_t append(uint64_t user_id, const std::string &role,
-                   const std::string &content, time_t timestamp);
+                   const std::string &content, time_t timestamp, const std::string &origin = {});
 
     // 读回某用户全部历史，按 id 升序（= 插入顺序），供召回/检索使用
     std::vector<TimestampedMessage> loadAll(uint64_t user_id);
@@ -50,14 +52,23 @@ public:
     // 单关键词兼容接口，内部使用多查询检索，结果按 id 升序。
     std::vector<TimestampedMessage> search(uint64_t user_id, const std::string &keyword);
 
+    // 下面两个查询都收 reach（ADR-049）：按每一行自己的来源判断，够不着的当它不存在，不占条数。
     // 多查询混合检索：拆分中文短语、去重并按文本相关性排序。
     std::vector<TimestampedMessage> searchMany(uint64_t user_id,
                                                const std::vector<std::string> &queries,
                                                std::size_t limit,
-                                               int64_t excludeMessageId = 0);
+                                               int64_t excludeMessageId = 0,
+                                               const RecallReach &reach = {});
 
     std::vector<TimestampedMessage> loadByIdRange(uint64_t user_id, int64_t start_id,
-                                                  int64_t end_id, int padding = 1);
+                                                  int64_t end_id, int padding = 1,
+                                                  const RecallReach &reach = {});
+
+    // 用过的最大行号，删掉的也算，所以只增不减；空库为 0
+    int64_t latestId();
+
+    // 某用户在某个会话里最近一行的时间；没有这样的行、或 origin 为空时返回空
+    std::optional<time_t> lastTimestamp(uint64_t user_id, const std::string &origin);
 
     // 删除某用户全部对话（配合 resetChat）
     void clearUser(uint64_t user_id);

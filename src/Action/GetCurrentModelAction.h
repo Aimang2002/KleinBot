@@ -29,7 +29,9 @@ public:
 
     ActionResult execute(const nlohmann::json &, const ActionContext &context) override
     {
-        return {"当前模型：" + getter(context.user_id), {}, {}, true};
+        // 对话里报这次实际用的：它不一定是说话人自己选的那个。命令没有“这次回复”，报他选的
+        const std::string model = context.model_name.empty() ? getter(context.user_id) : context.model_name;
+        return {"当前模型：" + model, {}, {}, true};
     }
 
 private:

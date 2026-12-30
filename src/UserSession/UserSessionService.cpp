@@ -255,7 +255,8 @@ std::string UserSessionService::removePreviousContext(const uint64_t user_id)
     return "没有上下文！";
 }
 
-int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::string &role, const std::string &content)
+int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::string &role, const std::string &content,
+                                          const std::string &origin)
 {
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
@@ -265,8 +266,9 @@ int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::str
     // 供 resetChat 计算上下文起点边界
     auto &history = this->user_messages->find(user_id)->second.user_chatHistory;
     history.push_back({role, content, ts});
-    const int64_t id = this->store.append(user_id, role, content, ts);
+    const int64_t id = this->store.append(user_id, role, content, ts, origin);
     history.back().id = id;
+    history.back().origin = origin;
     return id;
 }
 
@@ -294,6 +296,11 @@ std::string UserSessionService::getContextDigest(uint64_t user_id)
     return this->user_messages->find(user_id)->second.context_digest;
 }
 
+std::optional<time_t> UserSessionService::lastMessageTime(uint64_t user_id, const std::string &origin)
+{
+    return this->store.lastTimestamp(user_id, origin);
+}
+
 std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const RequestSources &sources,
                                                                    bool trimWindow,
                                                                    bool serviceContract)
@@ -303,9 +310,7 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const Request
     const Live<ChatOptions>::Snapshot chat = this->chatOptions.get();
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(sources.historyOf, *bot);
     this->ensureUserExistsUnlock(sources.personaOf, *bot);
-    Person &historyOwner = this->user_messages->find(sources.historyOf)->second;
     Person &personaOwner = this->user_messages->find(sources.personaOf)->second;
 
     // 模型查找：手动选的模型已被删掉时先回落默认模型；仍然找不到才返回 nullopt，让上层报错
@@ -329,6 +334,10 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const Request
     result.request.temperature = chat->temperature;
     result.request.frequency_penalty = chat->frequencyPenalty;
     result.request.presence_penalty = chat->presencePenalty;
+    if (!sources.historyOf)
+        return result;
+    this->ensureUserExistsUnlock(*sources.historyOf, *bot);
+    Person &historyOwner = this->user_messages->find(*sources.historyOf)->second;
 
     // ===== 上下文窗口裁切（token 水位 + 滚动摘要，2026-11-08） =====
     //   1. 丢弃超过存活时间的旧消息（仅在缓存已冷的场景生效，

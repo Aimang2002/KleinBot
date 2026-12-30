@@ -51,7 +51,8 @@ struct ChatReply
     std::optional<ReplyFailure> failure; // 只有 Failed 时有值；给用户看的句子由调用方按种类写
     std::optional<ReplyNotice> notice;   // 只有 Spoke 时可能有值；由调用方另发一条，不接在她的话后面
     std::vector<OutboundMessage> outbound_messages;
-    int64_t user_message_id = 0;
+    int64_t user_message_id = 0; // 这句话在会话历史里的行号；没留历史时为 0
+    int64_t source_id = 0;       // 这一轮记进长期记忆时的来源行号；没留历史时是借来的，交给 rememberTurn
     // 结构核对（经历层 E1，constraints->lengthTier 非空时）的偏差："reply_check:…"；空 = 无偏差。
     // 核对不发时 text 为空、这里写原因
     std::string checkDeviation;
@@ -87,6 +88,7 @@ public:
     // usageLabel：这次回复的用途标签，由调用方起，只给用量统计分组用，不进请求体；第一次请求之后的
     // 各轮在它后面加“后续”。空 = 没标
     // 出错与没给内容时：用户那句已写进会话，但不写 assistant 消息、不进长期记忆队列
+    // scope.historyOf 为空时两句都不写、不进长期记忆队列，请求里只有当前这一句
     ChatReply reply(const ConversationScope &scope, const std::string &text,
                     std::optional<ChatImageContent> currentImage = std::nullopt,
                     const std::string &situationNote = {},
@@ -94,6 +96,10 @@ public:
                     const ReplyConstraints *constraints = nullptr,
                     const std::string &tailNote = {},
                     const std::string &usageLabel = {});
+    // 把没留历史的一轮送去提取长期记忆。她说没说出口只有调用方知道，所以由调用方在确定之后调用；
+    // spoken 是她说出口的话，sourceId 取 ChatReply::source_id。留了历史的一轮 reply 自己会送，不要再调
+    void rememberTurn(const ConversationScope &scope, const std::string &text, const std::string &spoken,
+                      int64_t sourceId);
     // 人格化单轮回应（T6）：与 reply() 相同的人格装配（用户人格 / soul 兜底 + 服务契约），
     // 但单轮、不带工具、不写会话不入长期记忆——戳一戳、欢迎、提醒转达等被动场景不值得进记忆。
     // 失败返回空串，调用方决定降级，绝不把错误文案当回复发给用户

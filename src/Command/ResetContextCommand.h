@@ -12,6 +12,7 @@ public:
     ResetContextCommand(UserSessionService &USS) : userSession(USS) {}
     bool canHandle(const std::string &message) override { return message == "#重置上下文"; }
     CommandResult execute(const CommandContext &ctx) override;
+    bool changesOwnConversation() const override { return true; }
     std::string help() const override { return "彻底删除全部对话历史、长期记忆与图片资源"; };
 
 private:

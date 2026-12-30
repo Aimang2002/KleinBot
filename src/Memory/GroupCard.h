@@ -59,10 +59,8 @@ struct GroupCardItem
 struct GroupCardBackend
 {
     std::function<bool()> enabled;
-    // 某个主体里谓词以 prefix 开头的当前事实：谓词 → 值
-    std::function<std::vector<std::pair<std::string, std::string>>(const std::string &subjectKey,
-                                                                   const std::string &prefix)>
-        slots;
+    // 某个主体里谓词以 prefix 开头的当前事实
+    std::function<std::vector<SubjectSlot>(const std::string &subjectKey, const std::string &prefix)> slots;
     // 写一项（write.value 为空 = 清掉）
     std::function<bool(const SubjectSlotWrite &write)> set;
     // 删掉一个主体的全部事实与历史；返回删掉的项数

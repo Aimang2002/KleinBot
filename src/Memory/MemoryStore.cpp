@@ -2,6 +2,7 @@
 #include "MemoryQueryPlanner.h"
 #include "TextRecall.h"
 #include "../Log/Log.h"
+#include "../Persistence/SqliteColumns.h"
 #include "../utils/FsUtil.h"
 #include <algorithm>
 #include <ctime>
@@ -83,35 +84,6 @@ std::string joinAliases(const std::vector<std::string> &aliases)
         result += alias;
     }
     return result;
-}
-
-bool hasColumn(sqlite3 *db, const std::string &table, const std::string &column)
-{
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, ("PRAGMA table_info(" + table + ");").c_str(), -1, &stmt, nullptr) != SQLITE_OK)
-        return false;
-    bool found = false;
-    while (!found && sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        const unsigned char *name = sqlite3_column_text(stmt, 1);
-        found = name != nullptr && column == reinterpret_cast<const char *>(name);
-    }
-    sqlite3_finalize(stmt);
-    return found;
-}
-
-bool addColumnIfMissing(sqlite3 *db, const std::string &table, const std::string &column,
-                        const std::string &definition)
-{
-    if (hasColumn(db, table, column))
-        return true;
-    const std::string sql = "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition + ";";
-    char *error = nullptr;
-    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error) == SQLITE_OK)
-        return true;
-    LOG_ERROR("长期记忆补列失败（" + table + "." + column + "）：" + std::string(error ? error : "?"));
-    sqlite3_free(error);
-    return false;
 }
 
 // 来源（ADR-049）：之前建的表没有这两列。旧行补成“不知道来源、有原文行”，与它们实际的情况一致
@@ -263,13 +235,70 @@ bool MemoryStore::isOpen() const
     return db != nullptr;
 }
 
-void MemoryStore::upsert(const MemoryItem &item)
+bool MemoryStore::newerMemoryExists(uint64_t user_id, const std::string &memoryKey, int64_t sourceStartId)
+{
+    const char *sql =
+        "SELECT 1 FROM memories WHERE user_id=? AND memory_key=? AND active=1 AND source_start_id>?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        LOG_ERROR("比较记忆先后 prepare 失败：" + std::string(sqlite3_errmsg(db)));
+        return false;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+    sqlite3_bind_text(stmt, 2, memoryKey.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(sourceStartId));
+    const bool found = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+std::optional<int64_t> MemoryStore::newerFactStart(const MemoryItem &item)
+{
+    const char *sql =
+        "SELECT source_start_id FROM memory_current_facts "
+        "WHERE user_id=? AND subject_key=? AND predicate=? AND active=1 AND source_start_id>?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        LOG_ERROR("比较事实先后 prepare 失败：" + std::string(sqlite3_errmsg(db)));
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(item.user_id));
+    sqlite3_bind_text(stmt, 2, item.subject_key.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, item.predicate.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 4, static_cast<sqlite3_int64>(item.source_start_id));
+    std::optional<int64_t> start;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        start = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
+    sqlite3_finalize(stmt);
+    return start;
+}
+
+void MemoryStore::upsert(const MemoryItem &item, CurrentValueRule rule)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr || item.memory_key.empty() || item.canonical_text.empty())
         return;
 
     const int64_t now = clock();
+    if (rule == CurrentValueRule::LastWritten)
+    {
+        if (writeMemory(item, now))
+            upsertStructuredFact(item, now);
+        return;
+    }
+    // 开放记忆与事实各比各的：memory_key 相同不等于说的是同一项事实
+    if (!newerMemoryExists(item.user_id, item.memory_key, item.source_start_id) && !writeMemory(item, now))
+        return;
+    if (const std::optional<int64_t> currentStart = newerFactStart(item))
+        insertEarlierVersion(item, *currentStart, now);
+    else
+        upsertStructuredFact(item, now);
+}
+
+bool MemoryStore::writeMemory(const MemoryItem &item, int64_t now)
+{
     const char *sql =
         "INSERT INTO memories (user_id, memory_key, memory_type, canonical_text, search_text,"
         " importance, confidence, source_start_id, source_end_id, active, created_at, updated_at,"
@@ -285,7 +314,7 @@ void MemoryStore::upsert(const MemoryItem &item)
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
         LOG_ERROR("长期记忆 upsert prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return;
+        return false;
     }
     sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(item.user_id));
     sqlite3_bind_text(stmt, 2, item.memory_key.c_str(), -1, SQLITE_TRANSIENT);
@@ -304,8 +333,7 @@ void MemoryStore::upsert(const MemoryItem &item)
     if (!stored)
         LOG_ERROR("长期记忆 upsert 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(stmt);
-    if (stored)
-        upsertStructuredFact(item, now);
+    return stored;
 }
 
 void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
@@ -455,15 +483,96 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
         LOG_ERROR("当前事实 upsert 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(factStmt);
 
-    if (!changed)
+    if (changed)
+        insertFactVersion(item, std::nullopt, now);
+}
+
+void MemoryStore::insertEarlierVersion(const MemoryItem &item, int64_t currentStartId, int64_t now)
+{
+    struct Version
+    {
+        int64_t id = 0;
+        int64_t validFrom = 0;
+        std::string value;
+    };
+    // 历史里紧挨着它的一版；side 说明哪一边、怎么排
+    const auto nearest = [this, &item](const std::string &side) -> std::optional<Version>
+    {
+        const std::string sql =
+            "SELECT id, valid_from_source_id, value_text FROM memory_fact_history "
+            "WHERE user_id=? AND subject_key=? AND predicate=? AND status NOT IN ('removed','retracted') "
+            "AND valid_from_source_id" + side + " LIMIT 1;";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            LOG_ERROR("事实历史找相邻版本 prepare 失败：" + std::string(sqlite3_errmsg(db)));
+            return std::nullopt;
+        }
+        sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(item.user_id));
+        sqlite3_bind_text(stmt, 2, item.subject_key.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, item.predicate.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 4, static_cast<sqlite3_int64>(item.source_start_id));
+        std::optional<Version> version;
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+            version = Version{static_cast<int64_t>(sqlite3_column_int64(stmt, 0)),
+                              static_cast<int64_t>(sqlite3_column_int64(stmt, 1)),
+                              reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))};
+        sqlite3_finalize(stmt);
+        return version;
+    };
+    const std::optional<Version> before = nearest("<=? ORDER BY valid_from_source_id DESC, id DESC");
+    const std::optional<Version> after = nearest(">? ORDER BY valid_from_source_id, id");
+    // 和相邻的一版说的一样：只是又说了一次，不另算一版
+    if ((before && before->value == item.value_text) || (after && after->value == item.value_text))
         return;
 
+    if (before)
+    {
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(db, "UPDATE memory_fact_history SET valid_to_source_id=?, status='superseded' WHERE id=?;",
+                               -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(item.source_start_id));
+            sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(before->id));
+            sqlite3_step(stmt);
+        }
+        sqlite3_finalize(stmt);
+    }
+    insertFactVersion(item, after ? after->validFrom : currentStartId, now);
+    if (after)
+        return;
+
+    // 现在的值在它之前就说过、在它之后又确认过：确认不另算一版，所以历史里只有前一次。
+    // 中间插进了别的值，后一次就要另算一版，否则历史的最后一版不是现在的值
+    const char *currentAgainSql =
+        "INSERT INTO memory_fact_history "
+        "(user_id, memory_key, subject_key, predicate, value_text, memory_type, canonical_text,"
+        " search_text, importance, confidence, source_start_id, source_end_id,"
+        " valid_from_source_id, valid_to_source_id, status, created_at, origin, has_source_rows)"
+        " SELECT user_id, memory_key, subject_key, predicate, value_text, memory_type, canonical_text,"
+        " search_text, importance, confidence, source_start_id, source_end_id,"
+        " source_start_id, NULL, 'active', ?, origin, has_source_rows FROM memory_current_facts "
+        "WHERE user_id=? AND subject_key=? AND predicate=?;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, currentAgainSql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(now));
+        sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(item.user_id));
+        sqlite3_bind_text(stmt, 3, item.subject_key.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, item.predicate.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+    }
+    sqlite3_finalize(stmt);
+}
+
+void MemoryStore::insertFactVersion(const MemoryItem &item, std::optional<int64_t> validTo, int64_t now)
+{
     const char *historySql =
         "INSERT INTO memory_fact_history "
         "(user_id, memory_key, subject_key, predicate, value_text, memory_type, canonical_text,"
         " search_text, importance, confidence, source_start_id, source_end_id,"
         " valid_from_source_id, valid_to_source_id, status, created_at, origin, has_source_rows)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?,?);";
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);";
     sqlite3_stmt *historyStmt = nullptr;
     if (sqlite3_prepare_v2(db, historySql, -1, &historyStmt, nullptr) != SQLITE_OK)
     {
@@ -483,18 +592,25 @@ void MemoryStore::upsertStructuredFact(const MemoryItem &item, int64_t now)
     sqlite3_bind_int64(historyStmt, 11, static_cast<sqlite3_int64>(item.source_start_id));
     sqlite3_bind_int64(historyStmt, 12, static_cast<sqlite3_int64>(item.source_end_id));
     sqlite3_bind_int64(historyStmt, 13, static_cast<sqlite3_int64>(item.source_start_id));
-    sqlite3_bind_int64(historyStmt, 14, static_cast<sqlite3_int64>(now));
-    sqlite3_bind_text(historyStmt, 15, item.origin.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(historyStmt, 16, item.has_source_rows ? 1 : 0);
+    if (validTo)
+        sqlite3_bind_int64(historyStmt, 14, static_cast<sqlite3_int64>(*validTo));
+    else
+        sqlite3_bind_null(historyStmt, 14);
+    sqlite3_bind_text(historyStmt, 15, validTo ? "superseded" : "active", -1, SQLITE_STATIC);
+    sqlite3_bind_int64(historyStmt, 16, static_cast<sqlite3_int64>(now));
+    sqlite3_bind_text(historyStmt, 17, item.origin.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(historyStmt, 18, item.has_source_rows ? 1 : 0);
     if (sqlite3_step(historyStmt) != SQLITE_DONE)
         LOG_ERROR("事实历史 insert 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(historyStmt);
 }
 
-void MemoryStore::deactivate(uint64_t user_id, const std::string &memoryKey)
+void MemoryStore::deactivate(uint64_t user_id, const std::string &memoryKey, std::optional<int64_t> saidAt)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr || memoryKey.empty())
+        return;
+    if (saidAt && newerMemoryExists(user_id, memoryKey, *saidAt))
         return;
     const char *sql =
         "UPDATE memories SET active=0, updated_at=? WHERE user_id=? AND memory_key=?;";
@@ -1105,13 +1221,14 @@ std::vector<StructuredFactQuery> MemoryStore::planFactQueries(
     return result;
 }
 
-std::vector<std::pair<std::string, std::string>> MemoryStore::cardSlots(uint64_t user_id)
+std::vector<SubjectSlot> MemoryStore::cardSlots(uint64_t user_id)
 {
     return subjectSlots(user_id, "user:self", "card.");
 }
 
 bool MemoryStore::setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                              const std::string &canonicalText, int64_t sourceId, const std::string &origin)
+                              const std::string &canonicalText, int64_t sourceId, const std::string &origin,
+                              bool hasSourceRows)
 {
     if (user_id == 0)
         return false;
@@ -1125,20 +1242,20 @@ bool MemoryStore::setCardSlot(uint64_t user_id, const std::string &predicate, co
     write.canonicalText = canonicalText;
     write.sourceId = sourceId;
     write.origin = origin;
+    write.hasSourceRows = hasSourceRows;
     return setSubjectSlot(user_id, write);
 }
 
-std::vector<std::pair<std::string, std::string>> MemoryStore::subjectSlots(uint64_t owner,
-                                                                           const std::string &subjectKey,
-                                                                           const std::string &predicatePrefix)
+std::vector<SubjectSlot> MemoryStore::subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                   const std::string &predicatePrefix)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    std::vector<std::pair<std::string, std::string>> result;
+    std::vector<SubjectSlot> result;
     if (db == nullptr || subjectKey.empty())
         return result;
     // 前缀按字面比较（不用 LIKE：前缀里的 _ 与 % 不该当通配符）
     const char *sql =
-        "SELECT predicate, value_text FROM memory_current_facts "
+        "SELECT predicate, value_text, origin FROM memory_current_facts "
         "WHERE user_id=? AND subject_key=? AND active=1 AND substr(predicate, 1, length(?))=? "
         "ORDER BY predicate;";
     sqlite3_stmt *stmt = nullptr;
@@ -1153,8 +1270,8 @@ std::vector<std::pair<std::string, std::string>> MemoryStore::subjectSlots(uint6
         const unsigned char *predicate = sqlite3_column_text(stmt, 0);
         const unsigned char *value = sqlite3_column_text(stmt, 1);
         if (predicate != nullptr && value != nullptr)
-            result.emplace_back(reinterpret_cast<const char *>(predicate),
-                                reinterpret_cast<const char *>(value));
+            result.push_back({reinterpret_cast<const char *>(predicate), reinterpret_cast<const char *>(value),
+                              reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))});
     }
     sqlite3_finalize(stmt);
     return result;
@@ -1187,6 +1304,7 @@ bool MemoryStore::setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write)
     item.source_start_id = write.sourceId;
     item.source_end_id = write.sourceId;
     item.origin = write.origin;
+    item.has_source_rows = write.hasSourceRows;
     upsertStructuredFact(item, clock());
     return true;
 }
@@ -1244,7 +1362,8 @@ std::vector<std::string> MemoryStore::predicatesInUse(uint64_t owner, const std:
     return predicates;
 }
 
-ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::string &text)
+ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::string &text,
+                                                 const RecallReach &reach)
 {
     ExtractionContext context;
     if (user_id == 0 || text.empty())
@@ -1255,7 +1374,7 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
             return context;
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(db,
-                               "SELECT entity_key, canonical_name, aliases FROM memory_entities "
+                               "SELECT entity_key, canonical_name, aliases, origin FROM memory_entities "
                                "WHERE user_id=? ORDER BY updated_at DESC, entity_key;",
                                -1, &stmt, nullptr) == SQLITE_OK)
         {
@@ -1265,6 +1384,8 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
             std::vector<KnownSubject> others;
             while (sqlite3_step(stmt) == SQLITE_ROW)
             {
+                if (!reach.canSee(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3))))
+                    continue;
                 KnownSubject subject;
                 subject.key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
                 subject.name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
@@ -1293,7 +1414,8 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
     // 相关的已有事实与记忆：与聊天召回同一套打分；人物卡的槽位不列（批量提取不碰）；同一段话只列一次
     std::set<std::string> seen;
     for (const StructuredFactResult &fact :
-         searchFacts(user_id, {StructuredFactQuery{"", text, "current"}}, MemoryWriteQualityRules::kMaxRelatedFacts * 2))
+         searchFacts(user_id, {StructuredFactQuery{"", text, "current"}}, MemoryWriteQualityRules::kMaxRelatedFacts * 2,
+                     reach))
     {
         if (context.related.size() >= MemoryWriteQualityRules::kMaxRelatedFacts)
             break;
@@ -1302,7 +1424,8 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
         context.related.push_back({fact.subject_key + " · " + fact.predicate, fact.value_text});
     }
     const std::size_t facts = context.related.size();
-    for (const MemoryItem &memory : search(user_id, {text}, MemoryWriteQualityRules::kMaxRelatedMemories * 2))
+    for (const MemoryItem &memory :
+         search(user_id, {text}, MemoryWriteQualityRules::kMaxRelatedMemories * 2, reach))
     {
         if (context.related.size() - facts >= MemoryWriteQualityRules::kMaxRelatedMemories)
             break;

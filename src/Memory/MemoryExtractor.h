@@ -40,6 +40,9 @@ struct ExtractionRequest
     bool hasSourceRows = true; // 整批每一轮都有原文行才为真
 };
 
+// 这些轮次都来自同一个会话时返回它，混着的返回空
+std::string commonOrigin(const std::vector<MemoryTurn> &turns);
+
 class MemoryExtractor
 {
 public:

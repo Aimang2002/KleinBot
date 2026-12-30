@@ -76,11 +76,11 @@ std::vector<GroupCardItem> GroupCards::load(std::uint64_t groupId)
     }
     std::vector<GroupCardItem> card;
     const std::string prefix = kPredicatePrefix;
-    for (const auto &[predicate, value] : backend.slots(subjectOf(groupId), prefix))
+    for (const SubjectSlot &slot : backend.slots(subjectOf(groupId), prefix))
     {
-        if (predicate.size() <= prefix.size() || value.empty())
+        if (slot.predicate.size() <= prefix.size() || slot.value.empty())
             continue;
-        card.push_back({predicate.substr(prefix.size()), value});
+        card.push_back({slot.predicate.substr(prefix.size()), slot.value});
     }
     std::lock_guard<std::mutex> lock(mutex);
     cache[groupId] = {generation, card};

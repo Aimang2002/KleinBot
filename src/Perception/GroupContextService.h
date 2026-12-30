@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+struct RecallQueryPlan;
 class EngagementService;
 class GlanceService;
 class GroupReplyIndex;
@@ -85,6 +86,17 @@ public:
     std::string assemble(std::uint64_t groupId, const std::string &triggerText,
                          std::vector<std::uint64_t> *speakers = nullptr) const;
 
+    // 被 @ 的这一句，按消息 ID 在群缓冲里认出来
+    struct AskedMessage
+    {
+        std::string messageId;
+        std::string text;
+    };
+    // 同上，另有两点不同（ADR-050）：没有检索词时（只发了 @、只有标点）必选的那几组照样带上；
+    // asked 的正文已经是提问，不再重复，只留下它那一行的时刻、是谁、回复的是哪句，和提问里没有的标签
+    std::string assembleAround(std::uint64_t groupId, const AskedMessage &asked,
+                               std::vector<std::uint64_t> *speakers = nullptr) const;
+
     // 这些人在群缓冲里最近一次的昵称快照（人物卡，ADR-032）；缓冲里没有的人不返回
     std::vector<std::pair<std::uint64_t, std::string>> nicknamesOf(
         std::uint64_t groupId, const std::vector<std::uint64_t> &ids) const;
@@ -111,6 +123,9 @@ private:
 
     // 该群此刻是否在观察（总开关 + 监控集，实时查询以便即时生效）
     bool observingGroup(std::uint64_t groupId) const;
+    // 从全部缓冲里选出要带的，写成注记块。asked 是被 @ 的那一句的 seq：总是带上，不占必选的名额；空 = 不特别对待
+    std::string selectAndFormat(const std::vector<GroupMessageRecord> &messages, const RecallQueryPlan &plan,
+                                std::optional<std::int64_t> asked, std::vector<std::uint64_t> *speakers) const;
     // 每行经 GroupLineFormat（唯一的行格式化点）；replies 由全部缓冲构建，画出回复的是谁的哪句
     std::string formatRecords(const BotIdentity &bot, const std::vector<GroupMessageRecord> &records,
                               const GroupReplyIndex &replies, std::int64_t watermarkTs) const;

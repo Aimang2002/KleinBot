@@ -15,9 +15,11 @@ namespace replay
  *
  * 返回 {"scene_id", "kind":"at_reply", "model", "system", "messages", "tools", "sampling",
  *       "digest_requests":[{"system","user"}…], "notes"}。
- * workDir：一个空的临时目录，库文件都建在里面；调用方负责删
+ * workDir：一个空的临时目录，库文件都建在里面；调用方负责删。
+ * splitConversations：按会话拆分打开后的样子装配（src/Message/ConversationSplit.h）
  */
-nlohmann::json dumpAtReplyScene(const nlohmann::json &scene, const std::string &workDir);
+nlohmann::json dumpAtReplyScene(const nlohmann::json &scene, const std::string &workDir,
+                                bool splitConversations = false);
 } // namespace replay
 
 #endif // TOOLS_REPLAY_AT_REPLY_DUMP_H

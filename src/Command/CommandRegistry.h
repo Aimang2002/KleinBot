@@ -15,6 +15,8 @@ public:
     std::optional<CommandResult> execute(const std::string &message, const CommandContext &ctx);
     // 只判断是否命中某条命令，不执行（组合根用它把命令消息排除在群内容/话题会话之外）
     bool matches(const std::string &message) const;
+    // 会执行的那条命令动的是不是发令人自己的对话（见 Command::changesOwnConversation）；没命中为假
+    bool changesOwnConversation(const std::string &message) const;
     // 获取所有帮助命令
     // std::string getAllHelp() const {};
 

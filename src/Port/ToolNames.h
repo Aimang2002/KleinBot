@@ -23,6 +23,8 @@ inline constexpr const char *KleinGetCurrentModelToolName = "get_current_model";
 inline constexpr const char *KleinSendVoiceToolName = "send_voice";
 // 写人物卡（ADR-032）
 inline constexpr const char *KleinUpdatePersonCardToolName = "update_person_card";
+// 看一个人卡片上的全部备注（ADR-050）
+inline constexpr const char *KleinReadPersonCardToolName = "read_person_card";
 // 写群卡（ADR-036）：只在群里提供
 inline constexpr const char *KleinUpdateGroupCardToolName = "update_group_card";
 inline constexpr const char *KleinAdminControlToolName = "admin_control";

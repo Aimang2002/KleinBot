@@ -44,7 +44,7 @@ struct ChatCallBundle
 // 装配一次请求时历史与人格各取谁的，两者可以不是同一个人
 struct RequestSources
 {
-    uint64_t historyOf = 0; // 历史、滚动摘要与裁切锚点
+    std::optional<uint64_t> historyOf; // 历史、滚动摘要与裁切锚点；空 = 不带历史，由调用方自己放
     uint64_t personaOf = 0; // 人格与所选模型
 };
 
@@ -82,7 +82,9 @@ public:
     void resetPersonality(const uint64_t user_id);
     void switchModel(const uint64_t user_id, const std::string &modelName);
     std::string removePreviousContext(const uint64_t user_id);
-    int64_t appendMessage(const uint64_t user_id, const std::string &role, const std::string &content);
+    // origin：在哪个会话里说的，不透明，空 = 不知道。只随这一行存下，不影响上下文
+    int64_t appendMessage(const uint64_t user_id, const std::string &role, const std::string &content,
+                          const std::string &origin = {});
     Person getUserConfig(const uint64_t user_id);
     // 私聊上下文 token 水位（2026-11-08，取代 40/20 条）：窗口（含滚动摘要）累计超过
     // 高水位时，锚点一次性前移到"从该点到末尾 ≤ 低水位"的位置
@@ -104,6 +106,8 @@ public:
     // 滚动摘要读写（持锁）；只在内存，重启即空
     void setContextDigest(uint64_t user_id, const std::string &digest);
     std::string getContextDigest(uint64_t user_id);
+    // 这个人在某个会话里最近一行是什么时候说的；没有这样的行、或没给会话标识时为空
+    std::optional<time_t> lastMessageTime(uint64_t user_id, const std::string &origin);
 
 private:
     std::mutex mutex_message;

@@ -31,6 +31,8 @@ struct ConversationNumber
 
 std::string conversationId(const ConversationNumber &conversation);
 std::optional<ConversationNumber> parseConversationId(const std::string &id);
+// 只要种类时用，形状同 Port/Conversation.h 的 ConversationKindOf
+std::optional<ConversationKind> conversationKindOf(const std::string &id);
 
 std::string participantId(std::uint64_t userId);
 std::optional<std::uint64_t> parseParticipantId(const std::string &id);

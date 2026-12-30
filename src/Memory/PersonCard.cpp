@@ -38,10 +38,10 @@ std::string notePredicate(std::size_t index) // 0 起
     return std::string(kNotePrefix) + std::to_string(index + 1);
 }
 
-PersonCard cardFrom(const std::vector<std::pair<std::string, std::string>> &slots)
+PersonCard cardFrom(const std::vector<SubjectSlot> &slots)
 {
     PersonCard card;
-    for (const auto &[predicate, value] : slots)
+    for (const auto &[predicate, value, origin] : slots)
     {
         if (predicate == kWantedName)
             card.wantedName = value;
@@ -55,7 +55,10 @@ PersonCard cardFrom(const std::vector<std::pair<std::string, std::string>> &slot
         {
             for (std::size_t index = 0; index < PersonCardRules::kMaxNotes; ++index)
                 if (predicate == notePredicate(index))
+                {
                     card.notes[index] = value;
+                    card.noteOrigins[index] = origin;
+                }
         }
     }
     return card;
@@ -109,7 +112,7 @@ std::string renderPrivateCard(const PersonCard &card, std::uint64_t qq, bool dep
 }
 
 std::string renderGroupLine(const PersonCard &card, std::uint64_t qq, bool deployer,
-                            const std::string &nickname)
+                            const std::string &nickname, const CardNoteReach &noteReach)
 {
     if (qq == 0 || (!deployer && card.blank()))
         return {};
@@ -124,20 +127,31 @@ std::string renderGroupLine(const PersonCard &card, std::uint64_t qq, bool deplo
         parts.push_back("对方叫你「" + card.nameForMe + "」");
     std::string notes;
     std::size_t shown = 0;
-    for (const std::string &note : card.notes)
+    std::vector<std::string> withheld;
+    for (std::size_t index = 0; index < card.notes.size(); ++index)
     {
-        if (note.empty() || shown >= PersonCardRules::kGroupNotes)
+        if (card.notes[index].empty())
             continue;
-        notes += (notes.empty() ? "" : "；") + note;
+        if (!noteReach.showsUnasked(card.noteOrigins[index]))
+        {
+            withheld.push_back(card.noteOrigins[index]);
+            continue;
+        }
+        if (shown >= PersonCardRules::kGroupNotes)
+            continue;
+        notes += (notes.empty() ? "" : "；") + card.notes[index];
         ++shown;
     }
     if (!notes.empty())
         parts.push_back("你记下：" + notes);
+    const std::string withheldFact = noteReach.factAbout(withheld);
+    if (parts.empty() && withheldFact.empty())
+        return {};
     std::string line = (nickname.empty() ? std::string("（没看到昵称）") : nickname) + "（QQ " +
                        std::to_string(qq) + "）：";
     for (std::size_t index = 0; index < parts.size(); ++index)
         line += (index == 0 ? "" : "；") + parts[index];
-    return line;
+    return line + withheldFact;
 }
 
 PersonCards::PersonCards(PersonCardBackend backend, const Live<BotIdentity> &bot)
@@ -180,7 +194,7 @@ PersonCard PersonCards::ensure(std::uint64_t userId, std::time_t now)
         return card;
     const std::string date = dateOf(now);
     // 来源号 0：建卡日期是程序给出的事实，不属于哪一轮对话，#删除上条对话 不撤它
-    if (backend.set(userId, kFirstSeen, date, "初次记下这个人的日期：" + date, 0, {}))
+    if (backend.set(userId, kFirstSeen, date, "初次记下这个人的日期：" + date, 0, {}, true))
     {
         std::lock_guard<std::mutex> lock(mutex);
         cache.erase(userId);
@@ -190,7 +204,8 @@ PersonCard PersonCards::ensure(std::uint64_t userId, std::time_t now)
 
 PersonCards::WriteResult PersonCards::write(std::uint64_t userId, const std::string &slot,
                                             const std::string &rawValue, int index,
-                                            std::int64_t sourceId, const std::string &origin)
+                                            std::int64_t sourceId, const std::string &origin,
+                                            bool hasSourceRows)
 {
     WriteResult result;
     if (!enabled())
@@ -269,7 +284,8 @@ PersonCards::WriteResult PersonCards::write(std::uint64_t userId, const std::str
         result.error = "slot 只能是 wanted_name / my_name / name_for_me / note";
         return result;
     }
-    if (!backend.set(userId, predicate, value, value.empty() ? std::string() : label + value, sourceId, origin))
+    if (!backend.set(userId, predicate, value, value.empty() ? std::string() : label + value, sourceId, origin,
+                     hasSourceRows))
     {
         result.error = "没写上";
         return result;
@@ -292,7 +308,7 @@ std::string PersonCards::privateSection(std::uint64_t userId, const std::string 
 }
 
 std::string PersonCards::groupLines(const std::vector<PersonPresent> &people,
-                                    std::vector<std::uint64_t> *shown)
+                                    std::vector<std::uint64_t> *shown, const CardNoteReach &noteReach)
 {
     if (!enabled())
         return {};
@@ -314,8 +330,8 @@ std::string PersonCards::groupLines(const std::vector<PersonPresent> &people,
         if (person.userId == 0 || std::find(seen.begin(), seen.end(), person.userId) != seen.end())
             continue;
         seen.push_back(person.userId);
-        const std::string line =
-            renderGroupLine(load(person.userId), person.userId, isDeployer(person.userId), person.nickname);
+        const std::string line = renderGroupLine(load(person.userId), person.userId, isDeployer(person.userId),
+                                                 person.nickname, noteReach);
         if (line.empty())
             continue;
         lines += (lines.empty() ? "" : "\n") + line;

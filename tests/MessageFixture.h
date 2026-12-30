@@ -12,6 +12,7 @@
 #include "ChatService/ChatService.h"
 #include "Command/CommandRegistry.h"
 #include "Memory/MemoryService.h"
+#include "Message/ConversationReach.h"
 #include "Message/Message.h"
 #include "ModelApiCaller/Dock.hpp"
 #include "Network/OneBotApiChannel.h"
@@ -20,6 +21,7 @@
 #include "Perception/GroupListService.h"
 #include "Persistence/ConversationStore.h"
 #include "Port/MessageSenderPort.h"
+#include "Protocol/OneBot/OneBotEventTranslator.h"
 #include "Tool/ToolRegistry.h"
 #include "UserSession/UserSessionService.h"
 
@@ -130,34 +132,48 @@ public:
     std::vector<bool> quotesTrigger; // 与 texts 一一对应：这条有没有引用并 @ 发起人
 };
 
+// 组合根同款的会话标识写法
+inline std::string testConversationIdOf(ConversationKind kind, std::uint64_t number)
+{
+    return number == 0 ? std::string() : onebot::conversationId({kind, number});
+}
+
 struct PrivateMessageFixture
 {
     // recorder / policy 可空（默认）：给了就走群聊决策点（配置实时生效的 enforce 用例）；
     // facts 可空（默认）：给了就是组合根同款的事实卡接线（经历层 E0）；
     // groupContext 可空（默认）：给了就把她的群聊发言记进群缓冲；
-    // clock 可空（默认 = 系统时钟）：给了就整条回复路径都按它算时间
+    // clock 可空（默认 = 系统时钟）：给了就整条回复路径都按它算时间；
+    // splitConversations：按会话拆分打开后的样子装配（组合根同款），这时会话标识也接上
     explicit PrivateMessageFixture(affect::DecisionRecorder *recorder = nullptr,
                                    affect::DecisionPolicy *policy = nullptr,
                                    const affect::DeployerFacts *facts = nullptr,
                                    affect::KnowledgeLedger *ledger = nullptr,
                                    GroupContextService *groupContext = nullptr,
-                                   const WallClock &clock = {})
+                                   const WallClock &clock = {}, bool splitConversations = false,
+                                   const MessageOptions &options = messageOptions())
         : store(directory.path() + "/conversation.db"),
           registry(writeRegistry()),
           dock(network),
           liveMemory(memoryOptions()),
           memory(directory.path() + "/conversation.db", store, dock, registry, liveMemory, {}, nullptr,
-                 noConversationId, clock),
+                 noConversationId, clock,
+                 splitConversations ? splitMemoryHandling(onebot::conversationKindOf) : MemoryHandling{}),
           liveChat(chatOptions()),
           session(registry, store, bot, liveChat, "source/soul.md", clock),
           chat(dock, session, registry, tools, memory, liveChat, 1, clock),
           assets(directory.path() + "/assets.db", directory.path() + "/assets"),
           commands(1),
-          liveMessage(messageOptions()),
+          liveMessage(options),
           message(session, chat, sender, assets, commands, liveMessage,
                   liveAffect, nullptr, nullptr,
-                  groupContext, recorder, nullptr, policy, facts, ledger, clock)
+                  groupContext, recorder, nullptr, policy, facts, ledger, clock, splitConversations)
     {
+        if (splitConversations)
+        {
+            message.setConversationIdOf(testConversationIdOf);
+            message.setConversationKindOf(onebot::conversationKindOf);
+        }
         dock.registerStandard("Fake", std::make_unique<CountingChatPort>(&captured, &script));
     }
     ~PrivateMessageFixture() { memory.shutdown(); }
@@ -218,6 +234,16 @@ struct PrivateMessageFixture
     std::vector<std::string> script; // 主模型依次回复的内容（空 = "回复n"）
 };
 
+// 会话拆分打开后的样子：只要群背景与时钟两样可换
+struct SplitMessageFixture : PrivateMessageFixture
+{
+    explicit SplitMessageFixture(GroupContextService *groupContext = nullptr, const WallClock &clock = {},
+                                 const MessageOptions &options = messageOptions())
+        : PrivateMessageFixture(nullptr, nullptr, nullptr, nullptr, groupContext, clock, true, options)
+    {
+    }
+};
+
 class SilentApiChannel final : public OneBotApiChannel
 {
 public:
@@ -230,7 +256,8 @@ public:
 // 正在监控 groupAt 那个群的群缓冲
 struct ObservedGroup
 {
-    ObservedGroup()
+    // clock 可空（默认 = 系统时钟）：她发言的时刻按它记
+    explicit ObservedGroup(const WallClock &clock = {}) : service(&state, bot, &store, nullptr, clock)
     {
         state.setFeatureEnabled(true);
         state.setMonitored(8823, true);
@@ -250,7 +277,7 @@ struct ObservedGroup
     GroupListService state{directory.path() + "/groups.db", api};
     GroupContextStore store{directory.path() + "/groups.db"};
     Live<BotIdentity> bot{BotIdentity{}};
-    GroupContextService service{&state, bot, &store};
+    GroupContextService service;
 };
 
 #endif // TESTS_MESSAGE_FIXTURE_H

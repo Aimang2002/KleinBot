@@ -54,8 +54,12 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
     ChatReply resultReply;
     // 1. 增量追加用户这句（内存 + SQLite 同步落盘）：上下文对所有用户开放。
     // 只落用户原文；请求级临时上下文（群背景）不经过本函数持久化。
-    int64_t userMessageId = this->userSession.appendMessage(scope.historyOf, "user", text);
+    const int64_t userMessageId =
+        scope.historyOf ? this->userSession.appendMessage(*scope.historyOf, "user", text, scope.id) : 0;
     resultReply.user_message_id = userMessageId;
+    resultReply.source_id = scope.historyOf ? userMessageId : this->memoryService.latestSourceId();
+    // 长期记忆按说话人找原文、按说话人撤回：历史记在别人名下、或没留历史时，这个行号对说话人来说不是自己的行
+    const bool rowsBelongToSpeaker = scope.historyOf == scope.speaker;
 
     // 2. 构造请求包（USS 负责裁切、查模型、拼超参数）
     auto bundleOpt = this->userSession.buildChatRequest(
@@ -67,18 +71,21 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
         return failedReply(std::move(resultReply), ReplyFailure::ModelNotRegistered);
     }
     auto &bundle = *bundleOpt;
+    // 不带历史时，当前这句由这里放进请求
+    if (!scope.historyOf)
+        bundle.request.history.push_back({"user", text});
 
     // 滚动摘要（2026-11-08）：锚点这一轮前移时，把移出窗口的原文在锁外交杂务模型
     // 合并进摘要；失败或未注入 worker 时保留旧摘要，被移出的那段丢弃（此前行为）
     std::string contextDigest = bundle.digest_before;
-    if (!bundle.evicted_lines.empty() && this->digestWorker)
+    if (scope.historyOf && !bundle.evicted_lines.empty() && this->digestWorker)
     {
         const std::string merged = mergeDigest(this->digestWorker, kPrivateChatDigestSystem,
                                                contextDigest, bundle.evicted_lines, scope.id);
         if (!merged.empty())
         {
             contextDigest = merged;
-            this->userSession.setContextDigest(scope.historyOf, contextDigest);
+            this->userSession.setContextDigest(*scope.historyOf, contextDigest);
         }
         else
         {
@@ -203,10 +210,21 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
         history.push_back(std::move(wrapUpNote));
         return this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     };
+    ToolContext toolContext;
+    toolContext.user_id = scope.speaker;
+    toolContext.user_message_id = userMessageId;
+    toolContext.user_text = text;
+    toolContext.shared_scope_id = scope.sharedScopeId;
+    toolContext.conversation_id = scope.id;
+    toolContext.recall_reach = scope.toolReach;
+    toolContext.has_source_rows = rowsBelongToSpeaker;
+    toolContext.borrowed_source_id = rowsBelongToSpeaker ? 0 : resultReply.source_id;
+    toolContext.model_name = bundle.model_name;
+    toolContext.user_images_by_id_only = scope.speakerImagesByIdOnly;
+    toolContext.readable_cards = scope.readableCards;
+    toolContext.card_notes = scope.cardNotes;
     ToolLoopResult loop = runToolLoop(bundle.request.history, std::move(response), &this->tools,
-                                      ToolContext{scope.speaker, userMessageId, text, scope.sharedScopeId, scope.id,
-                                                  scope.toolReach},
-                                      hooks);
+                                      toolContext, hooks);
     resultReply.outbound_messages = std::move(loop.outbound_messages);
     resultReply.toolRecalled = loop.recalled;
     if (loop.stop == ToolLoopStop::Cancelled || loop.stop == ToolLoopStop::ToolCancelled)
@@ -271,14 +289,13 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
     }
 
     // 5. 增量追加助手回复（内存 + SQLite 同步落盘），并入长期记忆提取队列
+    if (scope.historyOf)
     {
         std::string persistedAssistantContent = LLM_content;
         for (const auto &annotation : contextAnnotations)
             persistedAssistantContent += "\n" + annotation;
         const int64_t assistantMessageId = this->userSession.appendMessage(
-            scope.historyOf, "assistant", persistedAssistantContent);
-        // 长期记忆按说话人找原文、按说话人撤回：历史记在别人名下时，这两个行号对说话人来说不是自己的行
-        const bool rowsBelongToSpeaker = scope.historyOf == scope.speaker;
+            *scope.historyOf, "assistant", persistedAssistantContent, scope.id);
         this->memoryService.enqueueTurn(scope.speaker, text, LLM_content, userMessageId, assistantMessageId,
                                         scope.id, rowsBelongToSpeaker);
     }
@@ -306,6 +323,12 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
             resultReply.notice = notice;
     }
     return resultReply;
+}
+
+void ChatService::rememberTurn(const ConversationScope &scope, const std::string &text, const std::string &spoken,
+                               int64_t sourceId)
+{
+    this->memoryService.enqueueTurn(scope.speaker, text, spoken, sourceId, sourceId, scope.id, false);
 }
 
 std::string ChatService::buildOnce(const std::string &systemPrompt, const std::string &userPrompt,

@@ -25,6 +25,16 @@ std::string jsonPayload(const std::string &content)
 }
 }
 
+std::string commonOrigin(const std::vector<MemoryTurn> &turns)
+{
+    if (turns.empty())
+        return {};
+    for (const MemoryTurn &turn : turns)
+        if (turn.origin != turns.front().origin)
+            return {};
+    return turns.front().origin;
+}
+
 EndpointChain MemoryExtractor::singleModel(const std::string &modelName) const
 {
     const std::optional<ChatModel> model = models.find(modelName);
@@ -57,7 +67,6 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
     nlohmann::json conversation = nlohmann::json::array();
     int64_t sourceStartId = 0;
     int64_t sourceEndId = 0;
-    std::string origin = turns.empty() ? std::string() : turns.front().origin;
     bool hasSourceRows = true;
     for (const auto &turn : turns)
     {
@@ -65,16 +74,14 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
         if (sourceStartId == 0 || (turn.source_start_id > 0 && turn.source_start_id < sourceStartId))
             sourceStartId = turn.source_start_id;
         sourceEndId = std::max(sourceEndId, turn.source_end_id);
-        // 提取结果分不清出自哪一轮：混着几个会话就当不知道来源，有一轮的行号是借来的就整批不当原文行用
-        if (turn.origin != origin)
-            origin.clear();
+        // 提取结果分不清出自哪一轮：有一轮的行号是借来的就整批不当原文行用；来源同理，混着的当不知道
         hasSourceRows = hasSourceRows && turn.has_source_rows;
     }
 
     ExtractionRequest request;
     request.sourceStartId = sourceStartId;
     request.sourceEndId = sourceEndId;
-    request.origin = origin;
+    request.origin = commonOrigin(turns);
     request.hasSourceRows = hasSourceRows;
     request.systemPrompt =
         "你是长期记忆提取器。只提取未来对话仍可能有价值、且能从原文直接确认的信息。"

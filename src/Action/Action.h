@@ -1,6 +1,7 @@
 #ifndef ACTION_H
 #define ACTION_H
 
+#include "../Port/CardNoteReach.h"
 #include "../Port/OutboundMessage.h"
 #include "../Port/UsageGuidance.h"
 #include "../../Library/nlohmann/json.hpp"
@@ -23,6 +24,10 @@ struct ActionContext
     int64_t user_message_id = 0;
     std::string user_text;
     std::string conversation_id; // 同 ToolContext::conversation_id
+    bool has_source_rows = true; // 这两个同 ToolContext
+    int64_t borrowed_source_id = 0;
+    std::string model_name; // 同 ToolContext::model_name
+    CardNoteReach card_notes; // 同 ToolContext::card_notes
 };
 
 struct ActionResult

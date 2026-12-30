@@ -58,11 +58,12 @@ struct Harness
         value.enabled = [this] { return on; };
         value.slots = [this](std::uint64_t user) { return store.cardSlots(user); };
         value.set = [this](std::uint64_t user, const std::string &predicate, const std::string &text,
-                           const std::string &canonical, std::int64_t source, const std::string &origin)
+                           const std::string &canonical, std::int64_t source, const std::string &origin,
+                           bool hasSourceRows)
         {
             ++writes;
             ++generation;
-            return store.setCardSlot(user, predicate, text, canonical, source, origin);
+            return store.setCardSlot(user, predicate, text, canonical, source, origin, hasSourceRows);
         };
         value.generation = [this] { return generation; };
         return value;
@@ -73,9 +74,9 @@ struct Harness
 
 std::string slotValue(MemoryStore &store, std::uint64_t user, const std::string &predicate)
 {
-    for (const auto &[key, value] : store.cardSlots(user))
-        if (key == predicate)
-            return value;
+    for (const SubjectSlot &slot : store.cardSlots(user))
+        if (slot.predicate == predicate)
+            return slot.value;
     return {};
 }
 } // namespace
@@ -221,6 +222,36 @@ TEST(PersonCardTest, GroupLinesOnlyForPeopleWithSomethingDeployerFirstAndCapped)
     const std::string capped = harness.cards.groupLines(crowd);
     EXPECT_EQ(std::count(capped.begin(), capped.end(), '\n') + 1,
               static_cast<long>(PersonCardRules::kMaxPeopleInGroup));
+}
+
+// 哪些来源的备注自动摆、没摆的说哪句，都由调用方给；至多两条是筛完之后再数的
+TEST(PersonCardTest, NotesCanBeWithheldBySource)
+{
+    Harness harness;
+    int index = 0;
+    for (const char *origin : {"甲", "乙", "丙", "乙", "乙"})
+    {
+        ++index;
+        ASSERT_TRUE(harness.cards.write(kLaoyu, "note", "事" + std::to_string(index), 0, 0, origin).ok);
+    }
+    CardNoteReach reach;
+    reach.shownUnasked = [](const std::string &origin) { return origin == "乙"; };
+    std::vector<std::string> withheld;
+    reach.withheldFact = [&withheld](const std::vector<std::string> &origins)
+    {
+        withheld = origins;
+        return std::string("（还有）");
+    };
+    const std::string head = "老余（QQ " + std::to_string(kLaoyu) + "）：";
+    EXPECT_EQ(harness.cards.groupLines({{kLaoyu, "老余"}}, nullptr, reach), head + "你记下：事2；事4（还有）");
+    EXPECT_EQ(withheld, (std::vector<std::string>{"甲", "丙"}));
+    EXPECT_EQ(harness.cards.groupLines({{kLaoyu, "老余"}}), head + "你记下：事1；事2") << "不给就和以前一样";
+
+    // 全都没摆：只剩那一句；连那一句也不给，这个人就不写
+    reach.shownUnasked = [](const std::string &) { return false; };
+    EXPECT_EQ(harness.cards.groupLines({{kLaoyu, "老余"}}, nullptr, reach), head + "（还有）");
+    reach.withheldFact = nullptr;
+    EXPECT_TRUE(harness.cards.groupLines({{kLaoyu, "老余"}}, nullptr, reach).empty());
 }
 
 TEST(PersonCardTest, ClearingTheUserDropsTheCardAndDisabledAddsNothing)

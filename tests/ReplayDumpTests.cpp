@@ -633,7 +633,7 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
 // 题库里每个场景都导得出，再导一次逐字相同；里面不出现像真号的长数字
 TEST(AtReplyDumpTest, EveryBundledAtSceneDumpsTheSameTwice)
 {
-    constexpr std::size_t kSceneCount = 11;
+    constexpr std::size_t kSceneCount = 12;
     constexpr int kLongestNumber = 5;
     std::set<std::string> ids;
     for (const auto &entry : std::filesystem::directory_iterator(kAtScenesDir))
@@ -760,6 +760,70 @@ TEST(AtReplyDumpTest, PersonaModelAndUnmonitoredGroupReachTheRequest)
     EXPECT_EQ(questionText(unmonitored).find("我想去，但是不会钓"), std::string::npos) << "没开观察的群没有群背景";
 }
 
+// 拆分打开后（--split）：个人会话里的话一句都不进第一次请求，每个场景都导得出
+TEST(AtReplyDumpTest, SplitDumpLeavesEveryPersonalLineOut)
+{
+    std::size_t scenes = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(kAtScenesDir))
+    {
+        const json scene = atScene(entry.path().stem().string());
+        TemporaryDirectory directory;
+        json request;
+        ASSERT_NO_THROW(request = replay::dumpAtReplyScene(scene, directory.path(), true)) << entry.path();
+        ++scenes;
+        EXPECT_EQ(request.at("messages").size(), 1u) << entry.path() << "：只有当前这一句";
+        EXPECT_TRUE(request.at("digest_requests").empty()) << entry.path();
+        EXPECT_EQ(request.at("model"), "replay-model") << entry.path();
+        const std::string question = questionText(request);
+        for (const json &row : scene.value("history", json::array()))
+            if (row.at("venue") == "private")
+                EXPECT_EQ(question.find(row.at("text").get<std::string>()), std::string::npos)
+                    << entry.path() << "：" << row.at("text");
+    }
+    EXPECT_EQ(scenes, 12u);
+}
+
+TEST(AtReplyDumpTest, SplitDumpKeepsTheGroupBackgroundAndTheFactOfHavingTalked)
+{
+    const auto splitQuestion = [](const char *name)
+    {
+        TemporaryDirectory directory;
+        return questionText(replay::dumpAtReplyScene(atScene(name), directory.path(), true));
+    };
+    const std::string privateMatter = splitQuestion("at-11-private-matter-in-group");
+    EXPECT_NE(privateMatter.find("你和 阿青 私聊过，最近一次是今天。"), std::string::npos) << privateMatter;
+    EXPECT_NE(privateMatter.find("来了教你，鱼竿我有两根"), std::string::npos);
+    EXPECT_EQ(splitQuestion("at-06-no-history").find("私聊过"), std::string::npos);
+    const std::string bareAt = splitQuestion("at-09-bare-at");
+    EXPECT_EQ(bareAt.find("群里最近常聊"), std::string::npos) << bareAt;
+    EXPECT_NE(bareAt.find("[系统注] 这是群聊。"), std::string::npos) << bareAt;
+}
+
+// 备注标的 venue 只在打开后起作用：关着时和没标的一样，工具表也不变
+TEST(AtReplyDumpTest, NotesAreSortedByVenueOnlyWhenSplit)
+{
+    const json scene = atScene("at-12-notes-about-someone-present");
+    json unmarked = scene;
+    for (json &note : unmarked["people"][0]["notes"])
+        note = note.at("text");
+    const json before = dumpAt(scene);
+    EXPECT_EQ(before.dump(), dumpAt(unmarked).dump());
+    EXPECT_NE(questionText(before).find("你记下：喜欢钓鱼，话痨；打算年后辞职，还没跟公司说"), std::string::npos);
+    EXPECT_EQ(before.at("tools").size(), 1u);
+
+    const auto split = [](const json &input)
+    {
+        TemporaryDirectory directory;
+        return replay::dumpAtReplyScene(input, directory.path(), true);
+    };
+    const json after = split(scene);
+    EXPECT_NE(questionText(after).find("老余（QQ 1002）：你记下：喜欢钓鱼，话痨（你私下还记过关于 TA 的事）"), std::string::npos)
+        << questionText(after);
+    EXPECT_EQ(questionText(after).find("辞职"), std::string::npos) << questionText(after);
+    EXPECT_EQ(after.at("tools").size(), 2u);
+    EXPECT_NE(questionText(split(unmarked)).find("老余（QQ 1002）：（你以前还记过关于 TA 的事）"), std::string::npos);
+}
+
 TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)
 {
     const json good = atScene("at-01-private-only");
@@ -773,6 +837,9 @@ TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)
     scene = good;
     scene["history"][0].erase("venue");
     EXPECT_THROW(dumpAt(scene), replay::DumpError) << "每一行历史都要标场合";
+    scene = atScene("at-12-notes-about-someone-present");
+    scene["people"][0]["notes"][0]["venue"] = "somewhere";
+    EXPECT_THROW(dumpAt(scene), replay::DumpError) << "备注可以不标场合，标了就要认得出";
     scene = good;
     scene["history"][0]["ts"] = 5;
     EXPECT_THROW(dumpAt(scene), replay::DumpError) << "历史不能晚于被 @ 的那一刻";

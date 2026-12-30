@@ -16,6 +16,16 @@ bool CommandRegistry::matches(const std::string &message) const
     return false;
 }
 
+bool CommandRegistry::changesOwnConversation(const std::string &message) const
+{
+    for (const auto &c : commands)
+    {
+        if (c->canHandle(message))
+            return c->changesOwnConversation();
+    }
+    return false;
+}
+
 std::optional<CommandResult> CommandRegistry::execute(const std::string &message, const CommandContext &ctx)
 {
     for (const auto &c : commands)

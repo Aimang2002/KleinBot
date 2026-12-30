@@ -1,7 +1,8 @@
-// kleinbot_replay_dump [--at-reply | --reflection | --web-tools] <场景.json> <输出.json>
+// kleinbot_replay_dump [--at-reply [--split] | --reflection | --web-tools] <场景.json> <输出.json>
 // 把一个虚构现场本来要发给主模型的请求导出成 JSON（见 ReplayDump.h）。日志照常打到标准输出，
 // 所以结果写文件、不走标准输出。运行时会切到一个临时目录，库文件与日志都建在里面，结束时删掉。
-// --reflection 导出回想请求，见 ReflectionDump.h；--at-reply 导出群里被 @ 后的回复请求，见 AtReplyDump.h。
+// --reflection 导出回想请求，见 ReflectionDump.h；--at-reply 导出群里被 @ 后的回复请求，见 AtReplyDump.h，
+// 加 --split 按会话拆分打开后的样子装配。
 #include "AtReplyDump.h"
 #include "ReplayDump.h"
 #include "ReflectionDump.h"
@@ -18,6 +19,7 @@ int main(int argc, char **argv)
 {
     replay::DumpOptions options;
     bool atReply = false;
+    bool split = false;
     bool reflection = false;
     bool webTools = false;
     std::vector<std::string> paths;
@@ -32,12 +34,14 @@ int main(int argc, char **argv)
             reflection = true;
         else if (std::string(argv[index]) == "--at-reply")
             atReply = true;
+        else if (std::string(argv[index]) == "--split")
+            split = true;
         else
             paths.push_back(argv[index]);
     }
     if (paths.size() != 2)
     {
-        std::cerr << "用法：kleinbot_replay_dump [--at-reply | --reflection | --web-tools] <场景.json> <输出.json>" << std::endl;
+        std::cerr << "用法：kleinbot_replay_dump [--at-reply [--split] | --reflection | --web-tools] <场景.json> <输出.json>" << std::endl;
         return 2;
     }
     if (reflection && webTools)
@@ -48,6 +52,11 @@ int main(int argc, char **argv)
     if (atReply && (reflection || webTools))
     {
         std::cerr << "--at-reply 不能与 --reflection、--web-tools 同时使用" << std::endl;
+        return 2;
+    }
+    if (split && !atReply)
+    {
+        std::cerr << "--split 要和 --at-reply 一起用" << std::endl;
         return 2;
     }
     std::error_code ignored;
@@ -78,7 +87,7 @@ int main(int argc, char **argv)
             throw replay::DumpError("场景文件不是合法的 JSON：" + scenePath.string());
         nlohmann::json request;
         if (atReply)
-            request = replay::dumpAtReplyScene(scene, workDir);
+            request = replay::dumpAtReplyScene(scene, workDir, split);
         else if (reflection)
             request = replay::dumpReflectionScene(scene);
         else

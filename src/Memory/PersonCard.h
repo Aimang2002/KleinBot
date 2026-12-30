@@ -26,11 +26,14 @@
  *    （写卡工具的 user 不填或填的就是说话人）；这样删掉那一轮，她在那一轮里记下的也一起撤回，与长期
  *     记忆“删掉一轮，从它整理出的事实一起撤”一致。写别人的卡时来源号为 0：那一轮不在这个人的会话里，
  *     这个人删自己的对话不该撤掉它（会话行 id 全局递增，按说话人的行 id 记会被别人的回滚误撤）。
+ *   - 写它的那一轮没有自己的会话行时，来源号是借来的（ADR-049）：只排先后，谁的回滚都不带走它，所以
+ *     写谁的卡都记这个号。
  *
  * 怎么加载：
  *   - 私聊：稳定文本，接在人格之后进 system（privateSection）；卡片改了才变一次；
  *   - 群聊：在场的人各一行（groupLines），放在本轮 user 侧尾部、与她的认识挨着；只写有内容的人
- *    （部署者，或她记过什么的），至多 8 人；判定器看同一份。
+ *    （部署者，或她记过什么的），至多 8 人；判定器看同一份。备注可以只自动摆出一部分来源的，其余只说有
+ *    （CardNoteReach，ADR-050；默认全摆），她要看自己用 read_person_card 去看。
  * 怎么更新：update_person_card 工具（Action/PersonCardAction）当场写库并使缓存失效，下一次请求的
  * 卡片就是新的。
  *
@@ -38,7 +41,9 @@
  * 线程：缓存自带互斥锁；后端的读写由记忆库自己的锁保护。
  */
 #include "../Port/BotIdentity.h"
+#include "../Port/CardNoteReach.h"
 #include "../utils/Live.h"
+#include "MemoryItem.h"
 
 #include <array>
 #include <cstddef>
@@ -69,6 +74,7 @@ struct PersonCard
     std::string nameForMe;  // 对方怎么叫她
     std::string firstSeen;  // 初次记下的日期（YYYY-MM-DD，程序写）
     std::array<std::string, PersonCardRules::kMaxNotes> notes; // 空串 = 这一格没有
+    std::array<std::string, PersonCardRules::kMaxNotes> noteOrigins; // 每一格在哪个会话里写下的，空 = 不知道
 
     // 她自己记下的东西一项都没有（firstSeen 不算）
     bool blank() const;
@@ -77,19 +83,22 @@ struct PersonCard
 // 私聊的卡片段（进 system）："\n\n[对方的卡片] …"；qq 为 0 返回空串
 std::string renderPrivateCard(const PersonCard &card, std::uint64_t qq, bool deployer,
                               const std::string &nickname);
-// 群聊的一行：昵称（QQ n）：部署者；希望你叫「…」；…。这个人没什么可写（不是部署者、卡是空的）返回空串
+// 群聊的一行：昵称（QQ n）：部署者；希望你叫「…」；…。这个人没什么可写（不是部署者、卡是空的）返回空串。
+// noteReach 说不摆的备注不写，也不占条数
 std::string renderGroupLine(const PersonCard &card, std::uint64_t qq, bool deployer,
-                            const std::string &nickname);
+                            const std::string &nickname, const CardNoteReach &noteReach = {});
 
 // 存取后端（组合根接长期记忆；测试直接接 MemoryStore）
 struct PersonCardBackend
 {
     std::function<bool()> enabled;
-    // 某人的全部卡片事实：谓词（含 card. 前缀）→ 值
-    std::function<std::vector<std::pair<std::string, std::string>>(std::uint64_t)> slots;
-    // 写一个槽位（value 为空 = 清掉）；canonical 是给召回看的一句；origin 是在哪个会话里写下的，空 = 不知道
+    // 某人的全部卡片事实（谓词含 card. 前缀）
+    std::function<std::vector<SubjectSlot>(std::uint64_t)> slots;
+    // 写一个槽位（value 为空 = 清掉）；canonical 是给召回看的一句；origin 是在哪个会话里写下的，空 = 不知道；
+    // hasSourceRows 为假 = 来源号是借来的，只排先后（同 MemoryItem）
     std::function<bool(std::uint64_t, const std::string &predicate, const std::string &value,
-                       const std::string &canonical, std::int64_t sourceId, const std::string &origin)>
+                       const std::string &canonical, std::int64_t sourceId, const std::string &origin,
+                       bool hasSourceRows)>
         set;
     // 记忆库里卡片可能变了的代数（写入、按人清除、按来源回滚都会变）；缓存据此失效
     std::function<std::uint64_t()> generation;
@@ -122,16 +131,18 @@ public:
     PersonCard ensure(std::uint64_t userId, std::time_t now);
     // 她写一个槽位：slot = wanted_name / my_name / name_for_me / note；note 用 index（1–5）指明哪一条，
     // 0 = 放进第一个空位；value 去首尾空白后为空 = 清掉。sourceId 是写它的那一轮对话的会话行 id
-    //（0 = 不随对话回滚；怎么取见文件头）；origin 是在哪个会话里写下的，不透明，空 = 不知道
+    //（0 = 不随对话回滚；怎么取见文件头）；origin 是在哪个会话里写下的，不透明，空 = 不知道。
+    // hasSourceRows 为假 = 来源号是借来的，只用来排先后，不随对话回滚
     WriteResult write(std::uint64_t userId, const std::string &slot, const std::string &value,
-                      int index, std::int64_t sourceId = 0, const std::string &origin = {});
+                      int index, std::int64_t sourceId = 0, const std::string &origin = {},
+                      bool hasSourceRows = true);
 
     // 私聊：建卡并渲染成 system 段；未启用或 userId 为 0 返回空串
     std::string privateSection(std::uint64_t userId, const std::string &nickname, std::time_t now);
     // 群聊：在场的人各一行（不含标题），只写有内容的人，至多 kMaxPeopleInGroup 行；未启用返回空串
-    // shown（S3d 可追溯）：非空时接上写了行的人（QQ 号），顺序同输出
+    // shown（S3d 可追溯）：非空时接上写了行的人（QQ 号），顺序同输出。noteReach 见 renderGroupLine
     std::string groupLines(const std::vector<PersonPresent> &people,
-                           std::vector<std::uint64_t> *shown = nullptr);
+                           std::vector<std::uint64_t> *shown = nullptr, const CardNoteReach &noteReach = {});
     // 加上标题行："[在场的人]（…）\n" + lines；lines 为空返回空串
     static std::string groupSection(const std::string &lines);
 

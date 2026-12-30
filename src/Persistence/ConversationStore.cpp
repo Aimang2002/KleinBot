@@ -1,4 +1,5 @@
 #include "ConversationStore.h"
+#include "SqliteColumns.h"
 #include "../Log/Log.h"
 #include "../Memory/TextRecall.h"
 #include "../utils/FsUtil.h"
@@ -19,6 +20,18 @@ std::string escapeLikePattern(const std::string &value)
         escaped.push_back(character);
     }
     return escaped;
+}
+
+// 一行会话；查询的列依次是 id、role、content、timestamp、origin
+TimestampedMessage readMessage(sqlite3_stmt *stmt)
+{
+    TimestampedMessage message;
+    message.id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
+    message.role = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+    message.content = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
+    message.timestamp = static_cast<time_t>(sqlite3_column_int64(stmt, 3));
+    message.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
+    return message;
 }
 }
 
@@ -42,12 +55,21 @@ ConversationStore::ConversationStore(const std::string &dbPath)
         " user_id INTEGER NOT NULL,"
         " role TEXT NOT NULL,"
         " content TEXT NOT NULL,"
-        " timestamp INTEGER NOT NULL);";
+        " timestamp INTEGER NOT NULL,"
+        " origin TEXT NOT NULL DEFAULT '');";
     char *err = nullptr;
     if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
     {
         LOG_ERROR("SQLite 建表失败，对话将仅存内存：" + std::string(err ? err : "?"));
         sqlite3_free(err);
+        sqlite3_close(db);
+        db = nullptr;
+        return;
+    }
+    // 来源（ADR-049）：之前建的表没有这一列，旧行补成“不知道来源”
+    if (!addColumnIfMissing(db, "conversations", "origin", "TEXT NOT NULL DEFAULT ''"))
+    {
+        LOG_ERROR("会话表缺来源列，对话将仅存内存");
         sqlite3_close(db);
         db = nullptr;
         return;
@@ -78,13 +100,13 @@ ConversationStore::~ConversationStore()
 }
 
 int64_t ConversationStore::append(uint64_t user_id, const std::string &role,
-                                  const std::string &content, time_t timestamp)
+                                  const std::string &content, time_t timestamp, const std::string &origin)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (!db)
         return 0; // 降级：纯内存模式
     const char *sql =
-        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?,?,?,?);";
+        "INSERT INTO conversations (user_id, role, content, timestamp, origin) VALUES (?,?,?,?,?);";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
@@ -95,6 +117,7 @@ int64_t ConversationStore::append(uint64_t user_id, const std::string &role,
     sqlite3_bind_text(stmt, 2, role.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 3, content.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(stmt, 4, static_cast<sqlite3_int64>(timestamp));
+    sqlite3_bind_text(stmt, 5, origin.c_str(), -1, SQLITE_TRANSIENT);
     int64_t insertedId = 0;
     if (sqlite3_step(stmt) != SQLITE_DONE)
         LOG_ERROR("append step 失败：" + std::string(sqlite3_errmsg(db)));
@@ -111,7 +134,7 @@ std::vector<TimestampedMessage> ConversationStore::loadAll(uint64_t user_id)
     if (!db)
         return out;
     const char *sql =
-        "SELECT id, role, content, timestamp FROM conversations "
+        "SELECT id, role, content, timestamp, origin FROM conversations "
         "WHERE user_id=? ORDER BY id ASC;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -122,12 +145,7 @@ std::vector<TimestampedMessage> ConversationStore::loadAll(uint64_t user_id)
     sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
-        TimestampedMessage m;
-        m.id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
-        m.role = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-        m.content = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-        m.timestamp = static_cast<time_t>(sqlite3_column_int64(stmt, 3));
-        out.push_back(std::move(m));
+        out.push_back(readMessage(stmt));
     }
     sqlite3_finalize(stmt);
     return out;
@@ -143,7 +161,7 @@ std::vector<TimestampedMessage> ConversationStore::loadFrom(uint64_t user_id,
     if (startId < 0)
         startId = 0;
     const char *sql =
-        "SELECT id, role, content, timestamp FROM conversations "
+        "SELECT id, role, content, timestamp, origin FROM conversations "
         "WHERE user_id=? AND id>=? ORDER BY id ASC;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -155,12 +173,7 @@ std::vector<TimestampedMessage> ConversationStore::loadFrom(uint64_t user_id,
     sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(startId));
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
-        TimestampedMessage m;
-        m.id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
-        m.role = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-        m.content = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-        m.timestamp = static_cast<time_t>(sqlite3_column_int64(stmt, 3));
-        out.push_back(std::move(m));
+        out.push_back(readMessage(stmt));
     }
     sqlite3_finalize(stmt);
     return out;
@@ -284,7 +297,7 @@ std::vector<TimestampedMessage> ConversationStore::search(uint64_t user_id, cons
 
 std::vector<TimestampedMessage> ConversationStore::searchMany(
     uint64_t user_id, const std::vector<std::string> &queries, std::size_t limit,
-    int64_t excludeMessageId)
+    int64_t excludeMessageId, const RecallReach &reach)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (!db || queries.empty() || limit == 0)
@@ -295,11 +308,11 @@ std::vector<TimestampedMessage> ConversationStore::searchMany(
         return {};
 
     std::unordered_map<int64_t, TimestampedMessage> candidates;
-    const int candidateLimit = static_cast<int>(std::max<std::size_t>(30, limit * 8));
+    const std::size_t candidateLimit = std::max<std::size_t>(30, limit * 8);
     const char *sql =
-        "SELECT id, role, content, timestamp FROM conversations "
+        "SELECT id, role, content, timestamp, origin FROM conversations "
         "WHERE user_id=? AND (?=0 OR id<>?) AND content LIKE ? ESCAPE '\\' "
-        "ORDER BY id DESC LIMIT ?;";
+        "ORDER BY id DESC;";
     for (const auto &term : plan.terms)
     {
         sqlite3_stmt *stmt = nullptr;
@@ -313,14 +326,14 @@ std::vector<TimestampedMessage> ConversationStore::searchMany(
         sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(excludeMessageId));
         sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(excludeMessageId));
         sqlite3_bind_text(stmt, 4, pattern.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int(stmt, 5, candidateLimit);
-        while (sqlite3_step(stmt) == SQLITE_ROW)
+        // 边读边数，不写成 SQL 的 LIMIT：够不着的不能占名额
+        std::size_t visibleRows = 0;
+        while (visibleRows < candidateLimit && sqlite3_step(stmt) == SQLITE_ROW)
         {
-            TimestampedMessage message;
-            message.id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
-            message.role = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-            message.content = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-            message.timestamp = static_cast<time_t>(sqlite3_column_int64(stmt, 3));
+            TimestampedMessage message = readMessage(stmt);
+            if (!reach.canSee(message.origin))
+                continue;
+            ++visibleRows;
             message.relevance = scoreRecallText(plan, message.content);
             auto iterator = candidates.find(message.id);
             if (iterator == candidates.end() || iterator->second.relevance < message.relevance)
@@ -345,7 +358,7 @@ std::vector<TimestampedMessage> ConversationStore::searchMany(
 }
 
 std::vector<TimestampedMessage> ConversationStore::loadByIdRange(
-    uint64_t user_id, int64_t start_id, int64_t end_id, int padding)
+    uint64_t user_id, int64_t start_id, int64_t end_id, int padding, const RecallReach &reach)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     std::vector<TimestampedMessage> out;
@@ -358,7 +371,7 @@ std::vector<TimestampedMessage> ConversationStore::loadByIdRange(
     const int64_t upperBound = end_id + std::max(0, padding);
 
     const char *sql =
-        "SELECT id, role, content, timestamp FROM conversations "
+        "SELECT id, role, content, timestamp, origin FROM conversations "
         "WHERE user_id=? AND id BETWEEN ? AND ? ORDER BY id ASC;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -371,15 +384,54 @@ std::vector<TimestampedMessage> ConversationStore::loadByIdRange(
     sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(upperBound));
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
-        TimestampedMessage message;
-        message.id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
-        message.role = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-        message.content = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-        message.timestamp = static_cast<time_t>(sqlite3_column_int64(stmt, 3));
-        out.push_back(std::move(message));
+        TimestampedMessage message = readMessage(stmt);
+        if (reach.canSee(message.origin))
+            out.push_back(std::move(message));
     }
     sqlite3_finalize(stmt);
     return out;
+}
+
+int64_t ConversationStore::latestId()
+{
+    std::lock_guard<std::mutex> lock(dbMutex);
+    if (!db)
+        return 0;
+    // 不用 MAX(id)：最后几行被撤回后它会变小，之后借用它的反而排到前面
+    const char *sql = "SELECT seq FROM sqlite_sequence WHERE name='conversations';";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        LOG_ERROR("latestId prepare 失败：" + std::string(sqlite3_errmsg(db)));
+        return 0;
+    }
+    int64_t id = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
+    sqlite3_finalize(stmt);
+    return id;
+}
+
+std::optional<time_t> ConversationStore::lastTimestamp(uint64_t user_id, const std::string &origin)
+{
+    std::lock_guard<std::mutex> lock(dbMutex);
+    if (!db || origin.empty())
+        return std::nullopt;
+    const char *sql =
+        "SELECT timestamp FROM conversations WHERE user_id=? AND origin=? ORDER BY id DESC LIMIT 1;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        LOG_ERROR("lastTimestamp prepare 失败：" + std::string(sqlite3_errmsg(db)));
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+    sqlite3_bind_text(stmt, 2, origin.c_str(), -1, SQLITE_TRANSIENT);
+    std::optional<time_t> timestamp;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+        timestamp = static_cast<time_t>(sqlite3_column_int64(stmt, 0));
+    sqlite3_finalize(stmt);
+    return timestamp;
 }
 
 void ConversationStore::clearUser(uint64_t user_id)

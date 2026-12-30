@@ -62,6 +62,7 @@ inline std::optional<ImageAsset> resolveImageAsset(const ImageAssetStore &store,
 // 作用域解析（ADR-019）：群聊（ctx.shared_scope_id≠0 且有群库）每一级都先查群库——群里
 // 任何人发的、她生成的图都在这里，24h 内可见；再查触发者本人的个人永久库。
 // 私聊只查个人库
+// ctx.user_images_by_id_only 时个人库只参加第 1 级（ADR-050）
 inline std::optional<ImageAsset> resolveImageAsset(const ImageAssetStore &personal,
                                                    const ImageAssetStore *shared,
                                                    const ToolContext &ctx,
@@ -76,7 +77,8 @@ inline std::optional<ImageAsset> resolveImageAsset(const ImageAssetStore &person
         std::optional<ImageAsset> asset;
         if (groupScope)
             asset = image_tool_detail::stage(*shared, ctx.shared_scope_id, level, assetId, source);
-        if (!asset && ctx.user_id != 0)
+        const bool mayUsePersonal = level == 1 || !ctx.user_images_by_id_only;
+        if (!asset && ctx.user_id != 0 && mayUsePersonal)
             asset = image_tool_detail::stage(personal, ctx.user_id, level, assetId, source);
         if (asset)
         {

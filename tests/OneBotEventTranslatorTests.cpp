@@ -266,6 +266,7 @@ TEST(OneBotEventTranslatorTest, IdsRoundTrip)
             ASSERT_TRUE(parsed.has_value());
             EXPECT_EQ(parsed->kind, kind);
             EXPECT_EQ(parsed->number, number);
+            EXPECT_EQ(onebot::conversationKindOf(onebot::conversationId({kind, number})), kind);
         }
         EXPECT_EQ(onebot::parseParticipantId(onebot::participantId(number)), number);
     }
@@ -279,7 +280,10 @@ TEST(OneBotEventTranslatorTest, MalformedIdsDoNotParse)
                            "onebot:group:0", "onebot:group:01", "onebot:group:1:2",
                            "onebot:group:99999999999999999999", "onebot:room:1", "onebot:user:1",
                            "other:group:1", "ONEBOT:group:1", " onebot:group:1", "1"})
+    {
         EXPECT_FALSE(onebot::parseConversationId(id).has_value()) << id;
+        EXPECT_FALSE(onebot::conversationKindOf(id).has_value()) << id;
+    }
 
     for (const char *id : {"", "onebot:user", "onebot:user:", "onebot:user:abc", "onebot:user:0",
                            "onebot:user:01", "onebot:user:1:2", "onebot:dm:1", "onebot:group:1",

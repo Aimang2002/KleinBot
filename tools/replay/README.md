@@ -13,7 +13,7 @@
 | `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
 | 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
-| 被 @ 场景 | `at-scenes/`，11 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
+| 被 @ 场景 | `at-scenes/`，12 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
 | `replay.py` / `judge.py` | `scripts/affect_eval/` | 生成两个版本的候选、盲评、出结果 |
 | `probe.py` | `scripts/affect_eval/` | 同一场景多次采样，只统计第一步动作，不执行工具 |
 | `reflect_probe.py` | `scripts/affect_eval/` | 同一回想场景多次采样，按配置记录原文、`changes`、群卡与标记统计，不执行回想落账 |
@@ -350,9 +350,11 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 
 `--at-reply` 不能和 `--reflection`、`--web-tools` 同时使用。
 
+加 `--split` 按会话拆分打开后的样子装配（ADR-050，线上开关 `kConversationSplitEnabled` 默认关）：群里不读提问者的个人会话，召回按来源限定，在场的人只自动带群里记的备注，工具表多一个 `read_person_card`；`history`、由它整理出的 `memories` 与人物卡的备注按 `venue` 记来源。同一个场景加与不加各导一份，就是打开前后的差别；场景里写了 `context_digest` 也不会用到。
+
 ### 它钉住的现状
 
-群里被 @ 时，读写的是**提问者个人的会话**，不分话是在私聊说的还是在群里说的。所以群聊的请求里会带上提问者的私聊原话，滚动摘要和自动召回也是按人查的。这是已知的问题，之后会有意改掉；改的时候，下面这些场景的导出应当按预期变化，其余的应当不变。
+群里被 @ 时，读写的是**提问者个人的会话**，不分话是在私聊说的还是在群里说的。所以群聊的请求里会带上提问者的私聊原话，滚动摘要和自动召回也是按人查的。这是已知的问题，会话拆分打开时会改掉（`--split`）。下面写的是不加 `--split` 时的样子。
 
 | 场景 | 钉住什么 |
 | --- | --- |
@@ -367,6 +369,7 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 | `at-09-bare-at` | 只发一个 @：群里刚说的话一句都不进请求，只剩一行热词，靠个人历史接话 |
 | `at-10-short-reply` | 只回一个“嗯”：群背景还在，但只有最近几条，更早的不带 |
 | `at-11-private-matter-in-group` | 突然说起只在私聊里提过的事：私聊原文自动进请求，普通的和不想让人知道的都在 |
+| `at-12-notes-about-someone-present` | 群友问起另一个在场的人：那个人卡片上的备注，群里记的和私聊里记的都自动进请求 |
 
 ### 场景格式
 
@@ -394,11 +397,12 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 - `group_monitored`：这个群开没开观察，默认开。没开时 `lines` 不会入库，也就没有群背景。
 - `asker`：必需，@ 她的人。`persona` 是这个人自己设的人格，`model` 是自己选的模型，都可以不写。
 - `history`：提问者以前的会话行，按时间写进会话库。`role` 是 `user` 或 `assistant`。`repeat` 把这一行的内容重复若干遍，用来凑出很长的历史。
-  - `venue` 是这一行的场合，每行必需：`private` 是私聊；`group` 是群里，要再写 `group`（群号）。本群的群号是 10001。**现在的代码不区分场合，导出不会因它而变**；留在这里，是为了以后改行为时能判断哪些该进、哪些不该进。
+  - `venue` 是这一行的场合，每行必需：`private` 是私聊；`group` 是群里，要再写 `group`（群号）。本群的群号是 10001。它随行存进库当来源。**不加 `--split` 时导出不会因它而变**；加了就按它分哪些该进、哪些不该进。
   - 早于存活时间（代码默认 3600 秒）的行不直接进请求，只能被召回。
 - `context_digest`：历史长到触发滚动摘要时必需，是杂务模型合并后的回答（导出不调模型）。没触发却写了会报错。
 - `memories`：提问者的长期记忆。`text` 必需；`type`、`search_text` 可选；`source_line` 指明是从 `history` 第几行（从 1 数）整理出来的。`fact` 把它写成结构化事实：`subject_key`、`subject_type`、`subject_name`、`predicate`、`value`，`aliases` 可选。
 - `group_card`、`people`（`user`、`notes`）：群卡与人物卡，与主回放相同。
+  - `notes` 的一条可以写成一句话，也可以写成 `{"text": "…", "venue": "private"}`，标明是在哪记的。`venue` 的写法同 `history`，`private` 指和卡片上那个人的私聊；不标算来源不明。同样只在加 `--split` 时起作用。
 - `lines`：群里先前说过的话。别人的行要有 `user`、`nickname`、`text`、`ts`，可带 `id`、`reply_to`、`mentions_bot`；她自己的行是 `"self": true`、`text`、`ts`。它和 `history` 互不影响：提问者以前在本群 @ 过她，两边都要写。
 - `at`：必需，触发的这一句，`text` 不带 @ 本身，只发一个 @ 时写空串；可带 `id`、`reply_to`。
 
@@ -417,7 +421,7 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
 
 与线上的已知差别：
 
-- 注册表里的工具只接了 `recall_conversation`，其余工具的定义与使用说明没有接。
+- 注册表里的工具只接了 `recall_conversation`（加 `--split` 时另有 `read_person_card`），其余工具的定义与使用说明没有接。
 - 认识账本没有接。对照分组现在也按注入的时钟算，要接已经可以接；导出的 `notes` 里“按真实日期算”那句是旧话，为了与以前的导出逐字节对照先不改。
 - 判定器没有接（线上是影子期，不影响请求）；话题会话没有接（它不改这条路的请求）。
 - 图片、语音、`#命令` 没有支持。群聊材料长到要先压成摘要时会报错，请把 `lines` 写短。

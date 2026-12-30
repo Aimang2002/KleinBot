@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -28,6 +29,16 @@ enum class MemoryBatching
     PerConversation, // 一个人在每个会话里的轮次各攒各的：一批只来自一个会话，来源总是明确的
 };
 
+// 一个人在几个会话里说的话怎么整理进长期记忆。默认 = 不分会话
+struct MemoryHandling
+{
+    MemoryBatching batching = MemoryBatching::PerPerson;
+    // 提取一批对话之前，列给模型参考的已有记忆里，来自 origin 的这一批看得到哪些；没给 = 都看得到。
+    // 模型会把参考到的内容写进这一批的结果，结果却记成这一批的来源，所以要由调用方限定
+    std::function<RecallReach(const std::string &origin)> knownTo;
+    CurrentValueRule currentValue = CurrentValueRule::LastWritten;
+};
+
 class MemoryService
 {
 public:
@@ -39,12 +50,12 @@ public:
     // backlog（ADR-037）：学习积压，可空 = 没成的那批照旧丢掉；须比本对象活得久
     // conversationIdOf：给用量统计标明提取的是谁的对话。后台线程在构造时就起，所以从构造参数给
     // clock：交给记忆库，见 MemoryStore
-    // batching：构造后不变
+    // handling：构造后不变
     MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                   Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
                   EndpointChainProvider modelChain = {}, LearningBacklog *backlog = nullptr,
                   ConversationIdOf conversationIdOf = noConversationId, WallClock clock = {},
-                  MemoryBatching batching = MemoryBatching::PerPerson);
+                  MemoryHandling handling = {});
     // 学习积压里私聊长期记忆提取的种类；owner 是 QQ 号
     static constexpr const char *kBacklogKind = "memory";
     ~MemoryService();
@@ -57,6 +68,8 @@ public:
     void enqueueTurn(uint64_t user_id, const std::string &userText,
                      const std::string &assistantText, int64_t sourceStartId,
                      int64_t sourceEndId, const std::string &origin = {}, bool hasSourceRows = true);
+    // 没有自己的会话行的轮次借用的来源行号：此刻用过的最大行号
+    int64_t latestSourceId() const { return conversationStore.latestId(); }
     // trace（S3d 可追溯，ADR-039）：非空时把返回的条目（事实、记忆、原始对话）按返回的顺序接在后面
     // reach（ADR-049）：够不着的来源在取条数之前就排除，等于不存在；默认全部可见、不加称呼
     std::string recall(uint64_t user_id, const std::vector<std::string> &queries,
@@ -75,14 +88,15 @@ public:
 
     // 人物卡（ADR-032）：卡片存在事实表里（谓词前缀 card.），读写经记忆库自己的锁。代数在卡片可能变了的
     // 时候前进（写槽位、按人清除、按来源回滚），PersonCards 的缓存据此失效。批量提取不写这个前缀
-    std::vector<std::pair<std::string, std::string>> cardSlots(uint64_t user_id);
+    std::vector<SubjectSlot> cardSlots(uint64_t user_id);
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                     const std::string &canonicalText, int64_t sourceId, const std::string &origin = {});
+                     const std::string &canonicalText, int64_t sourceId, const std::string &origin = {},
+                     bool hasSourceRows = true);
     std::uint64_t cardGeneration() const { return cardGen.load(); }
     // 某个主体的一组事实（人物卡与群卡共用，ADR-036；见 MemoryStore::subjectSlots）。写入与清除同样让
     // 卡片代数前进，GroupCards 的缓存据此失效
-    std::vector<std::pair<std::string, std::string>> subjectSlots(uint64_t owner, const std::string &subjectKey,
-                                                                  const std::string &predicatePrefix);
+    std::vector<SubjectSlot> subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                          const std::string &predicatePrefix);
     bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
     std::size_t clearSubject(uint64_t owner, const std::string &subjectKey);
     // 见 MemoryStore::predicatesInUse（群卡的跨群项名，S3c）；记忆库不可用时为空
@@ -147,7 +161,7 @@ private:
     std::thread worker;
     std::mutex queueMutex;
     std::condition_variable queueChanged;
-    const MemoryBatching batching;
+    const MemoryHandling handling;
     std::unordered_map<uint64_t, std::map<BatchKey, PendingBatch>> pending;
     std::unordered_map<uint64_t, uint64_t> resetEpoch; // 这个人重置过几次
     std::unordered_map<uint64_t, uint64_t> undoEpoch;  // 这个人撤回过几次

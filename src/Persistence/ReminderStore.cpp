@@ -1,4 +1,5 @@
 #include "ReminderStore.h"
+#include "SqliteColumns.h"
 #include "../Log/Log.h"
 #include "../utils/FsUtil.h"
 
@@ -15,45 +16,12 @@ constexpr const char *kSelectColumns =
 constexpr const char *kWillTrigger =
     "(state='waiting' OR (state='sending' AND repeat_rule<>'none'))";
 
-bool hasColumn(sqlite3 *db, const std::string &column)
-{
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, "PRAGMA table_info(reminders);", -1, &stmt, nullptr) != SQLITE_OK)
-        return false;
-    bool found = false;
-    while (!found && sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        const unsigned char *name = sqlite3_column_text(stmt, 1);
-        found = name != nullptr && column == reinterpret_cast<const char *>(name);
-    }
-    sqlite3_finalize(stmt);
-    return found;
-}
-
 // 送达状态（#27）：之前建的表没有这三列。都带默认值，旧程序照常读写这张表；旧行就是“等着触发”
 bool addDeliveryColumns(sqlite3 *db)
 {
-    struct Column
-    {
-        const char *name;
-        const char *definition;
-    };
-    for (const Column &column : {Column{"state", "TEXT NOT NULL DEFAULT 'waiting'"},
-                                 Column{"occurrence_at", "INTEGER NOT NULL DEFAULT 0"},
-                                 Column{"attempts", "INTEGER NOT NULL DEFAULT 0"}})
-    {
-        if (hasColumn(db, column.name))
-            continue;
-        const std::string sql = std::string("ALTER TABLE reminders ADD COLUMN ") + column.name + " " +
-                                column.definition + ";";
-        if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK)
-        {
-            LOG_ERROR("reminders 补列失败（" + std::string(column.name) + "），提醒将不可持久化：" +
-                      std::string(sqlite3_errmsg(db)));
-            return false;
-        }
-    }
-    return true;
+    return addColumnIfMissing(db, "reminders", "state", "TEXT NOT NULL DEFAULT 'waiting'") &&
+           addColumnIfMissing(db, "reminders", "occurrence_at", "INTEGER NOT NULL DEFAULT 0") &&
+           addColumnIfMissing(db, "reminders", "attempts", "INTEGER NOT NULL DEFAULT 0");
 }
 }
 
@@ -93,6 +61,7 @@ ReminderStore::ReminderStore(const std::string &dbPath)
     }
     if (!addDeliveryColumns(db))
     {
+        LOG_ERROR("提醒表缺送达状态的列，提醒将不可持久化");
         sqlite3_close(db);
         db = nullptr;
         return;

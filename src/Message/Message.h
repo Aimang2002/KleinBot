@@ -18,6 +18,7 @@
 #include <iostream>
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 namespace affect
 {
@@ -44,6 +45,8 @@ public:
     // 群 @ 回复从账本取认识：judge 的 prompt 尾部一份，表达请求并入尾注（与现场事实同一处）；私聊不取。
     // 语音不在这里决定（2026-11-16）：她要用语音时调用 send_voice 工具，语音作为工具出站消息送达
     // clock：现场的日期与时刻、对照分组的日期、情境卡的钟点都按它算；空 = 系统时钟
+    // splitConversations：群里被 @ 时用群自己的边界，不带提问者的私聊（ADR-050，见 ConversationSplit.h）。
+    // 打开时要配 setConversationIdOf 与 setConversationKindOf，否则每条记忆都算来源不明
     explicit Message(UserSessionService &userSession, ChatService &chatService,
                      MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
                      CommandRegistry &registry, const Live<MessageOptions> &options,
@@ -56,7 +59,7 @@ public:
                      affect::DecisionPolicy *decisionPolicy = nullptr,
                      const affect::DeployerFacts *deployerFacts = nullptr,
                      affect::KnowledgeLedger *knowledgeLedger = nullptr,
-                     WallClock clock = {});
+                     WallClock clock = {}, bool splitConversations = false);
 
 	/**
 	 * @brief 消息过滤：群聊触发门槛与私聊放行
@@ -84,6 +87,9 @@ public:
 	// 会话标识的写法（Port/Conversation.h）：给用量统计标明每次回复属于哪个会话。同样启动线程前设置一次
 	void setConversationIdOf(ConversationIdOf conversationIdOf) { this->conversationIdOf = std::move(conversationIdOf); }
 
+	// 反方向：从会话标识看出是群还是私聊，召回按它分。同样启动线程前设置一次
+	void setConversationKindOf(ConversationKindOf conversationKindOf) { this->conversationKindOf = std::move(conversationKindOf); }
+
 	// 这条消息会不会被当作 #命令 处理（只匹配不执行）。组合根据此把命令消息排除在
 	// 群内容缓冲与话题会话之外——命令往来是协议层对话，不是群聊内容（2026-10-28 修复：
 	// 群里 "@她 #坏" 曾被会话当成点名而多回一句）
@@ -104,6 +110,12 @@ private:
 		SystemEvent
 	};
 	Intent classify(const InboundMessage &data);
+
+	// 这次回复的边界：历史、人格、召回各取谁的，看得到谁的卡片，只在这里定（ADR-048、ADR-050）。
+	// present 是这一轮在场的人，含说话人；私聊为空
+	ConversationScope scopeFor(const InboundMessage &data, const std::vector<std::uint64_t> &present) const;
+	// 说话人和她私聊过时的一句事实（最近一次是哪天），没有就是空串
+	std::string privateChatFact(const InboundMessage &data) const;
 
 	// 把 OutboundMessage 按 message_type 路由到 send_private / send_group。
 	// withReplyContext=false 时不带引用+@（同一轮的第一条出站之后）。
@@ -140,10 +152,12 @@ private:
     class PersonCards *personCards = nullptr;              // 可空：人物卡（ADR-032）
     class GroupCards *groupCards = nullptr;                // 可空：群卡（ADR-036）
     ConversationIdOf conversationIdOf = noConversationId;
+    ConversationKindOf conversationKindOf = noConversationKind;
     // 可空：群资产库（ADR-019）。群聊的当前图片进这里（24h），不进发送者个人库；
     // 工具经 ToolContext.shared_scope_id 先查它
     ImageAssetStore *sharedAssets = nullptr;
     const WallClock clock;
+    const bool splitConversations;
 };
 
 #endif // MESSAGE_H

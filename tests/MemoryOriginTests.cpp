@@ -1,12 +1,14 @@
-// 记忆的来源（ADR-049）：记下来自哪个会话、行号是不是它自己的原文行；召回按来源过滤与称呼；按会话攒批。
+// 记忆与原始对话的来源（ADR-049）：记下来自哪个会话、行号是不是它自己的原文行；召回按来源过滤与称呼；按会话攒批。
 // 会话标识、对话内容都是编的
 
 #include <gtest/gtest.h>
 
+#include "Action/PersonCardAction.h"
 #include "ConversationScopeFixture.h"
 #include "Memory/MemoryService.h"
 #include "Memory/MemoryStore.h"
 #include "Memory/PersonCard.h"
+#include "Message/ConversationReach.h"
 #include "Message/ConversationSplit.h"
 #include "MessageFixture.h"
 #include "Persistence/LearningBacklog.h"
@@ -158,8 +160,14 @@ struct ServiceHarness
     // 后台线程在构造时就起，所以要先摆好库里的东西再起
     MemoryService &start(MemoryBatching batching = MemoryBatching::PerPerson)
     {
+        MemoryHandling handling;
+        handling.batching = batching;
+        return start(std::move(handling));
+    }
+    MemoryService &start(MemoryHandling handling)
+    {
         service = std::make_unique<MemoryService>(dbPath, conversations, dock, registry, live, EndpointChainProvider{},
-                                                  &backlog, noConversationId, WallClock{}, batching);
+                                                  &backlog, noConversationId, WallClock{}, std::move(handling));
         return *service;
     }
 
@@ -295,6 +303,32 @@ TEST(MemoryOriginStoreTest, OldDatabaseGainsTheColumnsAndSurvivesRestarts)
     EXPECT_EQ(runSql(path, kStoredOrigins), (Lines{"|1", "|1", "|1"}));
 }
 
+// 旧的会话表没有来源列：打开时补上，旧行算“不知道来源”，重启几次都一样；换回旧程序后它的写法照样成立
+TEST(ConversationOriginTest, OldTableGainsTheColumnAndSurvivesRestarts)
+{
+    CoalesceTemporaryDirectory directory;
+    const std::string path = directory.path() + "/old.db";
+    const std::string oldWrite =
+        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (10,'user','我喜欢下棋',1000);";
+    runSql(path, "CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,"
+                 " role TEXT NOT NULL, content TEXT NOT NULL, timestamp INTEGER NOT NULL);" + oldWrite);
+
+    for (int start = 1; start <= 3; ++start)
+    {
+        ConversationStore store(path);
+        ASSERT_TRUE(store.isOpen()) << "第 " << start << " 次启动";
+        const std::vector<TimestampedMessage> rows = store.loadAll(kUser);
+        ASSERT_EQ(rows.size(), 1U);
+        EXPECT_EQ(rows[0].content, "我喜欢下棋");
+        EXPECT_EQ(rows[0].origin, "");
+    }
+    ConversationStore store(path);
+    store.append(kUser, "assistant", "记住了", 1001, kHere);
+    runSql(path, oldWrite);
+    EXPECT_EQ(runSql(path, "SELECT content, origin FROM conversations ORDER BY id;"),
+              (Lines{"我喜欢下棋|", "记住了|" + kHere, "我喜欢下棋|"}));
+}
+
 TEST(MemoryOriginStoreTest, EveryTableKeepsWhereItCameFrom)
 {
     CoalesceTemporaryDirectory directory;
@@ -405,6 +439,201 @@ TEST(MemoryOriginStoreTest, ValueConfirmedElsewhereSurvivesTheUndoOfItsFirstMent
     store.upsert(favoriteGame("云上牌", 30, 31, kThere));
     store.deactivateBySourceFrom(kUser, 30);
     EXPECT_EQ(values(games(store, "current")), Lines{"山海棋"});
+}
+
+namespace
+{
+constexpr CurrentValueRule kNewest = CurrentValueRule::NewestSource;
+
+// 这一项事实的历史，按先后：值|从|到|状态
+Lines factHistory(const std::string &path)
+{
+    return runSql(path, "SELECT value_text, valid_from_source_id, valid_to_source_id, status FROM memory_fact_history "
+                        "ORDER BY valid_from_source_id, id;");
+}
+} // namespace
+
+// 早说的话晚写进来：给了规则就只进历史；没给还是后写的算现在的
+TEST(CurrentValueTest, OlderStatementArrivingLateOnlyEntersHistory)
+{
+    for (const CurrentValueRule rule : {kNewest, CurrentValueRule::LastWritten})
+    {
+        const bool newestWins = rule == kNewest;
+        CoalesceTemporaryDirectory directory;
+        const std::string path = directory.path() + "/memory.db";
+        MemoryStore store(path);
+        store.upsert(favoriteGame("云上牌", 20, 21, kThere), rule);
+        store.upsert(favoriteGame("山海棋", 5, 5, kHere, true), rule);
+
+        EXPECT_EQ(values(games(store, "current")), Lines{newestWins ? "云上牌" : "山海棋"});
+        EXPECT_EQ(runSql(path, "SELECT canonical_text, origin FROM memories;"),
+                  Lines{newestWins ? "用户最喜欢的游戏是云上牌|" + kThere : "用户最喜欢的游戏是山海棋|" + kHere});
+        if (newestWins)
+        {
+            EXPECT_EQ(factHistory(path), (Lines{"山海棋|5|20|superseded", "云上牌|20|NULL|active"}));
+            EXPECT_EQ(runSql(path, "SELECT origin, has_source_rows FROM memory_fact_history WHERE value_text='山海棋';"),
+                      Lines{kHere + "|0"});
+        }
+    }
+}
+
+TEST(CurrentValueTest, LateStatementTakesItsPlaceBetweenItsNeighbours)
+{
+    CoalesceTemporaryDirectory directory;
+    const std::string path = directory.path() + "/memory.db";
+    MemoryStore store(path);
+    store.upsert(favoriteGame("山海棋", 1, 2, kThere), kNewest);
+    store.upsert(favoriteGame("云上牌", 20, 21, kThere), kNewest);
+    store.upsert(favoriteGame("石子棋", 10, 10, kHere, true), kNewest);
+
+    EXPECT_EQ(factHistory(path),
+              (Lines{"山海棋|1|10|superseded", "石子棋|10|20|superseded", "云上牌|20|NULL|active"}));
+    EXPECT_EQ(values(games(store, "previous")), Lines{"石子棋"});
+    // 撤回现在的值，退回到按行号最近的一版
+    store.deactivateBySourceFrom(kUser, 20);
+    EXPECT_EQ(values(games(store, "current")), Lines{"石子棋"});
+}
+
+// 现在的值前后说过两次，晚到的那句夹在中间：历史仍以现在的值收尾
+TEST(CurrentValueTest, LateStatementBetweenTwoMentionsOfTheCurrentValue)
+{
+    CoalesceTemporaryDirectory directory;
+    const std::string path = directory.path() + "/memory.db";
+    MemoryStore store(path);
+    store.upsert(favoriteGame("云上牌", 3, 4, kThere), kNewest);
+    store.upsert(favoriteGame("云上牌", 10, 11, kThere), kNewest);
+    store.upsert(favoriteGame("山海棋", 5, 5, kHere, true), kNewest);
+
+    EXPECT_EQ(factHistory(path),
+              (Lines{"云上牌|3|5|superseded", "山海棋|5|10|superseded", "云上牌|10|NULL|active"}));
+    EXPECT_EQ(values(games(store, "current")), Lines{"云上牌"});
+    EXPECT_EQ(values(games(store, "previous")), Lines{"山海棋"});
+}
+
+TEST(CurrentValueTest, RepeatingAnAdjacentValueIsNotANewVersion)
+{
+    CoalesceTemporaryDirectory directory;
+    const std::string path = directory.path() + "/memory.db";
+    MemoryStore store(path);
+    store.upsert(favoriteGame("云上牌", 20, 21, kThere), kNewest);
+    store.upsert(favoriteGame("云上牌", 5, 5, kHere, true), kNewest);
+
+    EXPECT_EQ(factHistory(path), Lines{"云上牌|20|NULL|active"});
+    EXPECT_EQ(games(store, "current")[0].source_start_id, 20);
+}
+
+// 借来的行号会相同，相同时后写的算新
+TEST(CurrentValueTest, EqualNumbersFallBackToWritingOrder)
+{
+    CoalesceTemporaryDirectory directory;
+    MemoryStore store(directory.path() + "/memory.db");
+    store.upsert(favoriteGame("山海棋", 7, 7, kHere, true), kNewest);
+    store.upsert(favoriteGame("云上牌", 7, 7, kHere, true), kNewest);
+
+    EXPECT_EQ(values(games(store, "current")), Lines{"云上牌"});
+}
+
+// “忘掉它”也分先后：撤不掉在它之后说的
+TEST(CurrentValueTest, LateForgetRequestLeavesNewerStatementsAlone)
+{
+    CoalesceTemporaryDirectory directory;
+    MemoryStore store(directory.path() + "/memory.db");
+    const std::string key = "preference.favorite_game";
+    store.upsert(favoriteGame("云上牌", 20, 21, kThere), kNewest);
+
+    store.deactivate(kUser, key, 5);
+    EXPECT_EQ(values(games(store, "current")), Lines{"云上牌"});
+    EXPECT_EQ(store.search(kUser, {"云上牌"}, 5).size(), 1U);
+
+    store.deactivate(kUser, key, 22);
+    EXPECT_TRUE(games(store, "current").empty());
+    store.upsert(favoriteGame("云上牌", 23, 24, kThere), kNewest);
+    store.deactivate(kUser, key);
+    EXPECT_TRUE(games(store, "current").empty()) << "不给行号就照旧直接撤";
+}
+
+namespace
+{
+// 这里把 kHere 当群、kThere 当私聊
+std::optional<ConversationKind> testKindOf(const std::string &id)
+{
+    if (id == kHere)
+        return ConversationKind::Multi;
+    if (id == kThere)
+        return ConversationKind::Direct;
+    return std::nullopt;
+}
+
+// 已有两件事，一件在群里知道的、一件在私聊里知道的；再从 origin 那边提取一轮，返回发给提取模型的内容
+std::string extractionInput(MemoryHandling handling, const std::string &origin)
+{
+    ServiceHarness harness(1);
+    {
+        MemoryStore seed(harness.dbPath);
+        MemoryItem trip = favoriteGame("海边", 1, 2, kHere);
+        trip.memory_key = "person:lan.city";
+        trip.canonical_text = "阿岚住在海边";
+        trip.search_text = "阿岚 海边";
+        trip.subject_key = "person:lan";
+        trip.subject_type = "person";
+        trip.subject_name = "阿岚";
+        trip.predicate = "city";
+        seed.upsert(trip);
+        MemoryItem debt = trip;
+        debt.memory_key = "person:zhou.debt";
+        debt.canonical_text = "阿舟欠了债";
+        debt.search_text = "阿舟 欠债";
+        debt.subject_key = "person:zhou";
+        debt.subject_name = "阿舟";
+        debt.predicate = "debt";
+        debt.value_text = "欠债";
+        debt.origin = kThere;
+        seed.upsert(debt);
+    }
+    harness.start(std::move(handling)).enqueueTurn(kUser, "阿岚和阿舟周末来玩", "好呀", 5, 6, origin);
+    const Lines texts = harness.extractedTexts(1);
+    return texts.empty() ? std::string() : texts[0];
+}
+} // namespace
+
+// 列给提取模型参考的已有记忆：群里那批看不到私聊里的事，私聊那批都看得到；没限定时谁都看得到
+TEST(MemoryReferenceTest, BatchFromAGroupIsNotShownWhatWasSaidInPrivate)
+{
+    const std::string fromGroup = extractionInput(splitMemoryHandling(testKindOf), kHere);
+    EXPECT_TRUE(contains(fromGroup, "person:lan · city：海边")) << fromGroup;
+    EXPECT_TRUE(contains(fromGroup, "person:lan｜阿岚")) << fromGroup;
+    EXPECT_FALSE(contains(fromGroup, "欠")) << fromGroup;
+    EXPECT_FALSE(contains(fromGroup, "person:zhou")) << fromGroup;
+
+    const std::string fromPrivate = extractionInput(splitMemoryHandling(testKindOf), kThere);
+    EXPECT_TRUE(contains(fromPrivate, "person:lan · city：海边")) << fromPrivate;
+    EXPECT_TRUE(contains(fromPrivate, "person:zhou · debt：欠债")) << fromPrivate;
+
+    EXPECT_EQ(extractionInput(MemoryHandling{}, kHere), fromPrivate);
+}
+
+// 两个会话各攒各的，先说的那批可能后提取：开着时不盖掉后说的
+TEST(CurrentValueTest, BatchExtractedLateDoesNotReplaceWhatWasSaidLater)
+{
+    const auto gameNamed = [](const std::string &name)
+    {
+        return replyWith(R"({"memories":[{"memory_key":"preference.favorite_game","canonical_text":"喜欢)" + name +
+                         R"(","subject_key":"user:self","predicate":"favorite_game","value_text":")" + name + R"("}]})");
+    };
+    for (const bool split : {true, false})
+    {
+        int answered = 0;
+        ServiceHarness harness(1, [&] { return gameNamed(++answered == 1 ? "云上牌" : "山海棋"); });
+        MemoryService &service = harness.start(split ? splitMemoryHandling(testKindOf) : MemoryHandling{});
+        service.enqueueTurn(kUser, "现在最喜欢云上牌", "好", 20, 21, kThere);
+        ASSERT_TRUE(harness.waitForStoredFact());
+        service.enqueueTurn(kUser, "最喜欢山海棋", "好", 5, 5, kHere, false);
+        ASSERT_TRUE(ServiceHarness::waitUntil(
+            [&] { return runSql(harness.dbPath, "SELECT id FROM memory_fact_history;").size() == 2; }));
+
+        EXPECT_EQ(runSql(harness.dbPath, "SELECT value_text FROM memory_current_facts;"),
+                  Lines{split ? "云上牌" : "山海棋"});
+    }
 }
 
 TEST(MemoryOriginServiceTest, BatchFromOneConversationRemembersIt)
@@ -525,6 +754,24 @@ TEST(MemoryOriginReplyTest, ReplyRemembersTheConversationItHappenedIn)
     EXPECT_EQ(originsAfterReply(scope), Lines{"21|" + kHere + "|1"});
 }
 
+// 她和对方说的每一行都记下是在哪个会话里说的；来源不进请求
+TEST(ConversationOriginTest, BothLinesOfATurnRememberTheConversation)
+{
+    PrivateMessageFixture fixture;
+    ConversationScope scope = scopeOf(21);
+    scope.id = kHere;
+    fixture.chat.reply(scope, "在吗");
+    scope.id = kThere;
+    fixture.chat.reply(scope, "还在吗");
+
+    Lines origins;
+    for (const TimestampedMessage &message : fixture.store.loadAll(21))
+        origins.push_back(message.origin);
+    EXPECT_EQ(origins, (Lines{kHere, kHere, kThere, kThere}));
+    for (const ChatMessage &message : fixture.captured.back().history)
+        EXPECT_FALSE(contains(message.content, "chat-")) << message.content;
+}
+
 // 历史记在别人名下：行号指向的是别人的行，对说话人来说不是自己的原文
 TEST(MemoryOriginReplyTest, RowsInSomeoneElsesHistoryAreNotTheSpeakersOwn)
 {
@@ -544,8 +791,9 @@ TEST(MemoryOriginCardTest, CardSlotsRememberWhereTheyWereWritten)
     backend.enabled = [] { return true; };
     backend.slots = [&store](std::uint64_t user) { return store.cardSlots(user); };
     backend.set = [&store](std::uint64_t user, const std::string &predicate, const std::string &value,
-                           const std::string &canonical, std::int64_t source, const std::string &origin)
-    { return store.setCardSlot(user, predicate, value, canonical, source, origin); };
+                           const std::string &canonical, std::int64_t source, const std::string &origin,
+                           bool hasSourceRows)
+    { return store.setCardSlot(user, predicate, value, canonical, source, origin, hasSourceRows); };
     backend.generation = [] { return std::uint64_t{0}; };
     const Live<BotIdentity> bot{BotIdentity{}};
     PersonCards cards(backend, bot);
@@ -555,6 +803,103 @@ TEST(MemoryOriginCardTest, CardSlotsRememberWhereTheyWereWritten)
 
     EXPECT_EQ(runSql(path, "SELECT predicate, origin, has_source_rows FROM memory_current_facts ORDER BY predicate;"),
               (Lines{"card.first_seen||1", "card.wanted_name|" + kHere + "|1"}));
+}
+
+// 同一格重写一次，来源就换成新的那次，写的字一样也换；撤回新的那次，旧值带着它自己的来源回来
+TEST(MemoryOriginCardTest, RewritingASlotTakesTheNewSource)
+{
+    CoalesceTemporaryDirectory directory;
+    MemoryStore store(directory.path() + "/memory.db");
+    const auto origin = [&store] { return store.cardSlots(kUser).at(0).origin; };
+    ASSERT_TRUE(store.setCardSlot(kUser, "card.note1", "爱钓鱼", "", 5, "别处"));
+    EXPECT_EQ(origin(), "别处");
+    ASSERT_TRUE(store.setCardSlot(kUser, "card.note1", "爱爬山", "", 7, kHere));
+    EXPECT_EQ(origin(), kHere);
+    store.deactivateBySourceFrom(kUser, 7);
+    EXPECT_EQ(store.cardSlots(kUser).at(0).value, "爱钓鱼");
+    EXPECT_EQ(origin(), "别处");
+    ASSERT_TRUE(store.setCardSlot(kUser, "card.note1", "爱钓鱼", "", 9, kHere));
+    EXPECT_EQ(origin(), kHere);
+}
+
+// 没有自己的会话行的那一轮里写卡片：行号是借来的，写谁的卡都用它。排在旧值之后，撤回自己的对话带不走它
+TEST(MemoryOriginCardTest, CardWrittenWithoutOwnRowsKeepsItsPlaceInHistory)
+{
+    ServiceHarness harness(10);
+    MemoryService &service = harness.start();
+    PersonCardBackend backend;
+    backend.enabled = [] { return true; };
+    backend.slots = [&service](std::uint64_t user) { return service.cardSlots(user); };
+    backend.set = [&service](std::uint64_t user, const std::string &predicate, const std::string &value,
+                             const std::string &canonical, std::int64_t source, const std::string &origin,
+                             bool hasSourceRows)
+    { return service.setCardSlot(user, predicate, value, canonical, source, origin, hasSourceRows); };
+    backend.generation = [&service] { return service.cardGeneration(); };
+    const Live<BotIdentity> bot{BotIdentity{}};
+    PersonCards cards(backend, bot);
+    UpdatePersonCardAction action(cards);
+    ActionContext own;
+    own.user_id = kUser;
+    own.user_message_id = 8;
+    action.execute({{"slot", "wanted_name"}, {"value", "小白"}}, own);
+    ActionContext borrowed;
+    borrowed.user_id = kUser;
+    borrowed.has_source_rows = false;
+    borrowed.borrowed_source_id = 12;
+    borrowed.conversation_id = kHere;
+    action.execute({{"slot", "wanted_name"}, {"value", "小黑"}}, borrowed);
+    action.execute({{"slot", "wanted_name"}, {"value", "阿岚"}, {"user", kUser + 1}}, borrowed);
+
+    EXPECT_EQ(runSql(harness.dbPath, "SELECT user_id, value_text, valid_from_source_id, origin, has_source_rows "
+                                     "FROM memory_fact_history ORDER BY id;"),
+              (Lines{"10|小白|8||1", "10|小黑|12|" + kHere + "|0", "11|阿岚|12|" + kHere + "|0"}));
+    service.removeBySourceFrom(kUser, 1);
+    EXPECT_EQ(cards.load(kUser).wantedName, "小黑");
+}
+
+// 工具拿到的行号：历史是自己的就是这句话那一行；不是自己的，那个号只能借来排先后
+TEST(MemoryOriginReplyTest, ToolsLearnWhetherTheRowIsTheSpeakersOwn)
+{
+    class ContextTool final : public Tool
+    {
+    public:
+        explicit ContextTool(std::vector<ToolContext> &seen) : seen(seen) {}
+        std::string name() const override { return "context_probe"; }
+        std::string description() const override { return "测试用"; }
+        std::string parametersSchema() const override { return R"({"type":"object","properties":{}})"; }
+        ToolResult execute(const std::string &, const ToolContext &context) override
+        {
+            seen.push_back(context);
+            return {"好", {}, {}, true};
+        }
+
+    private:
+        std::vector<ToolContext> &seen;
+    };
+    PrivateMessageFixture fixture;
+    std::vector<ToolContext> seen;
+    fixture.tools.registerTool(std::make_unique<ContextTool>(seen));
+    std::mutex mutex;
+    std::vector<ChatRequest> requests;
+    fixture.dock.registerStandard("Fake", std::make_unique<ExtractionPort>(requests, mutex, []
+    {
+        ChatResponse call = replyWith("");
+        call.finish_reason = "tool_calls";
+        call.tool_calls = {{"call", "context_probe", "{}"}};
+        return call;
+    }));
+
+    fixture.chat.reply(scopeOf(21), "第一句");
+    ConversationScope scope = scopeOf(21);
+    scope.historyOf = 22;
+    fixture.chat.reply(scope, "第二句");
+
+    ASSERT_EQ(seen.size(), 2U);
+    EXPECT_TRUE(seen[0].has_source_rows);
+    EXPECT_EQ(seen[0].borrowed_source_id, 0);
+    EXPECT_EQ(seen[0].user_message_id, 1);
+    EXPECT_FALSE(seen[1].has_source_rows);
+    EXPECT_EQ(seen[1].borrowed_source_id, 3);
 }
 
 namespace
@@ -644,7 +989,7 @@ TEST(RecallReachTest, WhatIsOutOfReachShowsUpNowhere)
     RecallTrace trace;
     const std::string result = service.recall(kUser, {"山海棋"}, 5, kAskGame, 0, &trace, onlyFrom(kHere));
 
-    // 原始对话行没有来源，这里不知道来源的也够不着：它既不单独出现，也不作为证据附在可见的记忆下面
+    // 那一行不知道来源，这里够不着：它既不单独出现，也不作为证据附在可见的记忆下面
     EXPECT_EQ(result, "按相关性排序的记忆与原始历史：\n- [长期记忆/event] 用户参加过山海棋比赛\n");
     EXPECT_EQ(trace.memories, std::vector<std::int64_t>{visibleId});
     EXPECT_TRUE(trace.facts.empty());
@@ -742,8 +1087,8 @@ TEST(RecallReachTest, FactOutOfReachDoesNotTriggerAutomaticRecall)
 TEST(RecallReachTest, EveryEntrySaysWhereItCameFromWhenNamesAreGiven)
 {
     ServiceHarness harness(10);
-    const std::int64_t asked = harness.conversations.append(kUser, "user", "最喜欢山海棋", 1000);
-    harness.conversations.append(kUser, "user", "晚饭吃面", 1001);
+    const std::int64_t asked = harness.conversations.append(kUser, "user", "最喜欢山海棋", 1000, kHere);
+    harness.conversations.append(kUser, "user", "晚饭吃面", 1001, kThere);
     harness.conversations.append(kUser, "user", "山海棋的棋盘买好了", 1002);
     {
         MemoryStore seed(harness.dbPath);
@@ -755,11 +1100,50 @@ TEST(RecallReachTest, EveryEntrySaysWhereItCameFromWhenNamesAreGiven)
     EXPECT_EQ(service.recall(kUser, {"山海棋"}, 5, kAskGame, 0, nullptr, everythingNamed()),
               "按相关性排序的记忆与原始历史：\n"
               "- [结构化事实/current｜来自：这边] 用户本人 (user:self).favorite_game = 山海棋\n"
-              "  原始对话证据｜来自：早前：\n"
-              "  [user] 最喜欢山海棋\n"
-              "  [user] 晚饭吃面\n"
+              "  原始对话证据：\n"
+              "  [user｜来自：这边] 最喜欢山海棋\n"
+              "  [user｜来自：那边] 晚饭吃面\n"
               "- [长期记忆/event｜来自：那边] 用户参加过山海棋比赛\n"
               "- [原始对话/user｜来自：早前] 山海棋的棋盘买好了\n");
+}
+
+// 证据前后各多取的一行可能是别处说的：每行按它自己的来源决定给不给
+TEST(RecallReachTest, EvidenceIsCheckedLineByLine)
+{
+    ServiceHarness harness(10);
+    harness.conversations.append(kUser, "assistant", "欠的钱还了吗", 1000, kThere);
+    const std::int64_t asked = harness.conversations.append(kUser, "user", "最喜欢下山海棋", 1001, kHere);
+    harness.conversations.append(kUser, "assistant", "记住了", 1002, kHere);
+    harness.conversations.append(kUser, "user", "晚饭吃面", 1003);
+    {
+        MemoryStore seed(harness.dbPath);
+        MemoryItem match = openMemory("event.match", "用户参加过山海棋比赛", kHere);
+        match.source_start_id = asked;
+        match.source_end_id = asked + 1;
+        seed.upsert(match);
+    }
+    MemoryService &service = harness.start();
+
+    EXPECT_EQ(service.recall(kUser, {"山海棋"}, 5, {}, 0, nullptr, onlyFrom(kHere)),
+              "按相关性排序的记忆与原始历史：\n"
+              "- [长期记忆/event] 用户参加过山海棋比赛\n"
+              "  原始对话证据：\n"
+              "  [user] 最喜欢下山海棋\n"
+              "  [assistant] 记住了\n");
+}
+
+// 单独出现的原话也按自己的来源算；够不着的再多也不占名额
+TEST(RecallReachTest, RawLinesGoByTheirOwnOrigin)
+{
+    ServiceHarness harness(10);
+    harness.conversations.append(kUser, "user", "这边说过山海棋", 1000, kHere);
+    harness.conversations.append(kUser, "user", "早前说过山海棋", 1001);
+    for (int index = 0; index < 100; ++index)
+        harness.conversations.append(kUser, "user", "那边又说山海棋", 1002 + index, kThere);
+    MemoryService &service = harness.start();
+
+    EXPECT_EQ(service.recall(kUser, {"山海棋"}, 1, {}, 0, nullptr, onlyFrom(kHere)),
+              "按相关性排序的记忆与原始历史：\n- [原始对话/user] 这边说过山海棋\n");
 }
 
 // 工具够得着哪里由调用方定，模型填什么参数都改不了

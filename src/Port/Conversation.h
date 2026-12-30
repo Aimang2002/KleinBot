@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 enum class ConversationKind
@@ -29,6 +30,14 @@ using ConversationIdOf = std::function<std::string(ConversationKind kind, std::u
 inline std::string noConversationId(ConversationKind, std::uint64_t)
 {
     return {};
+}
+
+// 反方向：这个标识是哪种会话。认不出（空的、不是边缘写的）返回 nullopt
+using ConversationKindOf = std::function<std::optional<ConversationKind>(const std::string &id)>;
+
+inline std::optional<ConversationKind> noConversationKind(const std::string &)
+{
+    return std::nullopt;
 }
 
 #endif // CONVERSATION_H

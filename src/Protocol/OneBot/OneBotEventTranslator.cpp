@@ -83,6 +83,14 @@ std::optional<ConversationNumber> parseConversationId(const std::string &id)
     return std::nullopt;
 }
 
+std::optional<ConversationKind> conversationKindOf(const std::string &id)
+{
+    const auto parsed = parseConversationId(id);
+    if (!parsed)
+        return std::nullopt;
+    return parsed->kind;
+}
+
 std::string participantId(std::uint64_t userId)
 {
     return prefixed(kUserPrefix, userId);

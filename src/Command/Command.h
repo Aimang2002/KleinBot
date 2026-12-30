@@ -31,6 +31,8 @@ public:
     virtual CommandResult execute(const CommandContext &ctx) = 0;
     // 检查是否需要管理员权限
     virtual bool requiresAdmin() const { return false; };
+    // 动的是不是发令人自己的那份对话（上下文、历史与由它整理出的记忆）。入口据此决定在别的场合要不要执行
+    virtual bool changesOwnConversation() const { return false; }
     // 命令帮助文本
     virtual std::string help() const = 0;
 

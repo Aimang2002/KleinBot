@@ -21,6 +21,7 @@ constexpr std::size_t kWatermarkCount = 5;    // 水位线：最近 N 条必选
 constexpr std::size_t kMailboxCount = 3;      // 信箱：最近 N 条提及她的必选
 constexpr std::size_t kSelfCount = 2;         // 她自己的近期出站必选
 constexpr std::size_t kDirectInjectChars = 2500; // 直灌/摘要分层门槛
+const char *const kAskedLineText = "（就是这次 @ 你的那句）"; // 被 @ 的那一句在背景里的正文
 }
 
 GroupContextService::GroupContextService(GroupListService *state, const Live<BotIdentity> &bot,
@@ -174,7 +175,41 @@ std::string GroupContextService::assemble(std::uint64_t groupId,
     const RecallQueryPlan plan = buildRecallQueryPlan({triggerText}, 24);
     if (plan.phrases.empty() && plan.terms.empty())
         return {};
+    return selectAndFormat(messages, plan, std::nullopt, speakers);
+}
 
+std::string GroupContextService::assembleAround(std::uint64_t groupId, const AskedMessage &asked,
+                                                std::vector<std::uint64_t> *speakers) const
+{
+    if (!observingGroup(groupId) || store == nullptr)
+        return {};
+
+    std::vector<GroupMessageRecord> messages = store->snapshot(groupId);
+    if (messages.empty())
+        return {};
+
+    const auto askedLine = std::find_if(messages.rbegin(), messages.rend(),
+        [&asked](const GroupMessageRecord &message)
+        { return !message.isSelf && !asked.messageId.empty() && message.messageId == asked.messageId; });
+    std::optional<std::int64_t> askedSeq;
+    if (askedLine != messages.rend())
+    {
+        askedSeq = askedLine->seq;
+        // 正文之外缓冲里另记的（表情、图片的一句描述）提问里没有，留着
+        std::string extra;
+        if (askedLine->text.rfind(asked.text, 0) == 0)
+            extra = utils::trim(askedLine->text.substr(asked.text.size()));
+        if (extra == "[@" + botIdentity.get()->name + "]")
+            extra.clear(); // 裸 @ 的记法，和标明的那句意思重复
+        askedLine->text = kAskedLineText + (extra.empty() ? std::string() : " " + extra);
+    }
+    return selectAndFormat(messages, buildRecallQueryPlan({asked.text}, 24), askedSeq, speakers);
+}
+
+std::string GroupContextService::selectAndFormat(const std::vector<GroupMessageRecord> &messages,
+                                                 const RecallQueryPlan &plan, std::optional<std::int64_t> asked,
+                                                 std::vector<std::uint64_t> *speakers) const
+{
     const std::int64_t now = messages.back().timestamp;
 
     // 逐条打分：相关性 × 新近衰减（1h 内全分，6h 七折，更旧四折）
@@ -182,6 +217,8 @@ std::string GroupContextService::assemble(std::uint64_t groupId,
     scored.reserve(messages.size());
     for (const GroupMessageRecord &message : messages)
     {
+        if (message.seq == asked)
+            continue;
         const double relevance = scoreRecallText(plan, message.text);
         if (relevance < kRelevanceFloor)
             continue;
@@ -203,14 +240,25 @@ std::string GroupContextService::assemble(std::uint64_t groupId,
     for (const Scored &entry : scored)
         selected.insert(entry.record->seq);
 
-    // 必选集：水位线（最新N条）+ 信箱（最近N条提及她）+ 她的近期出站
-    for (std::size_t index = 0; index < kWatermarkCount && index < messages.size(); ++index)
-        selected.insert(messages[messages.size() - 1 - index].seq);
+    // 必选集：被 @ 的那一句 + 水位线（最新N条）+ 信箱（最近N条提及她）+ 她的近期出站
+    if (asked)
+        selected.insert(*asked);
+    {
+        std::size_t taken = 0;
+        for (auto it = messages.rbegin(); it != messages.rend() && taken < kWatermarkCount; ++it)
+        {
+            if (it->seq != asked)
+            {
+                selected.insert(it->seq);
+                ++taken;
+            }
+        }
+    }
     {
         std::size_t taken = 0;
         for (auto it = messages.rbegin(); it != messages.rend() && taken < kMailboxCount; ++it)
         {
-            if (it->mentionsBot && !it->isSelf)
+            if (it->mentionsBot && !it->isSelf && it->seq != asked)
             {
                 selected.insert(it->seq);
                 ++taken;

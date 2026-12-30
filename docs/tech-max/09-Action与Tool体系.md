@@ -36,7 +36,9 @@ struct ActionDescriptor {
     bool expose_as_tool = false;        // 元数据保留；实际注册与否由组合根决定
     bool requires_admin = false;
 };
-struct ActionContext { uint64_t user_id; int64_t user_message_id; std::string user_text; };
+struct ActionContext { uint64_t user_id; int64_t user_message_id; std::string user_text;
+                       std::string conversation_id; bool has_source_rows; int64_t borrowed_source_id;
+                       std::string model_name; CardNoteReach card_notes; };
 struct ActionResult {
     std::string content;                        // 回灌模型/命令的文本
     std::vector<OutboundMessage> outbound_messages;  // 直接出站的媒体（如图片）
@@ -235,7 +237,7 @@ ToolResult{
 `src/Action/PersonCardAction.h/.cpp`，名字常量 `KleinUpdatePersonCardToolName`。参数 `{slot, value, user?, index?}`，`slot`、`value` 必填：`slot` ∈ `wanted_name` / `my_name` / `name_for_me` / `note`；`value` 一行，留空 = 清掉；`user` 是那个人的 QQ 号，不填就是正在跟她说话的人（私聊对象 / @ 她的人；话题会话轮里没有这个人，必须填）；`index` 只对 note 有意义（1–5，不填就放进空位）。QQ 号、昵称、是不是部署者、建卡日期由程序给出，不在可写范围里——没有人能靠说一句话变成部署者。
 
 - 开放：私聊与群聊都开放、不要求管理员（`requires_admin=false`）；组合根也把它放进话题会话轮的注册表工具名单。`available()` = `PersonCards::enabled()`（记忆库可用且 `memory.enabled` 为真）。
-- 执行：`PersonCards::write` 当场写库并清掉这个人的缓存，下一次请求里的卡片就是新的；来源号：写的是说话人自己的卡时取这一轮的 `user_message_id`（删掉这一轮时一起撤回），写别人的卡时为 0（那个人删自己的对话不撤它），来源会话取 `context.conversation_id`（ADR-049），见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)；成功回“改好了，卡片现在是——<这个人在群聊里的那一行>”，失败回“没改：<原因>。”；`terminal=false`。护栏与上限见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)。
+- 执行：`PersonCards::write` 当场写库并清掉这个人的缓存，下一次请求里的卡片就是新的；来源号：写的是说话人自己的卡时取这一轮的 `user_message_id`（删掉这一轮时一起撤回），写别人的卡时为 0（那个人删自己的对话不撤它），这一轮没有自己的会话行时取借来的 `borrowed_source_id`（ADR-050），来源会话取 `context.conversation_id`（ADR-049），见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)；成功回“改好了，卡片现在是——<这个人在群聊里的那一行>”（按 `context.card_notes` 摆，ADR-050），失败回“没改：<原因>。”；`terminal=false`。护栏与上限见[卷14 附](14-长期记忆系统.md#附人物卡确定性加载的对方卡片adr-032)。
 - 没有使用规则：记不记、怎么叫由她定，描述只讲机制。
 
 ### 6.18 UpdateGroupCardTool `update_group_card`（ADR-036）
@@ -248,6 +250,15 @@ ToolResult{
 - 开放：只在群聊开放（`offeredIn` 只认 `ToolVenue::Group`），不要求管理员；`available()` = 已 `bind` 且群卡可用（记忆库可用且 `memory.enabled` 为真），否则工具表里没有它。组合根也把它放进话题会话轮的注册表工具名单。
 - 执行：写的是当前这个群——群号取 `ToolContext.shared_scope_id`，不由模型填；私聊里被调（模型臆造）回“这里是私聊，没有群卡。”。成功回“改好了，群卡现在是——<整张卡>”（清空后回“改好了，群卡现在是空的。”），失败回“没改：<原因>。”；参数解析失败回“错误：参数无效：…”。`terminal=false`：结果回灌后她照常写回复。护栏与上限见[卷14 附](14-长期记忆系统.md#附群卡关于一个群的事实adr-036)。
 - 没有使用规则（`usageGuidance` 为空）：记不记由她判断。
+
+### 6.19 ReadPersonCardTool `read_person_card`（ADR-050）
+
+`src/Tool/ReadPersonCardTool.h`（仅头文件，原生 Tool），名字常量 `KleinReadPersonCardToolName`。看一个人卡片上她记下的全部备注，包括“在场的人”那几行没自动摆出来的。参数只有 `user`（那个人的号码），不填就是说话人。
+
+- 注册：会话拆分打开时组合根才注册，关着时工具表里没有它。只在群聊开放（`offeredIn` 只认 `ToolVenue::Group`）；`available()` = `PersonCards::enabled()`。不在话题会话轮的注册表工具名单里。
+- 看得到谁：只认 `ToolContext::readable_cards`，由 `Message` 填成这一轮在场的人。不在里面的、`user` 写得不像号码的，都回“看不到这个人的卡片。”；写错时不拿说话人顶替，免得把一个人的事当成另一个人的。
+- 返回：“这张卡片上你记下的备注：”，之后每条一行 `第几条. [在哪记的] 备注`，称呼取自 `ToolContext::card_notes`；第几条就是 `update_person_card` 的 `index`。没有备注时回“这张卡片上没有你记下的备注。”。看到了就把这个人记进 `ToolResult::recalled.personCards`（ADR-039）。`terminal=false`。
+- 没有使用规则：要不要看由她定。
 
 ## 7. 工具 Schema 汇总表（发给模型的能力清单）
 
@@ -273,6 +284,7 @@ ToolResult{
 | reflect_now | group | false | 同上（ADR-030）；回想服务已接线 |
 | tidy_guidance | step | 只有 show 出方案时为 true | 同上（ADR-041）；回想服务已接线 |
 | update_person_card | slot + value + user + index | false | 所有人；长期记忆开着时开放，会话轮也开放（ADR-032） |
+| read_person_card | user | false | 所有人；会话拆分打开时才有、只在群聊开放、长期记忆开着时；只看得到在场的人（ADR-050） |
 | update_group_card | attribute + value | false | 所有人；只在群聊开放、长期记忆开着时，会话轮也开放（ADR-036） |
 
 ## 附：ToolContext.shared_scope_id（ADR-019，2026-10-28）
@@ -280,6 +292,12 @@ ToolResult{
 `ToolContext` 新增 `uint64_t shared_scope_id`（群聊=群号，私聊/无=0），由 `ChatService::reply` 从 `ConversationScope::sharedScopeId` 原样放入，`ChatService` 不解释其含义（仍不碰群/私聊概念）。图片三工具据此选择资产库（卷16 附）；其他工具忽略。
 
 `ToolContext::conversation_id`（ADR-047）是这次对话的会话标识，不透明文字，由调用工具循环的一方填；工具自己调模型时原样带给用量统计；`update_person_card` 用它记下卡片是在哪个会话里写的（ADR-049）。`ActionTool` 把它转进 `ActionContext::conversation_id`。
+
+`ToolContext::has_source_rows` 与 `borrowed_source_id`（ADR-050）：写进长期记忆时怎么记来源。为真时 `user_message_id` 就是说话人自己的行；为假时用借来的行号，它只排先后，不能拿去取原文或关联图片。`ActionTool` 一起转进 `ActionContext`。
+
+另有两个（ADR-050）：`model_name` 是这次回复实际用的模型，`get_current_model` 报它，命令里没有“这次回复”时报发令人选的；`user_images_by_id_only` 为真时图片工具只按编号去 `user_id` 的个人库里找。
+
+人物卡用的两个（ADR-050）：`readable_cards` 是看得到谁的卡片，空 = 谁的都看不到；`card_notes`（`src/Port/CardNoteReach.h`）是备注按来源怎么摆、怎么称呼，`ActionTool` 把它转进 `ActionContext`。都只由调用方给，工具参数里没有。
 
 ## 8. 本章文件清单
 
@@ -297,6 +315,7 @@ ToolResult{
 | `src/Action/ReflectAction.h/.cpp` | `reflect_now`：手动回想（ADR-030） |
 | `src/Action/ConsolidateAction.h/.cpp` | `tidy_guidance`：手动整理（ADR-041） |
 | `src/Action/PersonCardAction.h/.cpp` | `update_person_card`：写人物卡（ADR-032） |
+| `src/Tool/ReadPersonCardTool.h` | `read_person_card`：看一个人卡片上的全部备注（ADR-050） |
 | `src/Tool/UpdateGroupCardTool.h` | `update_group_card`：写群卡（只在群聊开放，ADR-036） |
 | `src/Port/UsageGuidance.h` | GuidanceScene / GuidanceContext |
 | `src/Tool/ImageToolGuidance.h` / `src/Action/WebToolGuidance.h` | 图片三工具、联网两工具的共用规则文本 |

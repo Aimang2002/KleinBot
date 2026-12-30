@@ -13,6 +13,7 @@
 #include "Port/MessageSenderPort.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,9 +50,11 @@ std::string textOf(const nlohmann::json &object, const char *key, const std::str
 std::uint64_t userOf(const nlohmann::json &object);
 void writeFile(const std::string &path, const std::string &text);
 
-// 场景的 group_card 与某个人的 notes：都走线上那套写卡规则，写不进去就抛 DumpError
+// 场景的 group_card 与某个人的 notes：都走线上那套写卡规则，写不进去就抛 DumpError。
+// notes 的一条可以是一句话，也可以是带 text 的对象；originOf 从那个对象看出它是在哪个会话里记的，不给 = 都算不知道
+using NoteOriginOf = std::function<std::string(const nlohmann::json &note, std::uint64_t person)>;
 void writeGroupCard(const nlohmann::json &scene, GroupCards &cards);
-void writePersonNotes(const nlohmann::json &person, PersonCards &cards);
+void writePersonNotes(const nlohmann::json &person, PersonCards &cards, const NoteOriginOf &originOf = {});
 
 nlohmann::json messagesJson(const ChatRequest &request);
 nlohmann::json toolsJson(const std::vector<std::string> &schemas);

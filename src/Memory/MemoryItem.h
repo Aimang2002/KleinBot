@@ -34,6 +34,14 @@ struct MemoryItem
     double relevance = 0.0;
 };
 
+// 某个主体的一项当前事实（人物卡、群卡的一格）
+struct SubjectSlot
+{
+    std::string predicate;
+    std::string value;
+    std::string origin; // 同 MemoryItem::origin
+};
+
 struct MemoryTurn
 {
     std::string user_text;
@@ -42,6 +50,13 @@ struct MemoryTurn
     int64_t source_end_id = 0;
     std::string origin;          // 同 MemoryItem::origin
     bool has_source_rows = true; // 同 MemoryItem::has_source_rows
+};
+
+// 同一件事有两种说法时，哪一种算现在的
+enum class CurrentValueRule
+{
+    LastWritten,  // 后写进来的
+    NewestSource, // 来源行号大的：早说的话晚写进来时，不改现在的值
 };
 
 struct MemoryMutation

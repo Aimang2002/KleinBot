@@ -65,15 +65,30 @@ std::string originTag(const RecallReach &reach, const std::string &origin)
     const std::string name = reach.nameFor(origin);
     return name.empty() ? std::string() : "｜来自：" + name;
 }
+
+// 条目下面附的原话。前后各多取的一行可能是别处说的，所以来源逐行标
+void writeEvidence(std::ostringstream &output, const std::vector<TimestampedMessage> &evidence,
+                   int64_t excludeConversationId, const RecallReach &reach)
+{
+    if (evidence.empty())
+        return;
+    output << "  原始对话证据：\n";
+    for (const auto &message : evidence)
+    {
+        if (message.id == excludeConversationId)
+            continue;
+        output << "  [" << message.role << originTag(reach, message.origin) << "] " << message.content << "\n";
+    }
+}
 }
 
 MemoryService::MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                              Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
                              EndpointChainProvider modelChain, LearningBacklog *backlog,
-                             ConversationIdOf conversationIdOf, WallClock clock, MemoryBatching batching)
+                             ConversationIdOf conversationIdOf, WallClock clock, MemoryHandling handling)
     : store(dbPath, std::move(clock)), conversationStore(conversationStore),
       extractor(dock, models, std::move(conversationIdOf)), config(config),
-      modelChain(std::move(modelChain)), backlog(backlog), batching(batching)
+      modelChain(std::move(modelChain)), backlog(backlog), handling(std::move(handling))
 {
     storeOpen = store.isOpen();
     if (storeOpen)
@@ -106,7 +121,7 @@ void MemoryService::enqueueTurn(uint64_t user_id, const std::string &userText,
     std::lock_guard<std::mutex> lock(queueMutex);
     if (stopping)
         return;
-    const std::string conversation = batching == MemoryBatching::PerConversation ? origin : std::string();
+    const std::string conversation = handling.batching == MemoryBatching::PerConversation ? origin : std::string();
     PendingBatch &batch = pending[user_id][BatchKey{conversation, hasSourceRows}];
     batch.hasSourceRows = hasSourceRows;
     batch.epoch = currentEpoch(user_id, hasSourceRows);
@@ -137,9 +152,6 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
     const std::size_t candidateLimit = effectiveLimit * 3;
     std::vector<MemoryItem> memories;
     std::vector<StructuredFactResult> facts;
-    // 原始对话行没有记来源，一律按“不知道来源”处理；附在条目下面的原始对话证据也是这些行
-    const std::string rawOrigin;
-    const bool rawVisible = reach.canSee(rawOrigin);
     // 长期记忆关着时只查原始对话（与启动时关闭的行为相同）
     // 别名展开（S3c，ADR-038）：查询提到某个主体的名字或别名时，补上它的其他叫法一起查（记忆与原始对话）
     std::vector<std::string> expanded = queries;
@@ -151,9 +163,8 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         facts = store.searchFacts(user_id, factQueries, candidateLimit, reach);
         memories = store.search(user_id, expanded, candidateLimit, reach);
     }
-    std::vector<TimestampedMessage> rawMessages;
-    if (rawVisible)
-        rawMessages = conversationStore.searchMany(user_id, expanded, candidateLimit, excludeConversationId);
+    const std::vector<TimestampedMessage> rawMessages =
+        conversationStore.searchMany(user_id, expanded, candidateLimit, excludeConversationId, reach);
 
     std::vector<RankedRecall> ranked;
     ranked.reserve(facts.size() + memories.size() + rawMessages.size());
@@ -204,14 +215,13 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
     std::ostringstream output;
     output << "按相关性排序的记忆与原始历史：\n";
     RecallTrace found; // 返回了哪些条目（S3d 可追溯）
-    const std::string rawTag = originTag(reach, rawOrigin);
     for (const auto &entry : ranked)
     {
         if (entry.kind == RecallKind::RawConversation)
         {
             const auto &message = rawMessages[entry.index];
             found.conversations.push_back(message.id);
-            output << "- [原始对话/" << message.role << rawTag << "] " << message.content << "\n";
+            output << "- [原始对话/" << message.role << originTag(reach, message.origin) << "] " << message.content << "\n";
             continue;
         }
 
@@ -230,20 +240,10 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
                 output << "]";
             }
             output << "\n";
-            std::vector<TimestampedMessage> evidence;
-            if (fact.has_source_rows && rawVisible)
-                evidence = conversationStore.loadByIdRange(
-                    user_id, fact.source_start_id, fact.source_end_id, 1);
-            if (!evidence.empty())
-            {
-                output << "  原始对话证据" << rawTag << "：\n";
-                for (const auto &message : evidence)
-                {
-                    if (message.id == excludeConversationId)
-                        continue;
-                    output << "  [" << message.role << "] " << message.content << "\n";
-                }
-            }
+            if (fact.has_source_rows)
+                writeEvidence(output, conversationStore.loadByIdRange(user_id, fact.source_start_id,
+                                                                      fact.source_end_id, 1, reach),
+                              excludeConversationId, reach);
             continue;
         }
 
@@ -251,20 +251,10 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         found.memories.push_back(memory.id);
         output << "- [长期记忆/" << memory.memory_type << originTag(reach, memory.origin) << "] "
                << memory.canonical_text << "\n";
-        std::vector<TimestampedMessage> evidence;
-        if (memory.has_source_rows && rawVisible)
-            evidence = conversationStore.loadByIdRange(
-                user_id, memory.source_start_id, memory.source_end_id, 1);
-        if (!evidence.empty())
-        {
-            output << "  原始对话证据" << rawTag << "：\n";
-            for (const auto &message : evidence)
-            {
-                if (message.id == excludeConversationId)
-                    continue;
-                output << "  [" << message.role << "] " << message.content << "\n";
-            }
-        }
+        if (memory.has_source_rows)
+            writeEvidence(output, conversationStore.loadByIdRange(user_id, memory.source_start_id,
+                                                                  memory.source_end_id, 1, reach),
+                          excludeConversationId, reach);
     }
     if (trace != nullptr)
         trace->merge(found);
@@ -411,7 +401,9 @@ void MemoryService::processBatch(uint64_t user_id, PendingBatch batch, const std
     std::string batchText;
     for (const MemoryTurn &turn : batch.turns)
         batchText += turn.user_text + "\n" + turn.assistant_text + "\n";
-    const ExtractionContext known = storeOpen ? store.extractionContext(user_id, batchText) : ExtractionContext{};
+    const RecallReach reach = handling.knownTo ? handling.knownTo(commonOrigin(batch.turns)) : RecallReach{};
+    const ExtractionContext known =
+        storeOpen ? store.extractionContext(user_id, batchText, reach) : ExtractionContext{};
     const ExtractionRequest request = extractor.buildRequest(user_id, batch.turns, known);
     const ExtractionOutcome outcome = send(user_id, request, modelName);
     if (outcome.status == ExtractionOutcome::Status::Cancelled)
@@ -462,10 +454,12 @@ void MemoryService::applyMutations(uint64_t user_id, const std::vector<MemoryMut
         if (isPersonCardPredicate(mutation.item.predicate) ||
             isPersonCardPredicate(mutation.item.memory_key))
             continue;
-        if (mutation.action == "delete")
-            store.deactivate(user_id, mutation.item.memory_key);
+        if (mutation.action != "delete")
+            store.upsert(mutation.item, handling.currentValue);
+        else if (handling.currentValue == CurrentValueRule::NewestSource)
+            store.deactivate(user_id, mutation.item.memory_key, mutation.item.source_start_id);
         else
-            store.upsert(mutation.item);
+            store.deactivate(user_id, mutation.item.memory_key);
     }
     if (!mutations.empty())
         LOG_INFO("长期记忆已更新，用户：" + std::to_string(user_id) +
@@ -535,7 +529,7 @@ bool MemoryService::isEpochCurrent(uint64_t user_id, uint64_t epoch, bool hasSou
     return currentEpoch(user_id, hasSourceRows) == epoch && !stopping;
 }
 
-std::vector<std::pair<std::string, std::string>> MemoryService::cardSlots(uint64_t user_id)
+std::vector<SubjectSlot> MemoryService::cardSlots(uint64_t user_id)
 {
     if (!storeOpen)
         return {};
@@ -543,18 +537,18 @@ std::vector<std::pair<std::string, std::string>> MemoryService::cardSlots(uint64
 }
 
 bool MemoryService::setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
-                                const std::string &canonicalText, int64_t sourceId, const std::string &origin)
+                                const std::string &canonicalText, int64_t sourceId, const std::string &origin,
+                                bool hasSourceRows)
 {
     if (!storeOpen)
         return false;
-    const bool ok = store.setCardSlot(user_id, predicate, value, canonicalText, sourceId, origin);
+    const bool ok = store.setCardSlot(user_id, predicate, value, canonicalText, sourceId, origin, hasSourceRows);
     ++cardGen;
     return ok;
 }
 
-std::vector<std::pair<std::string, std::string>> MemoryService::subjectSlots(uint64_t owner,
-                                                                             const std::string &subjectKey,
-                                                                             const std::string &predicatePrefix)
+std::vector<SubjectSlot> MemoryService::subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                     const std::string &predicatePrefix)
 {
     if (!storeOpen)
         return {};

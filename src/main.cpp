@@ -20,6 +20,7 @@
 #include "Configuration/ConfigLoader.h"
 #include "Configuration/ConfigTemplate.h"
 #include "Configuration/ModelReferenceCheck.h"
+#include "Message/ConversationReach.h"
 #include "Message/ConversationSplit.h"
 #include "Message/Message.h"
 #include "Log/Log.h"
@@ -87,6 +88,7 @@
 #include "Command/SearchSongsCommand.h"
 #include "Command/SetSoulCommand.h"
 #include "Command/SwitchModelCommand.h"
+#include "Tool/ReadPersonCardTool.h"
 #include "Tool/RecallConversationTool.h"
 #include "Action/WebSearchAction.h"
 #include "Action/WebFetchAction.h"
@@ -591,11 +593,11 @@ int main(int argc, char **argv)
 	LearningBacklog learningBacklog(dbPath);
 	// 记忆参数与开关都持活值：记忆库可用时后台线程常驻，memory.enabled 只决定收不收新的轮次、
 	// 召回查不查长期记忆（ADR-023 稳定外壳）
-	// 会话拆分的总开关（临时，见 Message/ConversationSplit.h）决定怎么攒批
-	const MemoryBatching memoryBatching =
-		kConversationSplitEnabled ? MemoryBatching::PerConversation : MemoryBatching::PerPerson;
+	// 会话拆分的总开关（临时，见 Message/ConversationSplit.h）只在这里读一次
+	const bool splitConversations = kConversationSplitEnabled;
 	MemoryService memoryService(dbPath, conversationStore, dock, models, liveSettings.memory, backgroundModels,
-	                            &learningBacklog, conversationIdOf, {}, memoryBatching);
+	                            &learningBacklog, conversationIdOf, {},
+	                            splitConversations ? splitMemoryHandling(onebot::conversationKindOf) : MemoryHandling{});
 	userSession.setMemoryService(&memoryService);
 	// 人物卡（ADR-032）：卡片存在长期记忆的事实表里（谓词前缀 card.），这里只是带缓存的读写与渲染。
 	// 长期记忆不可用或 memory.enabled 为假时什么都不加、写卡片工具不出现。先于注册表构造、后于它析构
@@ -604,8 +606,9 @@ int main(int argc, char **argv)
 			[&memoryService] { return memoryService.isEnabled(); },
 			[&memoryService](std::uint64_t userId) { return memoryService.cardSlots(userId); },
 			[&memoryService](std::uint64_t userId, const std::string &predicate, const std::string &value,
-							 const std::string &canonical, std::int64_t sourceId, const std::string &origin)
-			{ return memoryService.setCardSlot(userId, predicate, value, canonical, sourceId, origin); },
+							 const std::string &canonical, std::int64_t sourceId, const std::string &origin,
+							 bool hasSourceRows)
+			{ return memoryService.setCardSlot(userId, predicate, value, canonical, sourceId, origin, hasSourceRows); },
 			[&memoryService] { return memoryService.cardGeneration(); }},
 		liveSettings.bot);
 	UpdatePersonCardAction updatePersonCardAction(personCards);
@@ -749,6 +752,9 @@ int main(int argc, char **argv)
 	tools.registerTool(std::make_unique<ActionTool>(reflectAction));
 	tools.registerTool(std::make_unique<ActionTool>(consolidateAction));
 	tools.registerTool(std::make_unique<ActionTool>(updatePersonCardAction));
+	// 看卡片上没自动摆出来的备注（ADR-050）：拆分关着时备注全都摆着，用不着它
+	if (splitConversations)
+		tools.registerTool(std::make_unique<ReadPersonCardTool>(personCards));
 	std::string registeredTools;
 	for (const std::string &toolName : tools.registeredNames())
 	{
@@ -1070,10 +1076,11 @@ int main(int argc, char **argv)
 		commandRegistry, liveSettings.message,
 		liveSettings.affect, &typingIndicator, &perceptionChannel,
 		&groupContextService, &decisionRecorder, &groupImageAssets, &decisionPolicy,
-		&deployerFacts, &knowledgeLedger);
+		&deployerFacts, &knowledgeLedger, {}, splitConversations);
 	messageClass.setPersonCards(&personCards);
 	messageClass.setGroupCards(&groupCards);
 	messageClass.setConversationIdOf(conversationIdOf);
+	messageClass.setConversationKindOf(onebot::conversationKindOf);
 	// notice/request 事件路由（v2.4.1 T4）+ 好友申请通报（T6）：
 	// handler 在 worker 内执行（事件按 user_id 占 lane），生命周期由 main 作用域保证
 	FriendRequestNotifier friendRequestNotifier(

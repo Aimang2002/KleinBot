@@ -141,7 +141,7 @@ TEST(GroupCardTest, GroupsAreSeparateAndInvisibleToPeoplesMemory)
     // 人的记忆里看不到群卡；群卡也看不到人
     const auto aqing = harness.fixture.store.cardSlots(kAqing);
     ASSERT_EQ(aqing.size(), 1U);
-    EXPECT_EQ(aqing.front().second, "爱玩原神");
+    EXPECT_EQ(aqing.front().value, "爱玩原神");
     EXPECT_TRUE(harness.fixture.store.subjectSlots(kAqing, "group:" + std::to_string(kHonkai), "card.").empty());
     EXPECT_TRUE(harness.fixture.store.cardSlots(kGroupCardOwner).empty());
 

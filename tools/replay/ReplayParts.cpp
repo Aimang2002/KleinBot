@@ -68,7 +68,7 @@ void writeGroupCard(const json &scene, GroupCards &cards)
     }
 }
 
-void writePersonNotes(const json &person, PersonCards &cards)
+void writePersonNotes(const json &person, PersonCards &cards, const NoteOriginOf &originOf)
 {
     const std::uint64_t user = userOf(person);
     const auto notes = person.find("notes");
@@ -76,8 +76,9 @@ void writePersonNotes(const json &person, PersonCards &cards)
         return;
     for (const json &note : *notes)
     {
-        const PersonCards::WriteResult written =
-            cards.write(user, "note", note.is_string() ? note.get<std::string>() : std::string(), 0);
+        const std::string text = note.is_string() ? note.get<std::string>() : textOf(note, "text");
+        const std::string origin = note.is_object() && originOf ? originOf(note, user) : std::string();
+        const PersonCards::WriteResult written = cards.write(user, "note", text, 0, 0, origin);
         if (!written.ok)
             throw DumpError("人物卡写不进去：" + written.error);
     }

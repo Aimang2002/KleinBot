@@ -46,15 +46,20 @@ flowchart TD
 
 | 字段 | 含义 | `reply` 里用在哪 |
 | --- | --- | --- |
-| `id` | 会话标识，不透明 | 用量统计、`enqueueTurn` 的来源（ADR-049）、`ToolContext.conversation_id`、滚动摘要的杂务调用 |
+| `id` | 会话标识，不透明 | 两次 `appendMessage` 的来源（ADR-050）、用量统计、`enqueueTurn` 的来源（ADR-049）、`ToolContext.conversation_id`、滚动摘要的杂务调用 |
 | `speaker` | 谁在说话 | 工具场合与管理员校验、自动召回、`enqueueTurn`、`ToolContext.user_id` |
-| `historyOf` | 历史读写谁的 | 两次 `appendMessage`、`buildChatRequest` 的历史与锚点、`setContextDigest` |
-| `personaOf` | 人格与模型取谁的 | `buildChatRequest` 的人格与模型 |
+| `historyOf` | 历史读写谁的；空 = 不留历史（ADR-050） | 两次 `appendMessage`、`buildChatRequest` 的历史与锚点、`setContextDigest`；为空时这些与 `enqueueTurn` 都不做，当前这句直接放进请求 |
+| `personaOf` | 人格与模型取谁的；0 = 默认的 | `buildChatRequest` 的人格与模型 |
 | `sharedScopeId` | 共享作用域（ADR-019），0 = 没有 | 工具场合、`ToolContext.shared_scope_id`；以后由会话编号顶替（#60） |
+| `speakerImagesByIdOnly` | 说话人自己的图片只能按编号取，默认否（ADR-050） | `ToolContext.user_images_by_id_only` |
 | `automaticReach` | 自动召回够得着哪些来源、怎么称呼（ADR-049），默认不限 | `recallForMessage` |
 | `toolReach` | 召回工具的那一份，可以和上面不同 | `ToolContext.recall_reach` |
+| `readableCards` | 她用工具看得到谁的人物卡，默认谁的都看不到（ADR-050） | `ToolContext.readable_cards` |
+| `cardNotes` | 卡片上的备注按来源怎么摆、怎么称呼，默认全摆；`Message` 摆“在场的人”用同一份 | `ToolContext.card_notes` |
 
-现在私聊与群里被 @ 的三个人都填说话人自己。下文的 `user` 指的就是这一个人。
+现在私聊与群里被 @ 的三个人都填说话人自己。下文的 `user` 指的就是这一个人。会话拆分打开后群里被 @ 不留历史、人格取管理员的（[卷07](07-消息调度与路由.md)）。
+
+不留历史的一轮，`reply` 不送去提取长期记忆：她说没说出口只有调用方知道。`ChatReply::source_id` 带回借来的行号（`MemoryService::latestSourceId`），调用方确定之后调 `rememberTurn(scope, text, spoken, source_id)`。
 
 ## 2. 第 1–3 步：落库与请求包（ChatService.cpp:12–35）
 
@@ -170,7 +175,8 @@ struct ChatReply {
     std::optional<ReplyFailure> failure;       // 只有 Failed 时有值：ModelNotRegistered / ToolRoundsExhausted / ModelServiceError
     std::optional<ReplyNotice> notice;         // 只有 Spoke 时可能有值：Truncated / ContentFiltered
     std::vector<OutboundMessage> outbound_messages;  // 工具直接产生的媒体
-    int64_t user_message_id = 0;               // 本轮 user 行的 SQLite id（图片关联用）
+    int64_t user_message_id = 0;               // 本轮 user 行的 SQLite id（图片关联用）；没留历史时为 0
+    int64_t source_id = 0;                     // 记进长期记忆时的来源行号，没留历史时是借来的
     std::string checkDeviation;                // 结构核对的偏差（经历层 E1）
     RecallTrace recalled;                      // 自动召回真放进请求的条目（ADR-039）
     RecallTrace toolRecalled;                  // 她在工具里查到的条目（ADR-039）

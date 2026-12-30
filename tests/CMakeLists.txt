@@ -14,6 +14,7 @@ add_executable(kleinbot_tests
     ConfigWriterTests.cpp
     ContextDigestTests.cpp
     ConversationScopeTests.cpp
+    ConversationSplitTests.cpp
     CurlRequestControlTests.cpp
     DecisionPolicyTests.cpp
     DeliveryReceiptTests.cpp

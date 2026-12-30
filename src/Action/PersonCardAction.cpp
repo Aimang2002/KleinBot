@@ -89,16 +89,19 @@ ActionResult UpdatePersonCardAction::execute(const nlohmann::json &raw, const Ac
     const std::uint64_t target = user > 0 ? static_cast<std::uint64_t>(user) : context.user_id;
     const long long index = integerArgument(arguments, "index");
     // 来源号：写的是这一轮说话人自己的卡，记这一轮的会话行 id（删掉这一轮时一起撤回）；写别人的卡记 0
-    //（那一轮不在这个人的会话里，这个人删自己的对话不该撤掉它）。见 PersonCard.h 文件头
-    const std::int64_t sourceId =
-        context.user_id != 0 && target == context.user_id ? context.user_message_id : 0;
+    //（那一轮不在这个人的会话里，这个人删自己的对话不该撤掉它）。这一轮没有自己的会话行时用借来的行号，
+    // 它不随谁的回滚撤，写谁的卡都一样。见 PersonCard.h 文件头
+    std::int64_t sourceId = context.borrowed_source_id;
+    if (context.has_source_rows)
+        sourceId = context.user_id != 0 && target == context.user_id ? context.user_message_id : 0;
     const PersonCards::WriteResult result =
         cards.write(target, stringArgument(arguments, "slot"), stringArgument(arguments, "value"),
                     index < 0 ? 0 : static_cast<int>(std::min<long long>(index, 99)), sourceId,
-                    context.conversation_id);
+                    context.conversation_id, context.has_source_rows);
     if (!result.ok)
         return textResult("没改：" + result.error + "。");
+    // 改完的卡片和在场的人那几行按同一份规则摆：不自动摆的，也不从这里带出来
     const std::string line =
-        renderGroupLine(result.card, target, cards.isDeployer(target), "这个人");
+        renderGroupLine(result.card, target, cards.isDeployer(target), "这个人", context.card_notes);
     return textResult(line.empty() ? "改好了，这张卡片现在是空的。" : "改好了，卡片现在是——" + line);
 }

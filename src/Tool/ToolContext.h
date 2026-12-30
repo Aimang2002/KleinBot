@@ -1,15 +1,18 @@
 #ifndef TOOL_CONTEXT_H
 #define TOOL_CONTEXT_H
 
+#include "../Port/CardNoteReach.h"
 #include "../Port/RecallReach.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // 工具调用期上下文：承载每次调用才确定的信息（与工具实例无关）
 // 工具是全用户共享单例，user_id 每次对话都变，故走调用参数而非构造注入
 struct ToolContext
 {
     uint64_t user_id = 0;
+    // 这句话在会话历史里的行号；没写进历史时为 0
     int64_t user_message_id = 0;
     std::string user_text;
     // 共享上下文作用域（ADR-019）：群聊时为群号，私聊/无为 0。
@@ -20,6 +23,18 @@ struct ToolContext
     std::string conversation_id;
     // 召回类工具够得着哪些来源、怎么称呼它们。只由调用方给，工具参数里没有它
     RecallReach recall_reach;
+    // 这一轮写进长期记忆时怎么记来源（同 MemoryItem::has_source_rows）。真 = user_message_id 就是说话人自己的行；
+    // 假 = 没有自己的行，用 borrowed_source_id，它只用来排先后
+    bool has_source_rows = true;
+    int64_t borrowed_source_id = 0;
+    // 这次回复实际用的模型；空 = 调用方没给
+    std::string model_name;
+    // 真 = user_id 自己的图片只有给了编号才能取，不拿“最近一张”凑数
+    bool user_images_by_id_only = false;
+    // 看得到谁的卡片，不在里面的一律看不到。同 recall_reach，只由调用方给。它与召回查谁（user_id）是两回事
+    std::vector<uint64_t> readable_cards;
+    // 卡片上的备注按来源怎么摆、怎么称呼
+    CardNoteReach card_notes;
 };
 
 // 一次对话所在的场合（工具按 Tool::offeredIn 声明自己适用哪里）。

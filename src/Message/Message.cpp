@@ -20,6 +20,7 @@
 #include "../Application/ShadowDecision.h"
 #include "../utils/LocalDate.h"
 #include "Message.h"
+#include "ConversationReach.h"
 #include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
 #include "../Application/NonTextLabels.h"
@@ -61,6 +62,40 @@ std::string noticeText(ReplyNotice notice)
 	}
 	return {};
 }
+
+// 她这一轮说出口的话：有文字就是文字，用语音说的取原话，发了图只留一个标签
+std::string spokenWords(const ChatReply &reply, bool textWillSend)
+{
+	if (textWillSend)
+		return utils::trim(reply.text);
+	std::string words;
+	for (const OutboundMessage &outbound : reply.outbound_messages)
+	{
+		std::string part;
+		if (const auto *text = std::get_if<TextMessage>(&outbound))
+			part = text->content;
+		else if (const auto *voice = std::get_if<VoiceMessage>(&outbound))
+			part = voice->transcript;
+		else if (std::holds_alternative<ImageMessage>(outbound))
+			part = "[图片]";
+		if (!part.empty())
+			words += (words.empty() ? "" : "\n") + part;
+	}
+	return words;
+}
+
+// 那一刻离现在几天，按本地日历日算
+std::string dayText(std::time_t then, std::time_t now)
+{
+	constexpr std::time_t kSecondsPerDay = 86400;
+	// 加半天再除：夏令时那两天的零点相隔不是整 24 小时
+	const std::time_t days = (localDayStart(now) - localDayStart(then) + kSecondsPerDay / 2) / kSecondsPerDay;
+	if (days <= 0)
+		return "今天";
+	return days == 1 ? "昨天" : std::to_string(days) + " 天前";
+}
+
+const char *const kOwnConversationCommandInGroup = "这条命令动的是你和我的私聊，在群里不执行。私聊我再发一次就行。";
 } // namespace
 
 Message::Message(UserSessionService &userSession, ChatService &chatService,
@@ -73,14 +108,16 @@ Message::Message(UserSessionService &userSession, ChatService &chatService,
                  ImageAssetStore *sharedAssets,
                  affect::DecisionPolicy *decisionPolicy,
                  const affect::DeployerFacts *deployerFacts,
-                 affect::KnowledgeLedger *knowledgeLedger, WallClock clock)
+                 affect::KnowledgeLedger *knowledgeLedger, WallClock clock,
+                 bool splitConversations)
     : userSession(userSession), chatService(chatService), sender(sender),
       imageAssetStore(imageAssetStore), registry(registry),
       options(options),
       typingIndicator(typingIndicator), perception(perception),
       groupContext(groupContext), decisionRecorder(decisionRecorder), sharedAssets(sharedAssets),
       decisionPolicy(decisionPolicy), affectOptions(affectOptions), deployerFacts(deployerFacts),
-      knowledgeLedger(knowledgeLedger), clock(orSystemClock(std::move(clock)))
+      knowledgeLedger(knowledgeLedger), clock(orSystemClock(std::move(clock))),
+      splitConversations(splitConversations)
 {
 }
 
@@ -98,6 +135,45 @@ bool Message::isCommand(const InboundMessage &data) const
 	return data.post_type == "message" && this->registry.matches(data.plain_text);
 }
 
+ConversationScope Message::scopeFor(const InboundMessage &data, const std::vector<std::uint64_t> &present) const
+{
+	const bool isGroup = data.message_type == "group";
+	ConversationScope scope;
+	scope.id = isGroup ? conversationIdOf(ConversationKind::Multi, data.group_id)
+					   : conversationIdOf(ConversationKind::Direct, data.user_id);
+	scope.speaker = data.user_id;
+	scope.historyOf = data.user_id;
+	scope.personaOf = data.user_id;
+	// 共享作用域（ADR-019）：群聊传群号，图片类工具据此先查群资产库
+	scope.sharedScopeId = isGroup ? data.group_id : 0;
+	// 两份召回范围默认不限：全部可见、不加称呼
+	if (!isGroup || !splitConversations)
+		return scope;
+
+	// 群自己的边界（ADR-050）：背景是群缓冲，提问者的个人会话不读也不写。人格与她在群里主动开口时
+	// 同一份（管理员那份），没配管理员时是 0，即默认的
+	scope.historyOf.reset();
+	scope.personaOf = options.get()->bot.managerId;
+	scope.speakerImagesByIdOnly = true;
+	scope.automaticReach = automaticReachInGroup(conversationKindOf, scope.id);
+	scope.toolReach = toolReachInGroup(conversationKindOf, scope.id);
+	scope.readableCards = present;
+	scope.cardNotes = cardNotesInGroup(conversationKindOf, scope.id);
+	return scope;
+}
+
+std::string Message::privateChatFact(const InboundMessage &data) const
+{
+	const std::optional<std::time_t> last =
+		userSession.lastMessageTime(data.user_id, conversationIdOf(ConversationKind::Direct, data.user_id));
+	if (!last)
+		return {};
+	std::string name = !data.card.empty() ? data.card : data.nickname;
+	if (name.empty())
+		name = "对方";
+	return "你和 " + name + " 私聊过，最近一次是" + dayText(*last, clock()) + "。";
+}
+
 void Message::handleMessage(const InboundMessage &current_data, const std::string &burstNote)
 {
 	Intent intent = classify(current_data);
@@ -111,6 +187,12 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 	// 文本消息先走命令匹配
 	if (intent == Intent::Chat)
 	{
+		if (splitConversations && current_data.message_type == "group" &&
+			this->registry.changesOwnConversation(current_data.plain_text))
+		{
+			dispatch(current_data, TextMessage{kOwnConversationCommandInGroup}, true, {}, false);
+			return;
+		}
 		CommandContext ctx{current_data.user_id, current_data.group_id, current_data.message_type, current_data};
 		// 命令匹配用 plain_text：群聊 raw_message 带 [CQ:at,...] 前缀，精确匹配永远失败
 		auto rs = this->registry.execute(current_data.plain_text, ctx);
@@ -132,6 +214,9 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		std::string inboundAssetId;
 		std::optional<ChatImageContent> currentImage;
 		const bool isGroup = current_data.message_type == "group";
+		const std::string triggerMessageId = !current_data.message_id_raw.empty()
+			? current_data.message_id_raw
+			: std::to_string(current_data.message_id);
 		if (!current_data.message_data_url.empty())
 		{
 			std::optional<ImageAsset> asset;
@@ -196,11 +281,21 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			if (this->groupContext != nullptr)
 				this->groupContext->onAtActivated(current_data.group_id, current_data.plain_text);
 
-			if (this->groupContext != nullptr)
-				requestContext = this->groupContext->assemble(current_data.group_id,
-					current_data.plain_text, &presentPeople);
-			if (requestContext.empty() && this->perception != nullptr)
-				requestContext = this->perception->topicNoteFor(current_data.group_id);
+			if (splitConversations)
+			{
+				// 没有个人历史兜着，背景要更全：没有检索词时也带最近几条，不退回一行热词
+				if (this->groupContext != nullptr)
+					requestContext = this->groupContext->assembleAround(current_data.group_id,
+						{triggerMessageId, current_data.plain_text}, &presentPeople);
+			}
+			else
+			{
+				if (this->groupContext != nullptr)
+					requestContext = this->groupContext->assemble(current_data.group_id,
+						current_data.plain_text, &presentPeople);
+				if (requestContext.empty() && this->perception != nullptr)
+					requestContext = this->perception->topicNoteFor(current_data.group_id);
+			}
 		}
 
 		// 上下文对所有用户开放（2026-09-19 缺陷修正）：每句都写入会话并进长期记忆，
@@ -265,6 +360,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 与它一致的群友原文，所以不给（peerTexts 为空 = 不带说话方式），请求与没有说话方式时相同
 		if (isGroup && current_data.user_id != 0)
 			presentPeople.push_back(current_data.user_id);
+		const ConversationScope scope = scopeFor(current_data, presentPeople);
 		const affect::KnowledgeCard knowledge = isGroup
 			? affect::knowledgeCardFor(affectNow->enabled, this->knowledgeLedger,
 				{current_data.group_id, presentPeople},
@@ -298,19 +394,23 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 				for (const auto &[id, nickname] :
 					 this->groupContext->nicknamesOf(current_data.group_id, presentPeople))
 					people.push_back({id, nickname});
-			peopleLines = this->personCards->groupLines(people, &recallBefore.personCards);
+			peopleLines = this->personCards->groupLines(people, &recallBefore.personCards, scope.cardNotes);
 			const std::string section = PersonCards::groupSection(peopleLines);
 			if (!section.empty())
 				tailNote += (tailNote.empty() ? "" : "\n") + section;
+		}
+		// 她看不到私聊的内容，但知道有没有私聊过：要不要去翻由她自己想（ADR-050）
+		if (isGroup && splitConversations)
+		{
+			const std::string fact = privateChatFact(current_data);
+			if (!fact.empty())
+				tailNote += (tailNote.empty() ? "" : "\n") + fact;
 		}
 		if (!knowledge.replySection.empty())
 		{
 			tailNote += (tailNote.empty() ? "" : "\n") + knowledge.replySection;
 			recallBefore.knowledge = knowledge.replyIds;
 		}
-		const std::string triggerMessageId = !current_data.message_id_raw.empty()
-			? current_data.message_id_raw
-			: std::to_string(current_data.message_id);
 		// judge 只看内存材料：群背景 + 触发句；card 只含派生字段
 		const auto atCard = [&]()
 		{
@@ -380,18 +480,6 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 私聊 LLM 调用前触发"正在输入"（能力位门控在 TypingIndicator 内部，fire-and-forget）
 		if (typingIndicator != nullptr && current_data.message_type != "group")
 			typingIndicator->begin(current_data.user_id);
-		// 这次回复的边界：历史、人格各取谁的只在这里定。现在群聊与私聊一样，都取说话人自己的
-		ConversationScope scope;
-		scope.id = isGroup ? conversationIdOf(ConversationKind::Multi, current_data.group_id)
-						   : conversationIdOf(ConversationKind::Direct, current_data.user_id);
-		scope.speaker = current_data.user_id;
-		scope.historyOf = current_data.user_id;
-		scope.personaOf = current_data.user_id;
-		// 共享作用域（ADR-019）：群聊传群号，图片类工具据此先查群资产库
-		scope.sharedScopeId = isGroup ? current_data.group_id : 0;
-		// 两份召回范围现在都不限：全部可见、不加称呼
-		scope.automaticReach = RecallReach{};
-		scope.toolReach = RecallReach{};
 		ChatReply chatReply = this->chatService.reply(
 			scope, conversationText, std::move(currentImage), situationNote, requestContext,
 			enforcedPolicy ? &constraints : nullptr, tailNote,
@@ -448,6 +536,13 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			if (isGroup && this->groupContext != nullptr &&
 				(textWillSend || !chatReply.outbound_messages.empty()))
 				this->groupContext->onAtAnswered(current_data.group_id);
+			// 没留历史的一轮，她真的说出口了才送去提取长期记忆（[不回应]、出错、没给内容、核对没过的都不送）
+			if (!scope.historyOf && programError.empty())
+			{
+				const std::string spoken = spokenWords(chatReply, textWillSend);
+				if (!spoken.empty())
+					this->chatService.rememberTurn(scope, conversationText, spoken, chatReply.source_id);
+			}
 			if (!inboundAssetId.empty())
 				this->imageAssetStore.attachToConversation(current_data.user_id, inboundAssetId,
 					chatReply.user_message_id);
