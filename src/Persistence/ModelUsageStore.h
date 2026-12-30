@@ -18,18 +18,15 @@
 #include <string>
 #include <vector>
 
-// 一段日期内某个标签（或某个模型、某一天）的合计
+// 某一天或某个标签的合计
 struct ModelUsageTotal
 {
-    std::string name; // 标签、模型名或日期，看按什么合计；标签为空 = 调用方没标
+    std::string name; // 日期或标签，看按什么合计；标签为空 = 调用方没标
     std::int64_t calls = 0;
     std::int64_t failures = 0;
     std::int64_t input_tokens = 0;
     std::int64_t cached_input_tokens = 0; // 含在 input_tokens 里
     std::int64_t output_tokens = 0;
-    // 上面的输入与命中里，标签在调用方所给名单里的那部分；没给名单就是 0
-    std::int64_t selected_input_tokens = 0;
-    std::int64_t selected_cached_input_tokens = 0;
 };
 
 class ModelUsageStore final : public ModelUsageReporter
@@ -49,15 +46,10 @@ public:
     // 两张表一起记，要么都记上，要么都不记
     void report(const ModelUsage &usage) override;
 
-    // 首尾两天都算在内，日期写成 YYYY-MM-DD；按输入量从多到少。
-    // selectedLabels：另外单独合计哪些标签（整串相等才算），为什么选它们由调用方定
-    std::vector<ModelUsageTotal> totalsByLabel(const std::string &firstDate, const std::string &lastDate,
-                                               const std::vector<std::string> &selectedLabels = {});
-    std::vector<ModelUsageTotal> totalsByModel(const std::string &firstDate, const std::string &lastDate,
-                                               const std::vector<std::string> &selectedLabels = {});
-    // 按日期从早到晚；没有记录的日子不在里面
+    // 这些标签每天的合计，标签整串相等才算；为什么选它们由调用方定。
+    // 首尾两天都算在内，日期写成 YYYY-MM-DD。按日期从早到晚，没有记录的日子不在里面
     std::vector<ModelUsageTotal> totalsByDate(const std::string &firstDate, const std::string &lastDate,
-                                              const std::vector<std::string> &selectedLabels = {});
+                                              const std::vector<std::string> &labels);
 
     // 一个会话在 [from, until) 里按标签的合计。只能一次问一个会话、一段时间，返回里也不带会话标识：
     // 谁能问哪个会话由调用方用代码定死，这里不给“全部会话”的查法。标识为空时一律返回空
@@ -72,9 +64,6 @@ private:
     bool execute(const char *sql);
     bool addToDay(const ModelUsage &usage, const std::string &localDate);
     bool addCall(const ModelUsage &usage, std::int64_t calledAt);
-    std::vector<ModelUsageTotal> readTotals(const std::string &nameColumn, const std::string &order,
-                                            const std::string &firstDate, const std::string &lastDate,
-                                            const std::vector<std::string> &selectedLabels);
 
     sqlite3 *db = nullptr;
     std::mutex dbMutex;

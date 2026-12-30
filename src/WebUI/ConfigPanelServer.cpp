@@ -396,44 +396,17 @@ std::string dateBefore(std::time_t now, int daysAgo)
     return localDateIsoOf(noon - daysAgo * kDaySeconds);
 }
 
-// nameKey：这一行的名字放在哪个键下（用途与模型是 name，日期是 date）。
-// conversation_ 开头的两项是其中正常对话的部分，页面用它们算命中率
-json usageRow(const char *nameKey, const ModelUsageTotal &total)
+json usageTokens(const ModelUsageTotal &total)
 {
-    return {{nameKey, total.name},
-            {"calls", total.calls},
-            {"failures", total.failures},
-            {"input_tokens", total.input_tokens},
-            {"cached_input_tokens", total.cached_input_tokens},
-            {"output_tokens", total.output_tokens},
-            {"conversation_input_tokens", total.selected_input_tokens},
-            {"conversation_cached_input_tokens", total.selected_cached_input_tokens}};
+    return {{"input_tokens", total.input_tokens}, {"cached_input_tokens", total.cached_input_tokens}};
 }
 
-json usageRows(const std::vector<ModelUsageTotal> &totals)
-{
-    json rows = json::array();
-    for (const ModelUsageTotal &total : totals)
-        rows.push_back(usageRow("name", total));
-    return rows;
-}
-
-// 最近 days 天每天一行，从早到晚；没有记录的日子补 0，画趋势时才不会漏掉
-json usageRowsByDate(const std::vector<ModelUsageTotal> &recorded, std::time_t now, int days)
+std::map<std::string, ModelUsageTotal> usageByDate(const std::vector<ModelUsageTotal> &totals)
 {
     std::map<std::string, ModelUsageTotal> byDate;
-    for (const ModelUsageTotal &total : recorded)
+    for (const ModelUsageTotal &total : totals)
         byDate[total.name] = total;
-
-    json rows = json::array();
-    for (int daysAgo = days - 1; daysAgo >= 0; --daysAgo)
-    {
-        const std::string date = dateBefore(now, daysAgo);
-        ModelUsageTotal &total = byDate[date];
-        total.name = date;
-        rows.push_back(usageRow("date", total));
-    }
-    return rows;
+    return byDate;
 }
 }
 
@@ -627,8 +600,8 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         response.set_content(json({{"effects", effects}}).dump(), "application/json");
     });
 
-    // 模型用量：最近 days 天（默认 7，1–365，含今天）每天、按用途、按模型的合计。只读按天累加的那张表，
-    // 没有会话标识
+    // 缓存命中率：最近 days 天（默认 7，1–365，含今天）每天私聊、群聊各自的输入与命中。
+    // 后台工作的用量不返回；只读按天累加的那张表，没有会话标识
     server->Get("/api/usage", [usage](const httplib::Request &request, httplib::Response &response) {
         const std::optional<int> days = usageDaysOf(request);
         if (!days)
@@ -647,14 +620,19 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         const std::time_t now = std::time(nullptr);
         const std::string firstDate = dateBefore(now, *days - 1);
         const std::string lastDate = dateBefore(now, 0);
-        const std::vector<std::string> conversation = conversationUsageLabels();
-        const json body = {{"days", *days},
-                           {"first_date", firstDate},
-                           {"last_date", lastDate},
-                           {"by_date",
-                            usageRowsByDate(usage->totalsByDate(firstDate, lastDate, conversation), now, *days)},
-                           {"by_label", usageRows(usage->totalsByLabel(firstDate, lastDate, conversation))},
-                           {"by_model", usageRows(usage->totalsByModel(firstDate, lastDate, conversation))}};
+        auto privateChat = usageByDate(usage->totalsByDate(firstDate, lastDate, privateChatUsageLabels()));
+        auto groupChat = usageByDate(usage->totalsByDate(firstDate, lastDate, groupChatUsageLabels()));
+
+        json daily = json::array();
+        for (int daysAgo = *days - 1; daysAgo >= 0; --daysAgo)
+        {
+            // 没有记录的日子在这里取到的是全 0 的一份，页面不用自己找缺了哪天
+            const std::string date = dateBefore(now, daysAgo);
+            daily.push_back({{"date", date},
+                             {"private", usageTokens(privateChat[date])},
+                             {"group", usageTokens(groupChat[date])}});
+        }
+        const json body = {{"first_date", firstDate}, {"last_date", lastDate}, {"days", daily}};
         response.set_content(body.dump(), "application/json");
     });
 

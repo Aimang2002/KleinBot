@@ -1353,7 +1353,7 @@ GPT-SoVITS 是独立能力路径，不等同于通用聊天模型：
 
 ### 13.5 用量与用途标签（ADR-047）
 
-`Dock` 是全部模型调用的唯一出口，每次调用结束后经 `Port/ModelUsageReporter.h` 报一次用量，取消的不报。用途标签与会话标识由调用方给（`ChatRequest` 的 `usage_label`、`conversation_id`，或 `RequestVision` / `RequestDraw` 的可选参数），对 `Dock`、端口和存储来说都只是一段不透明的文字：不解释、不列枚举、不交给适配器，所以请求体里没有它们。哪些标签算正常对话只写在 `Port/UsageLabels.h`，起这几个标签的调用方与面板接口都引用它。会话标识的写法只在平台边缘（`onebot::conversationId`），组合根把写好的标识或 `ConversationIdOf`（`Port/Conversation.h`）交给需要的模块。哪个调用点给什么见[卷 11 §3.3](tech-max/11-模型调用层.md)。统计是旁路，出任何错都不影响调用。
+`Dock` 是全部模型调用的唯一出口，每次调用结束后经 `Port/ModelUsageReporter.h` 报一次用量，取消的不报。用途标签与会话标识由调用方给（`ChatRequest` 的 `usage_label`、`conversation_id`，或 `RequestVision` / `RequestDraw` 的可选参数），对 `Dock`、端口和存储来说都只是一段不透明的文字：不解释、不列枚举、不交给适配器，所以请求体里没有它们。哪些标签算私聊、哪些算群聊只写在 `Port/UsageLabels.h`，起这几个标签的调用方与面板接口都引用它。会话标识的写法只在平台边缘（`onebot::conversationId`），组合根把写好的标识或 `ConversationIdOf`（`Port/Conversation.h`）交给需要的模块。哪个调用点给什么见[卷 11 §3.3](tech-max/11-模型调用层.md)。统计是旁路，出任何错都不影响调用。
 
 ## 14. 视觉、图片、语音和音乐
 
@@ -1497,7 +1497,7 @@ Token 和 API key 接受 `{"literal": "..."}` 或 `{"from_env": "ENV_NAME"}`。�
 
 密钥边界：`maskSecrets` 按键名（`api_key` / `access_token` / `secret`）递归掩码，浏览器端永远拿不到明文和 secret 的原始结构；面板对密钥字段提供“留空保持原值”语义。鉴权复用 `BearerAuth`（常数时间比较），`/api/*` 统一要求 `webui.access_token`，面板页本身不含数据可匿名下发。`webui.enabled` 且令牌缺失时加载器发 FeatureDisabled 诊断并关闭面板；绑定非回环地址发 Warning/Security 诊断。
 
-“概况”组的“模型用量”页只读，数据来自 `GET /api/usage?days=N`（默认 7，1–365，含今天；写得不对返回 400，用量库没打开返回 503）：每天（没有记录的日子补 0）、按用途、按模型的合计，取自按天累加的 `model_usage`，不带会话标识。每一行另给正常对话部分的输入与命中（`conversation_input_tokens`、`conversation_cached_input_tokens`）：接口把 `Port/UsageLabels.h` 的名单交给 `ModelUsageStore` 合计，页面只做加法和除法。页面从上到下是四个总数、每天的输入与命中（堆叠柱）、每天的命中率（折线）、按用途与按模型（横条，末端写命中率）、两张明细表；命中率与命中量只算正常对话，没有对话时写“—”，折线在那天断开、整段都没有就不画；输入总量与调用次数算全部，柱与条分成对话命中、对话未命中、后台工作三段；时段超过 90 天时按 7 天合并，只有 1 天时不画趋势。图是页面脚本手写的 SVG，没有外部库，宽度变了就重画。鉴权与其他 `/api/*` 相同。
+“概况”组的“缓存命中率”页只读，数据来自 `GET /api/usage?days=N`（默认 7，1–365，含今天；写得不对返回 400，用量库没打开返回 503）：时段的首尾日期，和每一天私聊、群聊各自的输入与命中（没有记录的日子补 0），取自按天累加的 `model_usage`，不带会话标识。哪些标签算私聊、哪些算群聊只写在 `Port/UsageLabels.h`：私聊回复算私聊，群聊回复与话题会话算群聊，“后续”跟着各自的标签；接口把名单交给 `ModelUsageStore` 合计，其余标签都是后台工作，照常入库但不返回，页面不认识标签，只做加法和除法。页面是私聊、群聊两张卡片，时段可选今天、7 天、30 天：上面是命中与未命中两段的环，中间写命中率，没有对话时写“—”；下面是每天一根堆叠柱，只看今天时不画，整段都没有对话时换成一句话。图是页面脚本手写的 SVG，没有外部库，宽度变了就重画。鉴权与其他 `/api/*` 相同。
 
 接口契约：`GET /api/config` 返回掩码后的完整配置 JSON；`POST /api/config` 提交完整候选文档，写盘前先用 `Configuration/ModelReferenceCheck` 对照当前注册表的模型名：只有本次改动了的硬引用（对比当前快照同一键的旧值）返回 422，值没变、原本就失效的降为 Warning，注册表一个模型都没有时全部降为 Warning、不拒绝，软引用进 `warnings[]`；随后校验失败（含上述 Type 诊断）返回 422 与诊断数组（severity/path/message，path 可映射到表单字段；`category` 与 `modelReference` 标记一并下发，面板据此挑出模型引用提示），成功时这批提示另记一条日志（有 Error 记 ERROR，否则 WARNING）；成功返回 reload 的 diff 列表、影响等级计数和诊断。两条保存路径（`POST /api/config` 与 `POST /api/models`）共用一把 `saveMutex`，检查、写盘、重载整段串行；保存成功时若 `warnings[]` 里有 `modelReference=true` 的提示，面板另弹一条通知（含配置键与说明，不自动消失、手动关闭），不再静默丢失。前端另有两道：数组文本框 JSON 解析失败时标红并回传渲染时的原值（不产出 null），`saveConfig` 见到标红字段即在横幅列出并中止、不发请求。`bot.aliases` 是单个名字字符串（2026-11-08 起，旧数组形态读取时取第一项并告警），走普通文本框。模型注册表走独立接口：`GET /api/models` 返回注册表路径、文件是否存在与掩码后的注册表（文件缺失时返回空骨架）；`POST /api/models` 提交候选注册表，经结构校验（Models 数组、模型名非空且全局唯一、端点非空、APIStandard ∈ {OpenAI, Anthropic}）后，再用新表里的全部模型名对照当前生效配置的引用：只有本次保存弄坏的硬引用（保存前在进程内注册表、保存后不在）返回 422、不写盘也不重载；保存前就已失效的硬引用降为 Warning 照常保存（消息说明本次保存没有修复它），软引用也并入响应的 `warnings`；新表模型名由 `registryModelNames` 取（与 `ModelRegistry::reload` 共用同一规则：有条目 `ModelName` 数组就只读它、否则读 `name`）；通过后原子写回，随后调用 `ModelRegistry::reload()` 热重载进程内副本并响应 `hotReloaded`（写盘成功但重载失败时为 `false`，旧表继续服务，需重启恢复）。另有面板代理的 `POST /api/models/available`：入参 `{api_endpoint, APIStandard, index?, api_key?}`，密钥明文优先、掩码/缺省时按 `index` 从已存注册表回退；`ModelCatalog::deriveModelsUrl` 从对话端点推导列表地址（去结尾 `/chat/completions` 或 `/messages` 拼 `/models`），curl 短超时外呼（仅 http/https、限响应大小），上游失败 502 带原因，成功返回去重排序的 `{models[]}`——该接口只读端点、不写任何文件。`POST /api/models/check-vision` 同理代理视觉探测：向指定模型发 1x1 图片多模态请求，响应分类为 `vision`/`no-vision`/`unknown` 三态（失败不算"不支持"，`detail` 带原因），恒 200 返回。`webui` 节自身四个字段在规则表中均为 `restart()`。保存成功后的重载经注入的 `ConfigReloader`（与 `#刷新配置文件` 同一入口，面板只持 `ConfigSnapshotStore` 的 const 引用）。`GET /api/config/effects`（2026-11-15 L2.e）按产品规则表逐键返回生效方式 `{"effects": {路径: "applies" | "restart"}}`，面板先取它再渲染：字段说明末尾写“保存后立即生效”或“需重启生效”，分区里的键一致时分区说明补一句；页面里的说明表不再手写生效方式（`ConfigPanelServerTests` 机检“重启”“生效”不出现在说明表里、`FIELD_HINTS` 的路径都对得上规则表）。保存后的通知按 `counts` 写“N 项已生效，M 项需重启后生效”，与规则表同源；重载失败时写“尚未生效”。旧配置里残留的 `chat.top_p` 面板不显示（`HIDDEN_KEYS`），保存后随收集从文件里消失。
 
@@ -1589,7 +1589,7 @@ KleinBot/
 - 有意保留的例外：主动消息里声明了 `logText` 的来源（目前只有自检提醒，正文是程序写的故障说明，ADR-043）；供应商返回的报错说明（经 `HealthAggregator::sanitizeDetail` 抹掉疑似密钥、截到 200 字，排查模型故障要靠它）；`LOG_DEBUG` 里的模型往返原文（只在 `DEBUG` 宏下编译，生产环境不要用 DEBUG 构建）。
 - `tests/log_privacy_test.py` 机检（ctest `LogPrivacyPython`）：`src/` 里不直接写标准输出，日志里不直接拼已知装原文或令牌的字段与异常的 `what()`，放行的地方逐条写理由。它只看语句的写法，先存进别的变量再拼进日志的查不出来，要靠评审。
 
-当前没有结构化 trace ID、请求耗时指标、队列长度指标、模型费用指标或健康检查接口。模型用量有按天的累计与 14 天的按次明细（§10.9），面板的“模型用量”页可看总体；不折算费用。
+当前没有结构化 trace ID、请求耗时指标、队列长度指标、模型费用指标或健康检查接口。模型用量有按天的累计与 14 天的按次明细（§10.9），面板的“缓存命中率”页只看私聊与群聊的输入和命中；不折算费用。
 
 ## 18. 安全和数据边界
 

@@ -50,31 +50,23 @@ constexpr const char *kAddCall =
     "(called_at, conversation_id, model, label, ok, input_tokens, cached_input_tokens, output_tokens) "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
 
-constexpr const char *kLargestInputFirst = "SUM(input_tokens) DESC, SUM(calls) DESC, ";
-
-constexpr int kFirstSelectedLabelParameter = 3; // ?1、?2 是首尾两天
-
-// 按 nameColumn 合计。名单里有几个标签就留几个参数；名单为空时 IN () 恒为假，那两列是 0
-std::string totalsSql(const std::string &nameColumn, const std::string &order, std::size_t selectedLabelCount)
+// 名单里有几个标签就留几个参数；名单为空时 IN () 恒为假，什么也查不到
+std::string totalsByDateSql(std::size_t labelCount)
 {
     std::string parameters;
-    for (std::size_t index = 0; index < selectedLabelCount; ++index)
-        parameters += (index == 0 ? "?" : ",?") + std::to_string(kFirstSelectedLabelParameter + index);
-    const std::string ifSelected = "SUM(CASE WHEN label IN (" + parameters + ") THEN ";
-
-    return "SELECT " + nameColumn +
-           ", SUM(calls), SUM(failures), SUM(input_tokens), SUM(cached_input_tokens), SUM(output_tokens), " +
-           ifSelected + "input_tokens ELSE 0 END), " + ifSelected + "cached_input_tokens ELSE 0 END) " +
-           "FROM model_usage WHERE local_date BETWEEN ?1 AND ?2 "
-           "GROUP BY " + nameColumn + " ORDER BY " + order + ";";
+    for (std::size_t index = 0; index < labelCount; ++index)
+        parameters += index == 0 ? "?" : ",?";
+    return "SELECT local_date, SUM(calls), SUM(failures), SUM(input_tokens), SUM(cached_input_tokens),"
+           " SUM(output_tokens) FROM model_usage WHERE local_date BETWEEN ? AND ? AND label IN (" +
+           parameters + ") GROUP BY local_date ORDER BY local_date;";
 }
 
 constexpr const char *kConversationTotals =
-    "SELECT label, COUNT(*), SUM(ok=0), SUM(input_tokens), SUM(cached_input_tokens), SUM(output_tokens), 0, 0 "
+    "SELECT label, COUNT(*), SUM(ok=0), SUM(input_tokens), SUM(cached_input_tokens), SUM(output_tokens) "
     "FROM model_calls WHERE conversation_id=? AND called_at>=? AND called_at<? "
     "GROUP BY label ORDER BY SUM(input_tokens) DESC, COUNT(*) DESC, label;";
 
-// 八列：名字、次数、失败、输入、命中、输出、名单内的输入、名单内的命中。读完即释放语句
+// 六列：名字、次数、失败、输入、命中、输出。读完即释放语句
 std::vector<ModelUsageTotal> readRows(sqlite3_stmt *stmt)
 {
     std::vector<ModelUsageTotal> totals;
@@ -88,8 +80,6 @@ std::vector<ModelUsageTotal> readRows(sqlite3_stmt *stmt)
         total.input_tokens = sqlite3_column_int64(stmt, 3);
         total.cached_input_tokens = sqlite3_column_int64(stmt, 4);
         total.output_tokens = sqlite3_column_int64(stmt, 5);
-        total.selected_input_tokens = sqlite3_column_int64(stmt, 6);
-        total.selected_cached_input_tokens = sqlite3_column_int64(stmt, 7);
         totals.push_back(std::move(total));
     }
     sqlite3_finalize(stmt);
@@ -189,46 +179,24 @@ bool ModelUsageStore::addCall(const ModelUsage &usage, std::int64_t calledAt)
     return added;
 }
 
-std::vector<ModelUsageTotal> ModelUsageStore::totalsByLabel(const std::string &firstDate,
-                                                            const std::string &lastDate,
-                                                            const std::vector<std::string> &selectedLabels)
-{
-    return readTotals("label", std::string(kLargestInputFirst) + "label", firstDate, lastDate, selectedLabels);
-}
-
-std::vector<ModelUsageTotal> ModelUsageStore::totalsByModel(const std::string &firstDate,
-                                                            const std::string &lastDate,
-                                                            const std::vector<std::string> &selectedLabels)
-{
-    return readTotals("model", std::string(kLargestInputFirst) + "model", firstDate, lastDate, selectedLabels);
-}
-
 std::vector<ModelUsageTotal> ModelUsageStore::totalsByDate(const std::string &firstDate,
                                                            const std::string &lastDate,
-                                                           const std::vector<std::string> &selectedLabels)
-{
-    return readTotals("local_date", "local_date", firstDate, lastDate, selectedLabels);
-}
-
-std::vector<ModelUsageTotal> ModelUsageStore::readTotals(const std::string &nameColumn, const std::string &order,
-                                                         const std::string &firstDate,
-                                                         const std::string &lastDate,
-                                                         const std::vector<std::string> &selectedLabels)
+                                                           const std::vector<std::string> &labels)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
         return {};
-    const std::string sql = totalsSql(nameColumn, order, selectedLabels.size());
+    const std::string sql = totalsByDateSql(labels.size());
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
     {
         LOG_WARNING("模型用量读不出来：" + std::string(sqlite3_errmsg(db)));
         return {};
     }
-    sqlite3_bind_text(stmt, 1, firstDate.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, lastDate.c_str(), -1, SQLITE_TRANSIENT);
-    int parameter = kFirstSelectedLabelParameter;
-    for (const std::string &label : selectedLabels)
+    int parameter = 1;
+    sqlite3_bind_text(stmt, parameter++, firstDate.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, parameter++, lastDate.c_str(), -1, SQLITE_TRANSIENT);
+    for (const std::string &label : labels)
         sqlite3_bind_text(stmt, parameter++, label.c_str(), -1, SQLITE_TRANSIENT);
     return readRows(stmt);
 }

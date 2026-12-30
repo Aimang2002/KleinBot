@@ -9,7 +9,6 @@
 #include "Tool/Tool.h"
 #include "utils/LocalDate.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
@@ -182,14 +181,6 @@ void expectTotal(const ModelUsageTotal &total, const std::string &name, std::int
     EXPECT_EQ(total.output_tokens, outputTokens) << name;
 }
 
-void expectSelected(const ModelUsageTotal &total, const std::string &name, std::int64_t inputTokens,
-                    std::int64_t cachedTokens)
-{
-    EXPECT_EQ(total.name, name);
-    EXPECT_EQ(total.selected_input_tokens, inputTokens) << name;
-    EXPECT_EQ(total.selected_cached_input_tokens, cachedTokens) << name;
-}
-
 // 挂着假适配器的 Dock
 struct DockFixture
 {
@@ -306,7 +297,7 @@ TEST(ModelUsageReportTest, ThrowingReporterDoesNotDisturbTheCall)
 
 // ---------- 累加入库 ----------
 
-TEST(ModelUsageStoreTest, AddsUpByModelAndLabel)
+TEST(ModelUsageStoreTest, AddsUpTheGivenLabelsAcrossModels)
 {
     TempDatabase database;
     ModelUsageStore store(database.path());
@@ -317,17 +308,20 @@ TEST(ModelUsageStoreTest, AddsUpByModelAndLabel)
     store.report(usageOf("m1", "甲", 50, 0, 3));
     store.report(usageOf("m1", "甲", 0, 0, 0, false));
     store.report(usageOf("m2", "甲", 10, 5, 1));
-    store.report(usageOf("m2", "", 1000, 900, 2));
+    store.report(usageOf("m2", "乙", 4000, 3000, 20));
+    store.report(usageOf("m2", "甲乙", 70000, 60000, 2)); // 只有开头相同的不算
+    store.report(usageOf("m2", "", 800000, 700000, 2));
 
-    const std::vector<ModelUsageTotal> byLabel = store.totalsByLabel(today, today);
-    ASSERT_EQ(byLabel.size(), 2U) << "按输入量从多到少";
-    expectTotal(byLabel[0], "", 1, 0, 1000, 900, 2);
-    expectTotal(byLabel[1], "甲", 4, 1, 160, 65, 11);
-
-    const std::vector<ModelUsageTotal> byModel = store.totalsByModel(today, today);
-    ASSERT_EQ(byModel.size(), 2U);
-    expectTotal(byModel[0], "m2", 2, 0, 1010, 905, 3);
-    expectTotal(byModel[1], "m1", 3, 1, 150, 60, 10);
+    const auto totalOf = [&](const std::vector<std::string> &labels)
+    {
+        const std::vector<ModelUsageTotal> totals = store.totalsByDate(today, today, labels);
+        EXPECT_EQ(totals.size(), 1U);
+        return totals.empty() ? ModelUsageTotal{} : totals[0];
+    };
+    expectTotal(totalOf({"甲"}), today, 4, 1, 160, 65, 11);
+    expectTotal(totalOf({"甲", "乙"}), today, 5, 1, 4160, 3065, 31);
+    EXPECT_TRUE(store.totalsByDate(today, today, {"丙"}).empty());
+    EXPECT_TRUE(store.totalsByDate(today, today, {}).empty()) << "没给标签就什么也不算";
 }
 
 TEST(ModelUsageStoreTest, EachLocalDayIsItsOwnAndSurvivesReopening)
@@ -347,59 +341,52 @@ TEST(ModelUsageStoreTest, EachLocalDayIsItsOwnAndSurvivesReopening)
     ModelUsageStore reopened(database.path(), [&now] { return now; });
     reopened.report(usageOf("m", "甲", 3000, 300, 3));
 
-    ASSERT_EQ(reopened.totalsByLabel(yesterday, yesterday).size(), 1U);
-    expectTotal(reopened.totalsByLabel(yesterday, yesterday)[0], "甲", 1, 0, 10, 1, 1);
-    ASSERT_EQ(reopened.totalsByLabel(today, today).size(), 1U);
-    expectTotal(reopened.totalsByLabel(today, today)[0], "甲", 2, 0, 3200, 320, 5);
-    expectTotal(reopened.totalsByLabel(yesterday, today)[0], "甲", 3, 0, 3210, 321, 6);
+    const std::vector<ModelUsageTotal> both = reopened.totalsByDate(yesterday, today, {"甲"});
+    ASSERT_EQ(both.size(), 2U) << "从早到晚";
+    expectTotal(both[0], yesterday, 1, 0, 10, 1, 1);
+    expectTotal(both[1], today, 2, 0, 3200, 320, 5);
+    EXPECT_EQ(reopened.totalsByDate(yesterday, yesterday, {"甲"}).size(), 1U);
     const std::string nextWeek = localDateIsoOf(midnight + 7 * kDay);
-    EXPECT_TRUE(reopened.totalsByLabel(nextWeek, nextWeek).empty());
+    EXPECT_TRUE(reopened.totalsByDate(nextWeek, nextWeek, {"甲"}).empty());
 }
 
-// 三种合计都另外给出名单里那些标签的部分；全部的数不受名单影响
-TEST(ModelUsageStoreTest, SelectedLabelsAreAlsoTotalledOnTheirOwn)
+// 建表语句与行照旧版本写成原样：表结构不变，以前记下的数要照常读得出、接着往上加
+TEST(ModelUsageStoreTest, ReadsAndAddsToRowsWrittenByEarlierVersions)
 {
     TempDatabase database;
-    const std::int64_t noon = localDayStart(1'800'000'000) + kDay / 2;
-    std::int64_t now = noon - kDay;
-    ModelUsageStore store(database.path(), [&now] { return now; });
-    store.report(usageOf("m2", "丙", 5000, 10, 1)); // 前一天只有名单外的
-    now = noon;
-    store.report(usageOf("m1", "甲", 100, 60, 1));
-    store.report(usageOf("m1", "乙", 40, 30, 1));
-    store.report(usageOf("m1", "丙", 2000, 7, 1));
-    store.report(usageOf("m1", "甲丙", 300, 5, 1)); // 只有开头相同的不算
-    store.report(usageOf("m1", "", 20, 9, 1));
+    std::tm noon{};
+    noon.tm_year = 2027 - 1900;
+    noon.tm_mday = 14;
+    noon.tm_hour = 12;
+    const std::int64_t now = std::mktime(&noon);
+    sqlite3 *earlier = nullptr;
+    ASSERT_EQ(sqlite3_open(database.path().c_str(), &earlier), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(earlier,
+                           "CREATE TABLE model_usage (local_date TEXT NOT NULL, model TEXT NOT NULL,"
+                           " label TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0,"
+                           " failures INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0,"
+                           " cached_input_tokens INTEGER NOT NULL DEFAULT 0,"
+                           " output_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (local_date, model, label));"
+                           "INSERT INTO model_usage VALUES"
+                           " ('2027-01-14', 'm1', '私聊回复', 3, 1, 900, 600, 30),"
+                           " ('2027-01-14', 'm2', '私聊回复后续', 2, 0, 100, 90, 5),"
+                           " ('2027-01-14', 'm1', '话题会话', 1, 0, 50, 20, 2),"
+                           " ('2027-01-14', 'm1', '判定器', 9, 0, 7000, 10, 9);",
+                           nullptr, nullptr, nullptr),
+              SQLITE_OK);
+    sqlite3_close(earlier);
 
-    const std::string yesterday = localDateIsoOf(noon - kDay);
-    const std::string today = localDateIsoOf(noon);
-    const std::vector<std::string> selected = {"甲", "乙"};
+    ModelUsageStore store(database.path(), [now] { return now; });
+    ASSERT_TRUE(store.isOpen());
+    store.report(usageOf("m1", "私聊回复", 1000, 800, 1));
 
-    const std::vector<ModelUsageTotal> byLabel = store.totalsByLabel(yesterday, today, selected);
-    ASSERT_EQ(byLabel.size(), 5U);
-    expectTotal(byLabel[0], "丙", 2, 0, 7000, 17, 2);
-    expectSelected(byLabel[0], "丙", 0, 0);
-    expectSelected(byLabel[1], "甲丙", 0, 0);
-    expectSelected(byLabel[2], "甲", 100, 60);
-    expectSelected(byLabel[3], "乙", 40, 30);
-    expectSelected(byLabel[4], "", 0, 0);
-
-    const std::vector<ModelUsageTotal> byModel = store.totalsByModel(yesterday, today, selected);
-    ASSERT_EQ(byModel.size(), 2U);
-    expectSelected(byModel[0], "m2", 0, 0);
-    expectTotal(byModel[1], "m1", 5, 0, 2460, 111, 5);
-    expectSelected(byModel[1], "m1", 140, 90);
-
-    const std::vector<ModelUsageTotal> byDate = store.totalsByDate(yesterday, today, selected);
-    ASSERT_EQ(byDate.size(), 2U);
-    expectSelected(byDate[0], yesterday, 0, 0);
-    expectTotal(byDate[1], today, 5, 0, 2460, 111, 5);
-    expectSelected(byDate[1], today, 140, 90);
-
-    const std::vector<ModelUsageTotal> withoutSelection = store.totalsByDate(today, today);
-    ASSERT_EQ(withoutSelection.size(), 1U);
-    expectTotal(withoutSelection[0], today, 5, 0, 2460, 111, 5);
-    expectSelected(withoutSelection[0], today, 0, 0);
+    const std::string date = "2027-01-14";
+    const std::vector<ModelUsageTotal> privateChat = store.totalsByDate(date, date, privateChatUsageLabels());
+    ASSERT_EQ(privateChat.size(), 1U);
+    expectTotal(privateChat[0], date, 6, 1, 2000, 1490, 36);
+    const std::vector<ModelUsageTotal> groupChat = store.totalsByDate(date, date, groupChatUsageLabels());
+    ASSERT_EQ(groupChat.size(), 1U);
+    expectTotal(groupChat[0], date, 1, 0, 50, 20, 2);
 }
 
 // 会话轮、后台任务与聊天会同时调用模型（TSan 靠这一项查锁）
@@ -424,19 +411,18 @@ TEST(ModelUsageStoreTest, ConcurrentCallsAreAllCounted)
                 for (int call = 0; call < kCallsPerThread; ++call)
                 {
                     fixture.dock.RequestChat(fixture.model, "m", request);
-                    store.totalsByLabel(firstDate, lastDate);
+                    store.totalsByDate(firstDate, lastDate, {"偶", "奇"});
                     store.pruneCalls();
                 }
             });
     for (std::thread &thread : threads)
         thread.join();
 
-    const std::vector<ModelUsageTotal> byModel = store.totalsByModel(firstDate, lastDate);
     constexpr int kCalls = kThreads * kCallsPerThread;
-    ASSERT_EQ(byModel.size(), 1U);
-    expectTotal(byModel[0], "m", kCalls, 0, kCalls * 10, kCalls * 4, kCalls);
-    for (const ModelUsageTotal &total : store.totalsByLabel(firstDate, lastDate))
-        EXPECT_EQ(total.calls, kCalls / 2) << total.name;
+    int counted = 0;
+    for (const ModelUsageTotal &total : store.totalsByDate(firstDate, lastDate, {"偶", "奇"}))
+        counted += static_cast<int>(total.calls);
+    EXPECT_EQ(counted, kCalls);
     for (const char *conversation : {"偶", "奇"})
     {
         const std::int64_t now = std::time(nullptr);
@@ -498,9 +484,9 @@ TEST(ModelUsageStoreTest, PruningDropsOldCallsAndKeepsDailyTotals)
 
     now += 30 * kDay;
     EXPECT_EQ(store.pruneCalls(), 1U);
-    const std::vector<ModelUsageTotal> daily = store.totalsByLabel(localDateIsoOf(start), localDateIsoOf(start + 1));
+    const std::vector<ModelUsageTotal> daily = store.totalsByDate(localDateIsoOf(start), localDateIsoOf(start + 1), {"回复"});
     ASSERT_EQ(daily.size(), 1U);
-    expectTotal(daily[0], "回复", 2, 0, 120, 60, 2);
+    expectTotal(daily[0], localDateIsoOf(start), 2, 0, 120, 60, 2);
 }
 
 TEST(ModelUsageStoreTest, UnusableDatabaseLeavesTheCallAlone)
@@ -514,7 +500,7 @@ TEST(ModelUsageStoreTest, UnusableDatabaseLeavesTheCallAlone)
     EXPECT_FALSE(unopened.isOpen());
     fixture.dock.setUsageReporter(&unopened);
     EXPECT_EQ(fixture.dock.RequestChat(fixture.model, "m", labelled("甲")).content, "好");
-    EXPECT_TRUE(unopened.totalsByLabel("2026-01-01", "2026-12-31").empty());
+    EXPECT_TRUE(unopened.totalsByDate("0000-01-01", "9999-12-31", {"甲"}).empty());
 
     // 打开之后写不了：表被别的连接删了
     const std::string path = database.path() + ".second";
@@ -526,7 +512,7 @@ TEST(ModelUsageStoreTest, UnusableDatabaseLeavesTheCallAlone)
     sqlite3_close(other);
     fixture.dock.setUsageReporter(&broken);
     EXPECT_EQ(fixture.dock.RequestChat(fixture.model, "m", labelled("甲")).content, "好");
-    EXPECT_TRUE(broken.totalsByModel("2026-01-01", "2026-12-31").empty());
+    EXPECT_TRUE(broken.totalsByDate("0000-01-01", "9999-12-31", {"甲"}).empty());
     EXPECT_TRUE(broken.conversationTotals("甲", 0, std::time(nullptr) + 1).empty());
     EXPECT_EQ(broken.pruneCalls(), 0U);
 }
@@ -544,19 +530,17 @@ TEST(ModelUsageStoreTest, BothTablesAreWrittenOrNeither)
 
     store.report(usageIn("甲", "回复", 100));
 
-    EXPECT_TRUE(store.totalsByLabel("0000-01-01", "9999-12-31").empty());
+    EXPECT_TRUE(store.totalsByDate("0000-01-01", "9999-12-31", {"回复"}).empty());
 }
 
 // ---------- 对话编排带的标签 ----------
 
 // 名单就是命中率的口径。文字写成原样而不引用常量：库里的旧记录靠这几个字才对得上
-TEST(ModelUsageLabelTest, OnlyRepliesAndTopicSessionsCountAsConversation)
+TEST(ModelUsageLabelTest, FollowUpsBelongToTheirChatAndBackgroundWorkToNeither)
 {
-    const std::vector<std::string> labels = conversationUsageLabels();
-    EXPECT_EQ(labels, (std::vector<std::string>{"私聊回复", "私聊回复后续", "群聊回复", "群聊回复后续", "话题会话",
-                                                "话题会话后续"}));
-    for (const char *background : {"", "后续", "话题会话杂务", "判定器", "长期记忆提取", "回想", "看图", "群图瞥视", "早安"})
-        EXPECT_EQ(std::count(labels.begin(), labels.end(), background), 0) << background;
+    EXPECT_EQ(privateChatUsageLabels(), (std::vector<std::string>{"私聊回复", "私聊回复后续"}));
+    EXPECT_EQ(groupChatUsageLabels(),
+              (std::vector<std::string>{"群聊回复", "群聊回复后续", "话题会话", "话题会话后续"}));
 
     EXPECT_EQ(followUpUsageLabel("甲"), "甲后续");
     EXPECT_EQ(followUpUsageLabel(""), "") << "没标的，后续各轮也不标";
