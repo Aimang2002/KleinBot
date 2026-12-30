@@ -11,6 +11,7 @@
 #include "../Network/TransportConfig.h"
 #include "../Perception/GroupListService.h"
 #include "../Persistence/ModelUsageStore.h"
+#include "../Port/UsageLabels.h"
 #include "../Version/VersionInfo.h"
 #include "../utils/JsonRead.h"
 #include "../utils/LocalDate.h"
@@ -394,7 +395,8 @@ std::string dateBefore(std::time_t now, int daysAgo)
     return localDateIsoOf(noon - daysAgo * kDaySeconds);
 }
 
-// nameKey：这一行的名字放在哪个键下（用途与模型是 name，日期是 date）
+// nameKey：这一行的名字放在哪个键下（用途与模型是 name，日期是 date）。
+// conversation_ 开头的两项是其中正常对话的部分，页面用它们算命中率
 json usageRow(const char *nameKey, const ModelUsageTotal &total)
 {
     return {{nameKey, total.name},
@@ -402,7 +404,9 @@ json usageRow(const char *nameKey, const ModelUsageTotal &total)
             {"failures", total.failures},
             {"input_tokens", total.input_tokens},
             {"cached_input_tokens", total.cached_input_tokens},
-            {"output_tokens", total.output_tokens}};
+            {"output_tokens", total.output_tokens},
+            {"conversation_input_tokens", total.selected_input_tokens},
+            {"conversation_cached_input_tokens", total.selected_cached_input_tokens}};
 }
 
 json usageRows(const std::vector<ModelUsageTotal> &totals)
@@ -642,12 +646,14 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         const std::time_t now = std::time(nullptr);
         const std::string firstDate = dateBefore(now, *days - 1);
         const std::string lastDate = dateBefore(now, 0);
+        const std::vector<std::string> conversation = conversationUsageLabels();
         const json body = {{"days", *days},
                            {"first_date", firstDate},
                            {"last_date", lastDate},
-                           {"by_date", usageRowsByDate(usage->totalsByDate(firstDate, lastDate), now, *days)},
-                           {"by_label", usageRows(usage->totalsByLabel(firstDate, lastDate))},
-                           {"by_model", usageRows(usage->totalsByModel(firstDate, lastDate))}};
+                           {"by_date",
+                            usageRowsByDate(usage->totalsByDate(firstDate, lastDate, conversation), now, *days)},
+                           {"by_label", usageRows(usage->totalsByLabel(firstDate, lastDate, conversation))},
+                           {"by_model", usageRows(usage->totalsByModel(firstDate, lastDate, conversation))}};
         response.set_content(body.dump(), "application/json");
     });
 

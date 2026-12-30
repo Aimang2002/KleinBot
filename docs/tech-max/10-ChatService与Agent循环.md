@@ -232,6 +232,6 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 
 - `toolNames()`：`reply()` 提供给模型的工具名（决策层情境卡的 `available_tools`）；2026-11-15（L2.a）起只含当前可用的工具（[卷09 §3](09-Action与Tool体系.md#3-tool-接口与-toolregistrytoolh--toolregistryh)），`reply()` 每次把可用工具名取一次，工具表与使用规则用同一份。
 - 会话标识：除 `reply` 外，同样这几个入口末尾都有可选的 `conversationId`，原样放进 `ChatRequest.conversation_id`；`reply` 用 `scope.id`，另把它交给 `ToolContext` 与滚动摘要的杂务调用。`ChatService` 不解释它。
-- 用途标签：`reply`、`replyInCharacter`、`buildOnce`、`buildOnceWith`、`requestInCharacter` 末尾都有可选的 `usageLabel`，原样放进 `ChatRequest.usage_label`；`buildOnceInOrder` 用它的 `purpose`；`reply` 第一次请求之后的各轮在标签后面加“后续”，没给标签时仍是空。标签不进请求体，全部标签见[卷11 §3.3](11-模型调用层.md)。
+- 用途标签：`reply`、`replyInCharacter`、`buildOnce`、`buildOnceWith`、`requestInCharacter` 末尾都有可选的 `usageLabel`，原样放进 `ChatRequest.usage_label`；`buildOnceInOrder` 用它的 `purpose`；`reply` 第一次请求之后的各轮在标签后面加“后续”（`Port/UsageLabels.h` 的 `followUpUsageLabel`），没给标签时仍是空。标签不进请求体，全部标签见[卷11 §3.3](11-模型调用层.md)。
 - `buildOnceWith(worker, system, user, timeoutMs = 0)`：`timeoutMs` 写进 `ChatRequest.timeout_ms`，judge 用 60 秒（2026-11-24 由 15 秒放宽）；0 = 适配器默认 300 秒。
 - `reply(..., const ReplyConstraints *constraints = nullptr)`（R1.c）：非空时 `planNote(*constraints)` 接在 `situationNote` 之后；`request.tools` 与 `ToolLoopHooks.offered` 用 `filterToolNames(tools.names(), toolPolicy, allowedTools)` 的同一名单；长度只提示、不截断；工具使用规则也按同一份收窄名单组装（约束为空时仍是全量名单）。唯一调用点 `Message::handleMessage`，`enforce=false` 时传 `nullptr`。

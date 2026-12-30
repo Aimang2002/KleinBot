@@ -1,0 +1,36 @@
+#ifndef USAGE_LABELS_H
+#define USAGE_LABELS_H
+
+/*
+ * 正常对话用的几个用途标签，以及“哪些标签算正常对话”的名单（唯一定义处）。
+ * 起标签的地方与算命中率的地方都引用这里，免得改了一边忘了另一边。
+ * 其余标签都是后台工作，仍由各个调用方自己写。
+ * 文字就是库里的分组名：改了它，以前的记录不会跟着改名。
+ */
+#include <string>
+#include <vector>
+
+inline constexpr const char *kPrivateReplyUsageLabel = "私聊回复";
+inline constexpr const char *kGroupReplyUsageLabel = "群聊回复";
+inline constexpr const char *kTopicSessionUsageLabel = "话题会话";
+
+// 同一次回复里第一次请求之后的各轮，标签后面加“后续”：它们的前缀刚发过一遍，
+// 缓存命中的情况与第一次不同，统计时要分得开。调用方没标的，后续各轮也算没标
+inline std::string followUpUsageLabel(const std::string &label)
+{
+    return label.empty() ? std::string{} : label + "后续";
+}
+
+// 命中率只算这些。后台工作只有一两轮，本来就命中不了多少，混进来看不出对话是否达标
+inline std::vector<std::string> conversationUsageLabels()
+{
+    std::vector<std::string> labels;
+    for (const char *label : {kPrivateReplyUsageLabel, kGroupReplyUsageLabel, kTopicSessionUsageLabel})
+    {
+        labels.push_back(label);
+        labels.push_back(followUpUsageLabel(label));
+    }
+    return labels;
+}
+
+#endif // USAGE_LABELS_H

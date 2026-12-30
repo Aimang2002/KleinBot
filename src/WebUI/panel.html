@@ -3082,11 +3082,12 @@
 
     /* ---------- model usage ---------- */
 
-    /* 全页统一的两个系列。这一对对着面板底色验过明度、对比与色觉障碍下的区分度，
-       不要换成 --accent（太亮，验不过） */
+    /* 全页统一的三段。对着面板底色验过对比与色觉障碍下的区分度，不要换成 --accent（太亮，验不过）；
+       后台工作是中性灰，比另两段暗一截，再亮就会与命中的绿混在一起 */
     #usageView {
       --usage-cached: #00a888;
       --usage-uncached: #9887ef;
+      --usage-background: #646b68;
     }
 
     .usage-tiles {
@@ -3148,6 +3149,10 @@
       background: var(--usage-uncached);
     }
 
+    .usage-legend .is-background::before {
+      background: var(--usage-background);
+    }
+
     /* 图按容器的实际宽度重画；min-width: 0 让它先跟着缩，不把页面撑开 */
     .usage-plot {
       min-width: 0;
@@ -3185,6 +3190,10 @@
 
     .usage-fill-uncached {
       fill: var(--usage-uncached);
+    }
+
+    .usage-fill-background {
+      fill: var(--usage-background);
     }
 
     .usage-rate-line {
@@ -3897,7 +3906,7 @@
             <div class="page-head-main">
               <div class="page-meta">概况 / 只读</div>
               <h1 class="page-title" tabindex="-1">模型用量</h1>
-              <p class="page-hint">每次调用模型都会记一次。命中量是输入里命中供应商提示词缓存的部分，命中率＝命中量÷输入总量。单位是 token；供应商没有返回用量的调用只计次数。</p>
+              <p class="page-hint">命中率是对话的输入里用上供应商提示词缓存的比例，只算正常对话（私聊回复、群聊回复、话题会话）。判定、回想、看图这类后台工作只计用量，单位都是 token。</p>
             </div>
             <div class="page-head-actions">
               <select id="usageDays" aria-label="统计时段">
@@ -5598,7 +5607,9 @@
 
     // ---------- 模型用量：数字怎么写 ----------
 
-    const EMPTY_USAGE = { calls: 0, failures: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+    // 哪些用途算正常对话由服务端定：每一行的 conversation_ 两项就是其中对话的部分，页面只加、只除
+    const EMPTY_USAGE = { calls: 0, failures: 0, input_tokens: 0, output_tokens: 0,
+      conversation_input_tokens: 0, conversation_cached_input_tokens: 0 };
 
     function sumUsage(rows) {
       const sum = Object.assign({}, EMPTY_USAGE);
@@ -5617,10 +5628,30 @@
       return (value / 10000).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "万";
     }
 
-    function hitRateText(usage) {
-      if (usage.input_tokens === 0) return "—";
-      return (usage.cached_input_tokens / usage.input_tokens * 100).toFixed(1) + "%";
+    function hasConversation(usage) {
+      return usage.conversation_input_tokens > 0;
     }
+
+    function hitPercent(usage) {
+      return usage.conversation_cached_input_tokens / usage.conversation_input_tokens * 100;
+    }
+
+    // 没有正常对话就没有命中可言：写“—”，不写 0
+    function hitRateText(usage) {
+      return hasConversation(usage) ? hitPercent(usage).toFixed(1) + "%" : "—";
+    }
+
+    function hitTokensText(usage, numberText) {
+      return hasConversation(usage) ? numberText(usage.conversation_cached_input_tokens) : "—";
+    }
+
+    // 输入总量分成的三段，从基线往外排；图、图例与悬停提示都照这张表
+    const USAGE_PARTS = [
+      { name: "对话命中", mark: "cached", tokensOf: (usage) => usage.conversation_cached_input_tokens },
+      { name: "对话未命中", mark: "uncached",
+        tokensOf: (usage) => usage.conversation_input_tokens - usage.conversation_cached_input_tokens },
+      { name: "后台工作", mark: "background", tokensOf: (usage) => usage.input_tokens - usage.conversation_input_tokens }
+    ];
 
     // ---------- 模型用量：图 ----------
     // 每张图是一个函数：给数据与宽度，还一个 SVG。SVG 的坐标就是屏幕像素，宽度变了重画一张
@@ -5674,12 +5705,20 @@
         "a" + radius + "," + radius + " 0 0 1 " + -radius + "," + radius + "h" + (radius - width) + "z";
     }
 
-    // 一根柱（条）分成命中、未命中两段，各多长。两段都放得下时中间让出一道缝，缝从未命中那段里扣
-    function stackLengths(usage, totalLength, allowGap) {
-      const cached = totalLength * usage.cached_input_tokens / usage.input_tokens;
-      const uncached = totalLength - cached;
-      const gap = allowGap && cached >= 1 && uncached > 2 * USAGE_MARK.gap ? USAGE_MARK.gap : 0;
-      return { cached: cached, gap: gap, uncached: uncached - gap };
+    // 一根柱（条）里各段从离基线多远开始、多长；没有量的段不在里面。
+    // 相邻两段都放得下时中间让出一道缝，缝从外侧那段里扣
+    function stackSegments(usage, totalLength, allowGap) {
+      const segments = [];
+      let start = 0;
+      for (const part of USAGE_PARTS) {
+        const length = totalLength * part.tokensOf(usage) / usage.input_tokens;
+        if (length <= 0) continue;
+        const inner = segments[segments.length - 1];
+        const gap = allowGap && inner && inner.length >= 1 && length > 2 * USAGE_MARK.gap ? USAGE_MARK.gap : 0;
+        segments.push({ className: "usage-fill-" + part.mark, start: start + gap, length: length - gap });
+        start += length;
+      }
+      return segments;
     }
 
     // 从左到右每一天（或每一周）占一格，柱状图与折线图共用
@@ -5733,30 +5772,26 @@
       rows.forEach((row, index) => {
         if (row.input_tokens === 0) return;
         const total = Math.max(USAGE_MARK.minLength, lengthOf(row.input_tokens));
-        const parts = stackLengths(row, total, columnWidth > 2 * USAGE_MARK.gap);
         const x = bands.center(index) - columnWidth / 2;
-        const cachedTop = baseline - parts.cached;
-        if (parts.uncached > 0) {
-          svg.appendChild(svgNode("path", { class: "usage-fill-uncached",
-            d: roundedTopPath(x, baseline - total, columnWidth, parts.uncached) }));
-          svg.appendChild(svgNode("rect", { class: "usage-fill-cached",
-            x: x, y: cachedTop, width: columnWidth, height: parts.cached }));
-        } else {
-          svg.appendChild(svgNode("path", { class: "usage-fill-cached",
-            d: roundedTopPath(x, cachedTop, columnWidth, parts.cached) }));
-        }
+        const segments = stackSegments(row, total, columnWidth > 2 * USAGE_MARK.gap);
+        const outermost = segments.pop();
+        for (const segment of segments)
+          svg.appendChild(svgNode("rect", { class: segment.className,
+            x: x, y: baseline - segment.start - segment.length, width: columnWidth, height: segment.length }));
+        svg.appendChild(svgNode("path", { class: outermost.className,
+          d: roundedTopPath(x, baseline - total, columnWidth, outermost.length) }));
       });
       bindUsageTip(svg, rows, (x) => bands.indexAt(x), active,
         (index) => active.setAttribute("x", bands.start(index)));
       return svg;
     }
 
-    // 输入为 0 的日子没有命中率：不画点，线在那里断开
+    // 没有正常对话的日子没有命中率：不画点，线在那里断开
     function rateSegments(rows, pointOf) {
       const segments = [];
       let current = [];
       rows.forEach((row, index) => {
-        if (row.input_tokens > 0) {
+        if (hasConversation(row)) {
           current.push(pointOf(row, index));
         } else if (current.length > 0) {
           segments.push(current);
@@ -5773,8 +5808,7 @@
       const bands = dateBands(rows.length, width);
       const baseline = height - bottom;
       const yOf = (percent) => baseline - percent / 100 * (baseline - top);
-      const pointOf = (row, index) => ({ x: bands.center(index),
-        y: yOf(row.cached_input_tokens / row.input_tokens * 100) });
+      const pointOf = (row, index) => ({ x: bands.center(index), y: yOf(hitPercent(row)) });
       drawValueAxis(svg, width, [0, 25, 50, 75, 100], (percent) => percent + "%", yOf);
       drawDateAxis(svg, width, rows, bands);
 
@@ -5826,17 +5860,14 @@
         const middle = (index + 0.5) * rowHeight;
         const y = middle - thickness / 2;
         const total = Math.max(USAGE_MARK.minLength, lengthOf(row.input_tokens));
-        const parts = stackLengths(row, total, true);
+        const segments = stackSegments(row, total, true);
+        const outermost = segments.pop();
         svg.appendChild(svgNode("text", { x: left - labelGap, y: middle + 4, "text-anchor": "end" }, labels[index]));
-        if (parts.uncached > 0) {
-          svg.appendChild(svgNode("rect", { class: "usage-fill-cached",
-            x: left, y: y, width: parts.cached, height: thickness }));
-          svg.appendChild(svgNode("path", { class: "usage-fill-uncached",
-            d: roundedRightPath(left + parts.cached + parts.gap, y, parts.uncached, thickness) }));
-        } else {
-          svg.appendChild(svgNode("path", { class: "usage-fill-cached",
-            d: roundedRightPath(left, y, parts.cached, thickness) }));
-        }
+        for (const segment of segments)
+          svg.appendChild(svgNode("rect", { class: segment.className,
+            x: left + segment.start, y: y, width: segment.length, height: thickness }));
+        svg.appendChild(svgNode("path", { class: outermost.className,
+          d: roundedRightPath(left + outermost.start, y, outermost.length, thickness) }));
         svg.appendChild(svgNode("text", { x: left + total + 8, y: middle + 4 }, hitRateText(row)));
       });
       svg.appendChild(svgNode("line", { class: "usage-base-line", x1: left, x2: left, y1: 0, y2: rows.length * rowHeight }));
@@ -5859,7 +5890,8 @@
       title.textContent = row.tipTitle;
       const list = document.createElement("dl");
       for (const [name, value] of [
-        ["输入总量", countText(row.input_tokens)], ["命中量", countText(row.cached_input_tokens)],
+        ["输入总量", countText(row.input_tokens)],
+        ...USAGE_PARTS.map((part) => [part.name, countText(part.tokensOf(row))]),
         ["命中率", hitRateText(row)], ["输出量", countText(row.output_tokens)],
         ["调用次数", countText(row.calls)], ["失败次数", countText(row.failures)]]) {
         const term = document.createElement("dt");
@@ -5932,12 +5964,12 @@
     function usageLegend() {
       const legend = document.createElement("div");
       legend.className = "usage-legend";
-      const cached = document.createElement("span");
-      cached.textContent = "命中缓存";
-      const uncached = document.createElement("span");
-      uncached.className = "is-uncached";
-      uncached.textContent = "未命中";
-      legend.append(cached, uncached);
+      for (const part of USAGE_PARTS) {
+        const item = document.createElement("span");
+        item.className = "is-" + part.mark;
+        item.textContent = part.name;
+        legend.appendChild(item);
+      }
       return legend;
     }
 
@@ -5970,14 +6002,16 @@
     }
 
     function usageTiles(sum) {
-      const hitRate = usageTile("命中率", hitRateText(sum),
-        "命中 " + countText(sum.cached_input_tokens) + " ÷ 输入 " + countText(sum.input_tokens));
+      const hitRate = usageTile("命中率", hitRateText(sum), hasConversation(sum)
+        ? "对话命中 " + countText(sum.conversation_cached_input_tokens) +
+          " ÷ 对话输入 " + countText(sum.conversation_input_tokens)
+        : "这段时间没有正常对话");
       hitRate.classList.add("is-main");
       const tiles = document.createElement("div");
       tiles.className = "usage-tiles";
       tiles.append(hitRate,
         usageTile("输入总量", shortCountText(sum.input_tokens), countText(sum.input_tokens)),
-        usageTile("命中量", shortCountText(sum.cached_input_tokens), countText(sum.cached_input_tokens)),
+        usageTile("命中量", hitTokensText(sum, shortCountText), hitTokensText(sum, countText)),
         usageTile("调用次数", shortCountText(sum.calls), countText(sum.calls), "失败 " + countText(sum.failures)));
       return tiles;
     }
@@ -5999,12 +6033,13 @@
       const rows = weekly ? mergeIntoWeeks(days) : days.map((day) => Object.assign({ tipTitle: day.date }, day));
       const unit = weekly ? "每周" : "每天";
       const titleOf = (subject) => weekly ? subject + "（按周）" : "每天的" + subject;
-      return [
-        usageChartCard(titleOf("输入与命中"), usageLegend(), (width) => tokenColumnChart(rows, width,
-          range + "，" + unit + "的输入 token 数，分成命中缓存与未命中两段的柱状图")),
-        usageChartCard(titleOf("命中率"), null, (width) => rateLineChart(rows, width,
-          range + "，" + unit + "的提示词缓存命中率折线图，没有输入的日子断开"))
-      ];
+      const cards = [usageChartCard(titleOf("输入与命中"), usageLegend(), (width) => tokenColumnChart(rows, width,
+        range + "，" + unit + "的输入 token 数，分成对话命中、对话未命中、后台工作三段的柱状图"))];
+      // 整段时间都没有正常对话：没有可画的命中率
+      if (rows.some(hasConversation))
+        cards.push(usageChartCard(titleOf("命中率"), null, (width) => rateLineChart(rows, width,
+          range + "，" + unit + "正常对话的提示词缓存命中率折线图，没有正常对话的日子断开")));
+      return cards;
     }
 
     // 服务端已按输入总量从大到小排好；太多时后面的合成一行
@@ -6020,7 +6055,7 @@
     function usageShareCard(title, totals, range) {
       const rows = shareRows(totals);
       return usageChartCard(title, usageLegend(), (width) => shareBarChart(rows, width,
-        range + "，" + title + "分开的输入 token 数，分成命中缓存与未命中两段的条形图，末端是命中率"));
+        range + "，" + title + "分开的输入 token 数，分成对话命中、对话未命中、后台工作三段的条形图，末端是对话的命中率"));
     }
 
     function usageCharts(data, range) {
@@ -6045,7 +6080,7 @@
       row.append(usageCell("th", name, "row"),
         usageCell("td", hitRateText(total)),
         usageCell("td", countText(total.input_tokens)),
-        usageCell("td", countText(total.cached_input_tokens)),
+        usageCell("td", hitTokensText(total, countText)),
         usageCell("td", countText(total.output_tokens)),
         usageCell("td", countText(total.calls)),
         usageCell("td", countText(total.failures)));

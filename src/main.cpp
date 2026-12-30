@@ -48,6 +48,7 @@
 #include "Persistence/ReminderStore.h"
 #include "Persistence/LearningBacklog.h"
 #include "Persistence/ModelUsageStore.h"
+#include "Port/UsageLabels.h"
 #include "Reminder/ReminderService.h"
 #include "Perception/PerceptionChannel.h"
 #include "Perception/PerceptionStore.h"
@@ -997,7 +998,8 @@ int main(int argc, char **argv)
 		const auto engagementUsageLabel = [](const std::vector<ChatMessage> &history)
 		{
 			const bool afterToolResult = !history.empty() && history.back().role == "tool";
-			return afterToolResult ? "话题会话后续" : "话题会话";
+			return afterToolResult ? followUpUsageLabel(kTopicSessionUsageLabel)
+								   : std::string(kTopicSessionUsageLabel);
 		};
 		engagementService.setMainAgent(
 			[&chatService, engagementUsageLabel, managerId = settings.bot.managerId](

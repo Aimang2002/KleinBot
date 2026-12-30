@@ -4,10 +4,12 @@
 #include "MessageFixture.h"
 #include "ModelApiCaller/Dock.hpp"
 #include "Persistence/ModelUsageStore.h"
+#include "Port/UsageLabels.h"
 #include "Tool/GenerateImageTool.h"
 #include "Tool/Tool.h"
 #include "utils/LocalDate.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
@@ -180,6 +182,14 @@ void expectTotal(const ModelUsageTotal &total, const std::string &name, std::int
     EXPECT_EQ(total.output_tokens, outputTokens) << name;
 }
 
+void expectSelected(const ModelUsageTotal &total, const std::string &name, std::int64_t inputTokens,
+                    std::int64_t cachedTokens)
+{
+    EXPECT_EQ(total.name, name);
+    EXPECT_EQ(total.selected_input_tokens, inputTokens) << name;
+    EXPECT_EQ(total.selected_cached_input_tokens, cachedTokens) << name;
+}
+
 // 挂着假适配器的 Dock
 struct DockFixture
 {
@@ -346,6 +356,52 @@ TEST(ModelUsageStoreTest, EachLocalDayIsItsOwnAndSurvivesReopening)
     EXPECT_TRUE(reopened.totalsByLabel(nextWeek, nextWeek).empty());
 }
 
+// 三种合计都另外给出名单里那些标签的部分；全部的数不受名单影响
+TEST(ModelUsageStoreTest, SelectedLabelsAreAlsoTotalledOnTheirOwn)
+{
+    TempDatabase database;
+    const std::int64_t noon = localDayStart(1'800'000'000) + kDay / 2;
+    std::int64_t now = noon - kDay;
+    ModelUsageStore store(database.path(), [&now] { return now; });
+    store.report(usageOf("m2", "丙", 5000, 10, 1)); // 前一天只有名单外的
+    now = noon;
+    store.report(usageOf("m1", "甲", 100, 60, 1));
+    store.report(usageOf("m1", "乙", 40, 30, 1));
+    store.report(usageOf("m1", "丙", 2000, 7, 1));
+    store.report(usageOf("m1", "甲丙", 300, 5, 1)); // 只有开头相同的不算
+    store.report(usageOf("m1", "", 20, 9, 1));
+
+    const std::string yesterday = localDateIsoOf(noon - kDay);
+    const std::string today = localDateIsoOf(noon);
+    const std::vector<std::string> selected = {"甲", "乙"};
+
+    const std::vector<ModelUsageTotal> byLabel = store.totalsByLabel(yesterday, today, selected);
+    ASSERT_EQ(byLabel.size(), 5U);
+    expectTotal(byLabel[0], "丙", 2, 0, 7000, 17, 2);
+    expectSelected(byLabel[0], "丙", 0, 0);
+    expectSelected(byLabel[1], "甲丙", 0, 0);
+    expectSelected(byLabel[2], "甲", 100, 60);
+    expectSelected(byLabel[3], "乙", 40, 30);
+    expectSelected(byLabel[4], "", 0, 0);
+
+    const std::vector<ModelUsageTotal> byModel = store.totalsByModel(yesterday, today, selected);
+    ASSERT_EQ(byModel.size(), 2U);
+    expectSelected(byModel[0], "m2", 0, 0);
+    expectTotal(byModel[1], "m1", 5, 0, 2460, 111, 5);
+    expectSelected(byModel[1], "m1", 140, 90);
+
+    const std::vector<ModelUsageTotal> byDate = store.totalsByDate(yesterday, today, selected);
+    ASSERT_EQ(byDate.size(), 2U);
+    expectSelected(byDate[0], yesterday, 0, 0);
+    expectTotal(byDate[1], today, 5, 0, 2460, 111, 5);
+    expectSelected(byDate[1], today, 140, 90);
+
+    const std::vector<ModelUsageTotal> withoutSelection = store.totalsByDate(today, today);
+    ASSERT_EQ(withoutSelection.size(), 1U);
+    expectTotal(withoutSelection[0], today, 5, 0, 2460, 111, 5);
+    expectSelected(withoutSelection[0], today, 0, 0);
+}
+
 // 会话轮、后台任务与聊天会同时调用模型（TSan 靠这一项查锁）
 TEST(ModelUsageStoreTest, ConcurrentCallsAreAllCounted)
 {
@@ -492,6 +548,19 @@ TEST(ModelUsageStoreTest, BothTablesAreWrittenOrNeither)
 }
 
 // ---------- 对话编排带的标签 ----------
+
+// 名单就是命中率的口径。文字写成原样而不引用常量：库里的旧记录靠这几个字才对得上
+TEST(ModelUsageLabelTest, OnlyRepliesAndTopicSessionsCountAsConversation)
+{
+    const std::vector<std::string> labels = conversationUsageLabels();
+    EXPECT_EQ(labels, (std::vector<std::string>{"私聊回复", "私聊回复后续", "群聊回复", "群聊回复后续", "话题会话",
+                                                "话题会话后续"}));
+    for (const char *background : {"", "后续", "话题会话杂务", "判定器", "长期记忆提取", "回想", "看图", "群图瞥视", "早安"})
+        EXPECT_EQ(std::count(labels.begin(), labels.end(), background), 0) << background;
+
+    EXPECT_EQ(followUpUsageLabel("甲"), "甲后续");
+    EXPECT_EQ(followUpUsageLabel(""), "") << "没标的，后续各轮也不标";
+}
 
 // 第一次请求与看过工具结果之后的请求，缓存命中的情况不同，要分得开
 TEST(ModelUsageLabelTest, ReplyLabelsFirstRequestAndLaterRoundsApart)

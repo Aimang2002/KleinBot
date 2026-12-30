@@ -13,21 +13,12 @@
 #include "../utils/Utils.hpp"
 #include "../Log/Log.h"
 #include "../ModelApiCaller/ModelFailover.h"
+#include "../Port/UsageLabels.h"
 
 #include <iostream>
 
 namespace
 {
-// 同一次回复里第一次请求之后的各轮（工具结果之后、轮数到顶的收尾、不合格重说），标签后面加这两个字：
-// 它们的前缀刚发过一遍，缓存命中的情况与第一次不同，统计时要分得开
-constexpr const char *kFollowUpSuffix = "后续";
-
-// 调用方没标的，后续各轮也算没标
-std::string followUpLabel(const std::string &usageLabel)
-{
-    return usageLabel.empty() ? std::string{} : usageLabel + kFollowUpSuffix;
-}
-
 ChatReply failedReply(ChatReply reply, ReplyFailure failure)
 {
     reply.status = ReplyStatus::Failed;
@@ -180,7 +171,8 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
             return resultReply;
     }
 
-    bundle.request.usage_label = followUpLabel(usageLabel);
+    // 往后的各轮：工具结果之后、轮数到顶的收尾、不合格重说
+    bundle.request.usage_label = followUpUsageLabel(usageLabel);
     // 工具循环（Application/ToolLoop，与话题会话轮共用同一实现）：≤max_tool_rounds 轮，
     // 超限时追加收尾注再请求一次；terminal/出站消息结束循环
     ToolLoopHooks hooks;

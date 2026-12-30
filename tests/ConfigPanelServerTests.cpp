@@ -1723,8 +1723,10 @@ TEST_F(PanelUsageTest, ReturnsTotalsByLabelAndModelWithoutConversations)
     EXPECT_EQ(body["first_date"], localDateIsoOf(static_cast<std::time_t>(now - 6 * kDay)));
     EXPECT_EQ(body["by_label"],
               json::parse(R"([
-                  {"name":"回复","calls":2,"failures":1,"input_tokens":1000,"cached_input_tokens":800,"output_tokens":30},
-                  {"name":"","calls":1,"failures":0,"input_tokens":50,"cached_input_tokens":0,"output_tokens":5}])"));
+                  {"name":"回复","calls":2,"failures":1,"input_tokens":1000,"cached_input_tokens":800,"output_tokens":30,
+                   "conversation_input_tokens":0,"conversation_cached_input_tokens":0},
+                  {"name":"","calls":1,"failures":0,"input_tokens":50,"cached_input_tokens":0,"output_tokens":5,
+                   "conversation_input_tokens":0,"conversation_cached_input_tokens":0}])"));
     ASSERT_EQ(body["by_model"].size(), 2U);
     EXPECT_EQ(body["by_model"][0]["name"], "m1");
     EXPECT_EQ(body["by_model"][1]["name"], "m2");
@@ -1779,7 +1781,9 @@ TEST_F(PanelUsageTest, EveryDayInRangeHasARowInOrder)
                     {"failures", failures},
                     {"input_tokens", input},
                     {"cached_input_tokens", cached},
-                    {"output_tokens", output}};
+                    {"output_tokens", output},
+                    {"conversation_input_tokens", 0},
+                    {"conversation_cached_input_tokens", 0}};
     };
     EXPECT_EQ(json::parse(result->body)["by_date"],
               json::array({day(2, 1, 0, 7, 7, 1), day(1, 0, 0, 0, 0, 0), day(0, 2, 1, 120, 40, 4)}));
@@ -1790,6 +1794,45 @@ TEST_F(PanelUsageTest, EveryDayInRangeHasARowInOrder)
     const auto longest = get("/api/usage?days=365");
     ASSERT_TRUE(longest);
     EXPECT_EQ(json::parse(longest->body)["by_date"].size(), 365U);
+}
+
+// 命中率只算正常对话：每一行另给对话部分的输入与命中，后台工作的命中不混进去
+TEST_F(PanelUsageTest, EveryRowSaysHowMuchWasConversation)
+{
+    record("m1", "私聊回复", 1000, 700, 1);
+    record("m1", "群聊回复后续", 500, 450, 1);
+    record("m1", "判定器", 3000, 100, 1);
+    record("m2", "话题会话杂务", 200, 20, 1);
+    record("m2", "", 100, 10, 1);
+    now -= kDay;
+    record("m2", "看图", 80, 8, 1);
+
+    const auto result = get("/api/usage?days=3");
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->status, 200);
+    const json body = json::parse(result->body);
+    // 每行写成 [名字, 输入, 对话输入, 对话命中]
+    const auto brief = [&body](const char *group, const char *nameKey)
+    {
+        json rows = json::array();
+        for (const json &row : body[group])
+            rows.push_back({row[nameKey], row["input_tokens"], row["conversation_input_tokens"],
+                            row["conversation_cached_input_tokens"]});
+        return rows;
+    };
+    EXPECT_EQ(brief("by_label", "name"),
+              json::parse(R"([["判定器",3000,0,0], ["私聊回复",1000,1000,700], ["群聊回复后续",500,500,450],
+                              ["话题会话杂务",200,0,0], ["",100,0,0], ["看图",80,0,0]])"));
+    EXPECT_EQ(brief("by_model", "name"), json::parse(R"([["m1",4500,1500,1150], ["m2",380,0,0]])"));
+
+    const std::string yesterday = localDateIsoOf(static_cast<std::time_t>(now));
+    const std::string today = localDateIsoOf(static_cast<std::time_t>(now + kDay));
+    const json days = brief("by_date", "date");
+    ASSERT_EQ(days.size(), 3U);
+    EXPECT_EQ(days[0][1], 0) << "没有记录的日子";
+    EXPECT_EQ(days[0][2], 0);
+    EXPECT_EQ(days[1], json::array({yesterday, 80, 0, 0})) << "只有后台工作的日子";
+    EXPECT_EQ(days[2], json::array({today, 4800, 1500, 1150}));
 }
 
 TEST_F(PanelUsageTest, RequiresTheSameTokenAsOtherEndpoints)

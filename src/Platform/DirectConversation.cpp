@@ -4,6 +4,7 @@
 #include "../ChatService/ChatService.h"
 #include "../ChatService/ReplyStatusText.h"
 #include "../Log/Log.h"
+#include "../Port/UsageLabels.h"
 #include "../utils/TextSplit.h"
 #include "../utils/Utils.hpp"
 
@@ -79,7 +80,7 @@ void DirectConversation::answer(const InboundEvent &event, const std::string &te
 
     // 平台给的事实只进这一次的请求：它随时会变，内容也可能是对方自己填的，不进历史、不进 system
     const ChatReply reply = chat.reply(scope, text, std::nullopt, {}, factsText(platform, event), nullptr, {},
-                                       "私聊回复");
+                                       kPrivateReplyUsageLabel);
 
     // 工具要发的东西先送，她的话在后
     for (const OutboundMessage &message : reply.outbound_messages)
