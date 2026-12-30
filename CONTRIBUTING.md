@@ -43,7 +43,7 @@ Linux 预设默认 4 路并行；装了 ccache 会自动启用（`-DKLEINBOT_USE
 ./build/linux-debug/tests/kleinbot_tests --gtest_filter='MemoryRecall*'
 ```
 
-Windows（MinGW-w64）与发布构建的命令见 `AGENTS.md`。自动化测试不调用真实的模型 API，也不连真实的 QQ 协议端：用 Fake/Mock 适配器和临时数据库。有两项集成测试只在设置了相应环境变量时才运行，平时显示为跳过，属正常。
+不用预设直接 `cmake` 得到的是发布版，调试版加 `-DCMAKE_BUILD_TYPE=Debug`。Windows（MinGW-w64）、发布构建与内存、数据竞争检查的命令见 `AGENTS.md`。自动化测试不调用真实的模型 API，也不连真实的 QQ 协议端：用 Fake/Mock 适配器和临时数据库。有两项集成测试只在设置了相应环境变量时才运行，平时显示为跳过，属正常。
 
 ## 分支与 PR
 
@@ -53,7 +53,7 @@ Windows（MinGW-w64）与发布构建的命令见 `AGENTS.md`。自动化测试�
 - 一个 PR 只做一件事。顺手发现的别的问题，另开 PR 或 Issue。
 - 小改动直接提 PR。要先写设计的改动（判据见 `AGENTS.md` 的“什么改动要先写设计”）先开 Issue，把设计写在里面，得到维护者同意再动手。
 - PR 解决了某条 Issue，就在描述里写 `Fixes #N`，合入后它会自动关闭。
-- 提 PR 前在本地跑通 `ctest --preset linux-debug` 和 `git diff --check`；CI 会再跑一遍。
+- 提 PR 前在本地跑通 `ctest --preset linux-debug` 和 `git diff --check`；CI 会再跑一遍，另外还跑内存检查、数据竞争检查、发布版和 Windows 构建。
 
 ## 改动要满足什么
 

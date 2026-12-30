@@ -34,7 +34,32 @@ set(KLEINBOT_VERSION_SUFFIX "_betaVersion" CACHE STRING "版本渠道后缀，�
 # 每次构建时刷新），短哈希同时写入 kleinbot_git_hash.txt 供产物重命名使用
 find_program(GIT_EXECUTABLE git)
 
-option(DEBUG "Build the debug version" ON)
+# 构建类型只看标准的 CMAKE_BUILD_TYPE，不指定就是发布版。
+# DEBUG 是旧开关，只为老命令和老构建目录的缓存保留：没给构建类型时替它换算；两者说法相反时
+# 停下来问，不猜哪个是新给的。换算完从缓存里删掉，之后只剩 CMAKE_BUILD_TYPE 一处说了算
+if(DEFINED CACHE{DEBUG})
+    if(NOT CMAKE_BUILD_TYPE)
+        if(DEBUG)
+            set(CMAKE_BUILD_TYPE Debug CACHE STRING "Debug 或 Release" FORCE)
+        else()
+            set(CMAKE_BUILD_TYPE Release CACHE STRING "Debug 或 Release" FORCE)
+        endif()
+    endif()
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" KLEINBOT_BUILD_TYPE_UPPER)
+    if((DEBUG AND NOT KLEINBOT_BUILD_TYPE_UPPER STREQUAL "DEBUG")
+       OR (NOT DEBUG AND KLEINBOT_BUILD_TYPE_UPPER STREQUAL "DEBUG"))
+        message(FATAL_ERROR
+            "DEBUG=${DEBUG} 与 CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} 互相矛盾。DEBUG 已停用，"
+            "请去掉它并写明构建类型：cmake -UDEBUG -DCMAKE_BUILD_TYPE=<Debug|Release> <源码目录>")
+    endif()
+    message(STATUS "DEBUG 开关已停用，请改用 -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}")
+    unset(DEBUG CACHE)
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Debug 或 Release" FORCE)
+endif()
+message(STATUS "构建类型：${CMAKE_BUILD_TYPE}")
+
 if(WIN32)
     set(KLEINBOT_BUNDLED_DEPS_DEFAULT ON)
 else()
@@ -66,13 +91,15 @@ if(MINGW)
     endif()
 endif()
 
-if(DEBUG)
+# 只有调试版带 DEBUG 宏（LOG_DEBUG 会把模型往返原文打到标准输出）、产物名带 _debug
+string(TOUPPER "${CMAKE_BUILD_TYPE}" KLEINBOT_BUILD_TYPE_UPPER)
+if(KLEINBOT_BUILD_TYPE_UPPER STREQUAL "DEBUG")
     add_compile_definitions(DEBUG)
     set(KLEINBOT_OUTPUT_NAME KleinBot_debug)
-    set(CMAKE_BUILD_TYPE Debug CACHE STRING "" FORCE)
+    set(KLEINBOT_BUILD_TESTING_DEFAULT ON)
 else()
     set(KLEINBOT_OUTPUT_NAME KleinBot)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+    set(KLEINBOT_BUILD_TESTING_DEFAULT OFF)
 endif()
 
 # 目标架构归一化，供版本头与产物命名使用（MinGW 下 CMAKE_SYSTEM_PROCESSOR 常为 AMD64）。
@@ -194,9 +221,9 @@ add_custom_target(panel_page_sync ALL
 )
 add_dependencies(KleinBot panel_page_sync)
 
-# include(CTest) 自带的 BUILD_TESTING 默认总是开，手动 cmake -DDEBUG=OFF 出发布版时会连测试和
-# 评测工具一起编。抢在它之前声明，让默认值跟着 DEBUG 走；命令行、预设或缓存里已有的值优先
-option(BUILD_TESTING "Build the tests and evaluation tools" ${DEBUG})
+# include(CTest) 自带的 BUILD_TESTING 默认总是开，手动 cmake 出发布版时会连测试和
+# 评测工具一起编。抢在它之前声明，让默认值跟着构建类型走；命令行、预设或缓存里已有的值优先
+option(BUILD_TESTING "Build the tests and evaluation tools" ${KLEINBOT_BUILD_TESTING_DEFAULT})
 include(CTest)
 if(BUILD_TESTING)
     kleinbot_configure_test_dependencies()

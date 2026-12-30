@@ -17,55 +17,170 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# 显式写 bash 才带 pipefail：默认的 shell 会吞掉管道里前一个命令的失败
+defaults:
+  run:
+    shell: bash
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  # ccache 把上限平摊到各子目录，给小了会提前清掉 sanitizer 的大目标文件；实际占用不到 300M
+  CCACHE_MAXSIZE: 2G
+  # 机器镜像会更新，按编译器内容而不是修改时间判断缓存能不能用
+  CCACHE_COMPILERCHECK: content
+
 jobs:
-  linux-debug:
+  linux:
+    name: ${{ matrix.preset }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      # 防假通过：注册的测试总数不得低于这个数（写下时共 1243 项）。
+      # 有意删测试删到低于它时，同步改这里
+      MIN_TESTS: 1200
+    strategy:
+      # 各查各的：一个红了不取消其余几个
+      fail-fast: false
+      matrix:
+        include:
+          - preset: linux-debug
+            binary: KleinBot_debug
+            tests: true
+            timeout: 45
+          # 任何报告都让出问题的进程以非零码退出，对应的测试随之失败
+          - preset: linux-asan
+            binary: KleinBot_debug
+            tests: true
+            timeout: 60
+          # setarch -R 关掉地址随机化：内核的随机化位数太大时 TSan 起不来
+          - preset: linux-tsan
+            binary: KleinBot_debug
+            tests: true
+            wrapper: setarch x86_64 -R
+            packages: clang
+            timeout: 60
+          # 发布版不编测试，只确认编得过、示例配置能过自检
+          - preset: linux-release
+            binary: KleinBot
+            tests: false
+            timeout: 45
     steps:
       # 默认浅克隆（fetch-depth: 1）即可：版本头只需要 git rev-parse HEAD
       - uses: actions/checkout@v7
 
       # Linux 预设不打包依赖（KLEINBOT_USE_BUNDLED_DEPS=OFF），全部取自系统包：
-      #   g++ / make / cmake  编译器、Unix Makefiles 生成器、CMake ≥ 3.21（22.04 为 3.22）
+      #   g++ / make / cmake  编译器、Unix Makefiles 生成器、CMake ≥ 3.21
+      #   ccache              configure 时自动启用
       #   git                 生成版本头（RefreshVersion.cmake）
       #   libboost-dev        Boost 头文件（Asio/Beast，仅头文件）
       #   libcurl4-openssl-dev / libsqlite3-dev  find_package(CURL / SQLite3) REQUIRED
       #   libgtest-dev        缺了 configure 只告警、不建测试，CI 会“零测试通过”
-      #   python3             注册七项 Python 测试，缺了同样静默少测
+      #   python3             注册 Python 测试，缺了同样静默少测
       #   tzdata              部分测试把 TZ 设为 Asia/Shanghai，没有时区数据会按 UTC 算而失败
       - name: 安装依赖
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++ make cmake git \
+            g++ make cmake git ccache \
             libboost-dev libcurl4-openssl-dev libsqlite3-dev \
-            libgtest-dev python3 tzdata
+            libgtest-dev python3 tzdata ${{ matrix.packages }}
+
+      # 缓存写入后不能改，所以每个提交存一份新的，取的时候按前缀拿最近一份；
+      # 键里带预设名，不同构建互不混用
+      - name: 取编译缓存
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
 
       - name: Configure
-        run: cmake --preset linux-debug
+        run: cmake --preset ${{ matrix.preset }}
 
       - name: Build
-        run: cmake --build --preset linux-debug
+        run: |
+          ccache --zero-stats
+          cmake --build --preset ${{ matrix.preset }}
+          ccache --show-stats
+
+      # 编完就存，测试失败时下一次也不用从头编
+      - name: 存编译缓存
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
 
       # --no-tests=error：一项测试都没注册时让 ctest 失败，而不是返回 0
       - name: Test
-        run: ctest --preset linux-debug --no-tests=error
+        if: matrix.tests
+        run: ${{ matrix.wrapper }} ctest --preset ${{ matrix.preset }} --no-tests=error
 
-      # 防假通过：GTest 没被找到时 configure 只告警、GTest 用例一项都不注册，
-      # 因此要求注册的测试总数不低于保守下限（当前 929 项；Python 的 7 项靠上面显式安装 python3 保证）
+      # GTest 没被找到时 configure 只告警、GTest 用例一项都不注册，所以另查总数
       - name: 检查测试数量
+        if: matrix.tests
         run: |
-          total=$(ctest --preset linux-debug -N | sed -n 's/^Total Tests: //p')
+          total=$(${{ matrix.wrapper }} ctest --preset ${{ matrix.preset }} -N | sed -n 's/^Total Tests: //p')
           echo "注册的测试总数：${total}"
-          test "${total:-0}" -ge 700
+          test "${total:-0}" -ge "$MIN_TESTS"
 
       # 配置自检：示例配置必须能通过校验（退出码 0），且不得出现“未知字段”告警
       - name: 示例配置自检
         run: |
           cp config.example.json "$RUNNER_TEMP/check.json"
-          ./build/linux-debug/KleinBot_debug --config "$RUNNER_TEMP/check.json" --check-config \
+          ${{ matrix.wrapper }} ./build/${{ matrix.preset }}/${{ matrix.binary }} \
+            --config "$RUNNER_TEMP/check.json" --check-config \
             | tee "$RUNNER_TEMP/check-config.log"
           if grep -q '未知字段' "$RUNNER_TEMP/check-config.log"; then
+            echo "config.example.json 含未知字段"
+            exit 1
+          fi
+
+  # 编用户实际用的发布版。测试不在这里跑：三个测试文件用了 MinGW 没有的 setenv，
+  # tools/console 把宽字符路径传给 freopen，开着 BUILD_TESTING 编不过
+  windows-mingw:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PRESET: windows-mingw-release
+    steps:
+      - uses: actions/checkout@v7
+
+      # 机器自带 MSYS2；README 推荐的 UCRT64 工具链从它的包管理器装
+      - name: 安装工具链
+        run: |
+          /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed \
+            mingw-w64-ucrt-x86_64-{gcc,make,cmake,ccache}
+          echo 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
+
+      - name: 取编译缓存
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-windows-mingw-release-${{ github.sha }}
+          restore-keys: ccache-windows-mingw-release-
+
+      # SQLite 与 curl 的固定版本源码在这一步下载，随后一起编译
+      - name: Configure
+        run: cmake --preset "$PRESET"
+
+      - name: Build
+        run: |
+          ccache --zero-stats
+          cmake --build --preset "$PRESET" -j 4
+          ccache --show-stats
+
+      - name: 存编译缓存
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-windows-mingw-release-${{ github.sha }}
+
+      # 要求同 Linux 的自检；能跑起来也说明静态链接没漏运行时
+      - name: 示例配置自检
+        run: |
+          cp config.example.json check.json
+          "./build/$PRESET/KleinBot.exe" --config check.json --check-config | tee check-config.log
+          if grep -q '未知字段' check-config.log; then
             echo "config.example.json 含未知字段"
             exit 1
           fi

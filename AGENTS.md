@@ -92,6 +92,17 @@ cmake --preset linux-release
 cmake --build --preset linux-release
 ```
 
+Sanitizers (ASan + UBSan with GCC; TSan needs Clang, GCC 11 reports false positives on timed condition-variable waits):
+
+```bash
+cmake --preset linux-asan && cmake --build --preset linux-asan && ctest --preset linux-asan
+cmake --preset linux-tsan && cmake --build --preset linux-tsan && setarch x86_64 -R ctest --preset linux-tsan
+```
+
+CI runs both on every push, so running them locally is optional.
+
+Without a preset, configure defaults to Release; pass `-DCMAKE_BUILD_TYPE=Debug` for a debug build. Do not use the retired `DEBUG` option.
+
 Windows MinGW Release:
 
 ```bash

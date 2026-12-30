@@ -2190,6 +2190,10 @@ cmake --preset linux-release
 cmake --build --preset linux-release
 ```
 
+构建类型只看标准的 `CMAKE_BUILD_TYPE`，不指定时是 Release；只有 Debug 定义 `DEBUG` 宏、产物名带 `_debug`。旧的 `DEBUG` 开关只为老命令与老缓存换算，规则见 tech-max 卷02 §2.1。
+
+内存与数据竞争检查用 `linux-asan`、`linux-tsan` 预设，CI 每次都跑，见 tech-max 卷21 §3.5、§3.6。
+
 Linux 预设的 buildPreset 默认 `jobs: 4`；配置阶段检测到 ccache 时会自动用于 C/C++ 编译（`-DKLEINBOT_USE_CCACHE=OFF` 可关闭），找不到时照常构建、只打一条 STATUS 提示。
 
 Windows MinGW 发布构建：
@@ -2201,7 +2205,7 @@ cmake --build --preset windows-mingw-release
 
 当前 CMake 将生产源码构建为 `kleinbot_core`，主程序和 `kleinbot_tests` 分别链接该核心库。GoogleTest 不存在时跳过测试目标，不影响主程序构建。
 
-测试与工具（`tests/`、`tools/replay`、`tools/console`）由 `BUILD_TESTING` 控制，默认值跟着 `DEBUG` 走：Debug 默认编译，发布版默认不编译，不走预设、手动 `cmake -DDEBUG=OFF ..` 时也一样。命令行或预设里明确给了值的，以给的为准：想在发布版里编测试就加 `-DBUILD_TESTING=ON`，或改用 debug 预设。默认值只在第一次配置时起作用，已有的构建目录缓存着旧值，重新 `cmake ..` 或只改 `DEBUG` 都不会变；要换成不编译，执行一次 `cmake -DBUILD_TESTING=OFF ..`，或清掉缓存重新配置。
+测试与工具（`tests/`、`tools/replay`、`tools/console`）由 `BUILD_TESTING` 控制，默认值跟着构建类型走：Debug 默认编译，发布版默认不编译，不走预设、手动 `cmake ..` 时也一样。命令行或预设里明确给了值的，以给的为准：想在发布版里编测试就加 `-DBUILD_TESTING=ON`，或改用 debug 预设。默认值只在第一次配置时起作用，已有的构建目录缓存着旧值，重新 `cmake ..` 或只改构建类型都不会变；要换成不编译，执行一次 `cmake -DBUILD_TESTING=OFF ..`，或清掉缓存重新配置。
 
 `tools/console` 的 `kleinbot_console` 是命令行对话：最小装配加命令行插头，不接任何 QQ 的东西，由 `ConsoleSymbolsPython` 对着编出来的程序查符号守住（ADR-051）。
 
