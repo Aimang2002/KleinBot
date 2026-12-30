@@ -1201,7 +1201,71 @@ TEST(EngagementContextTest, OverBudgetWindowCompressedToDigestPlusTail)
     // 滚动水位落库到会话
     auto session = harness.service->sessionOf(8823);
     EXPECT_EQ(session->digest, "合并后的摘要");
-    EXPECT_EQ(session->compressedUpToTs, harness.now + 6);
+    EXPECT_EQ(session->compressedUpToSeq, harness.store->snapshot(8823)[6].seq);
+}
+
+namespace
+{
+std::size_t timesIn(const std::string &text, const std::string &piece)
+{
+    std::size_t count = 0;
+    for (std::size_t at = text.find(piece); at != std::string::npos; at = text.find(piece, at + piece.size()))
+        ++count;
+    return count;
+}
+
+// 灌满一轮超预算的材料并跑一轮：前 7 条压进摘要，后 3 条留作原文
+void compressOnce(Harness &harness, const std::vector<std::int64_t> &times)
+{
+    harness.service->onAtActivated(8823, "话题");
+    for (std::size_t index = 0; index < times.size(); ++index)
+        harness.feedRaw(8823, "消息" + std::to_string(index) + "：" + repeatUtf8("讨论", 175), times[index]);
+    harness.service->setWorker([&harness](const std::string &, const std::string &user, const std::string &)
+                               {
+                                   harness.workerUsers.push_back(user);
+                                   return std::string("合并后的摘要");
+                               });
+    harness.service->runTurn(8823);
+}
+} // namespace
+
+// 压缩边界两侧的消息落在同一秒：边界之后的下一轮仍以原文出现，每条只在一处（#38）
+TEST(EngagementContextTest, MessagesInTheSameSecondSurviveTheCompressionBoundary)
+{
+    Harness harness;
+    compressOnce(harness, std::vector<std::int64_t>(10, harness.now));
+    ASSERT_EQ(harness.workerUsers.size(), 1U);
+    harness.feedRaw(8823, "新来的一句", harness.now);
+    harness.service->runTurn(8823);
+
+    ASSERT_EQ(harness.agentHistories.size(), 2U);
+    const std::string &material = harness.agentHistories.back().front().content;
+    EXPECT_EQ(timesIn(material, "合并后的摘要"), 1U);
+    EXPECT_EQ(timesIn(material, "新来的一句"), 1U);
+    for (int index = 0; index < 10; ++index)
+    {
+        const std::string message = "消息" + std::to_string(index) + "：";
+        EXPECT_EQ(timesIn(harness.workerUsers.front(), message), index < 7 ? 1U : 0U) << message;
+        EXPECT_EQ(timesIn(material, message), index < 7 ? 0U : 1U) << message;
+    }
+}
+
+// 图片下载完才入库，时间戳却是发送时刻、早于摘要覆盖到的那一条：下一轮照样看得到（#38）
+TEST(EngagementContextTest, LateStoredImageOlderThanTheDigestIsStillShown)
+{
+    Harness harness;
+    std::vector<std::int64_t> times;
+    for (int index = 0; index < 10; ++index)
+        times.push_back(harness.now + index);
+    compressOnce(harness, times);
+    harness.feedRaw(8823, "看这张 [图片 | 一只猫趴在键盘上]", harness.now + 2);
+    harness.service->runTurn(8823);
+
+    ASSERT_EQ(harness.agentHistories.size(), 2U);
+    const std::string &material = harness.agentHistories.back().front().content;
+    EXPECT_EQ(timesIn(material, "一只猫趴在键盘上"), 1U);
+    EXPECT_EQ(timesIn(material, "消息6："), 0U) << "压进摘要的不再以原文出现";
+    EXPECT_EQ(timesIn(material, "消息7："), 1U);
 }
 
 TEST(EngagementContextTest, RecallSearchesBeyondWindowOncePerSession)

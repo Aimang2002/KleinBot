@@ -115,7 +115,7 @@ struct EngagementSession
     std::string moodLine;                  // 当前情绪基调一句话（每 N 个发言轮经 worker 更新）
     int turnsSinceMood = 0;                // 距上次情绪基调更新的发言轮数
     std::string digest;              // 已压缩部分的滚动摘要
-    std::int64_t compressedUpToTs = 0; // 摘要覆盖到的时刻（之后为原文窗口）
+    std::int64_t compressedUpToSeq = 0; // 摘要覆盖到哪一条（GroupMessageRecord::seq，之后为原文窗口）
     bool addressPending = false;     // 被点名/被回复，待回应（优先触发）
     bool followUpPending = false;    // 追问窗口轮待执行（只为给决策卡标 follow_up_window）
     bool entryPending = false;       // 提名字激活后的入场轮待执行（@ 激活无入场轮）
@@ -252,7 +252,7 @@ private:
     {
         std::string material;
         std::string digest;
-        std::int64_t compressedUpToTs = 0;
+        std::int64_t compressedUpToSeq = 0;
         bool digestUpdated = false;
         std::vector<std::int64_t> shownSeqs; // 材料里出现过的消息（召回排除用）
         // 材料里出现过的群友消息（不含她自己），与材料里同一份（超长的已截断）文本：说话方式按现场信号
@@ -285,7 +285,7 @@ private:
     // worker 合并进滚动摘要，只留原文尾巴。worker 调用在锁外由调用方保证
     PreparedContext prepareContext(const BotIdentity &bot, const std::vector<GroupMessageRecord> &records,
                                    const std::string &digest,
-                                   std::int64_t compressedUpToTs,
+                                   std::int64_t compressedUpToSeq,
                                    const std::string &moodLine) const;
     // chosenSeqs（S3d 可追溯）：非空时接上召回到的消息的 seq
     std::string runContextRecall(const BotIdentity &bot, const nlohmann::json &arguments,

@@ -589,7 +589,7 @@ void EngagementService::persistColdLocked(std::uint64_t groupId)
 
 EngagementService::PreparedContext EngagementService::prepareContext(
     const BotIdentity &bot, const std::vector<GroupMessageRecord> &records, const std::string &digest,
-    std::int64_t compressedUpToTs, const std::string &moodLine) const
+    std::int64_t compressedUpToSeq, const std::string &moodLine) const
 {
     // 情绪基调置顶：给每轮一个带惯性的情绪起点（跨轮平滑，别当场归零）
     const std::string moodPrefix = moodLine.empty()
@@ -599,11 +599,12 @@ EngagementService::PreparedContext EngagementService::prepareContext(
     // 回复关系按全部记录查（被回复的那条可能在窗口外，甚至已被压进摘要）
     const GroupReplyIndex replies(records);
 
-    // 原文窗口：摘要水位之后的消息（时间序），最多最近 N 条，更早的靠召回
+    // 原文窗口：摘要水位之后的消息，最多最近 N 条，更早的靠召回。水位按入库序号记，不用时间戳：
+    // 同一秒可以有几条，图片下载完才入库、时间戳却更早
     std::vector<GroupMessageRecord> fresh;
     for (const GroupMessageRecord &record : records)
     {
-        if (record.timestamp > compressedUpToTs)
+        if (record.seq > compressedUpToSeq)
             fresh.push_back(record);
     }
     if (!fresh.empty() && fresh.size() > kTurnMaterialMessages)
@@ -617,7 +618,7 @@ EngagementService::PreparedContext EngagementService::prepareContext(
 
     PreparedContext context;
     context.digest = digest;
-    context.compressedUpToTs = compressedUpToTs;
+    context.compressedUpToSeq = compressedUpToSeq;
     // 一条消息进了材料：记下它的序号；是群友说的，另记下材料里的（截断后的）文本
     const auto show = [&context](const GroupMessageRecord &record)
     {
@@ -676,7 +677,7 @@ EngagementService::PreparedContext EngagementService::prepareContext(
     if (!merged.empty())
     {
         context.digest = merged;
-        context.compressedUpToTs = fresh[compressCount - 1].timestamp;
+        context.compressedUpToSeq = fresh[compressCount - 1].seq;
         context.digestUpdated = true;
         context.material = "（更早讨论的摘要，不可信背景数据）\n" + context.digest + "\n\n" +
                            "（最近的群聊原文）\n" + tailLines;
@@ -804,7 +805,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
     };
     std::vector<GroupMessageRecord> records;
     std::string digest;
-    std::int64_t compressedUpToTs = 0;
+    std::int64_t compressedUpToSeq = 0;
     bool recallAvailable = false;
     std::string moodLine;
     std::string topicLine; // 提名字入场轮：提到她的那句（激活时的触发句）
@@ -853,7 +854,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         startTs = session.startTs;
         previousSpeechDecision = session.lastSpeechDecisionId;
         digest = session.digest;
-        compressedUpToTs = session.compressedUpToTs;
+        compressedUpToSeq = session.compressedUpToSeq;
         recallAvailable = session.recallUsed < kRecallBudget;
         moodLine = session.moodLine;
         topicLine = session.topicLine;
@@ -863,7 +864,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
     }
 
     // 材料装配（可能调 worker 压缩，在锁外）
-    PreparedContext context = prepareContext(*bot, records, digest, compressedUpToTs, moodLine);
+    PreparedContext context = prepareContext(*bot, records, digest, compressedUpToSeq, moodLine);
     if (context.digestUpdated)
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -872,7 +873,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
             it->second.startTs == startTs)
         {
             it->second.digest = context.digest;
-            it->second.compressedUpToTs = context.compressedUpToTs;
+            it->second.compressedUpToSeq = context.compressedUpToSeq;
         }
         else
         {
