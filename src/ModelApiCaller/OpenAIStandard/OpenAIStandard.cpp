@@ -6,6 +6,7 @@
 #include "../ThinkingText.h"
 #include "../TokenUsage.h"
 #include "../Log/Log.h"
+#include "../../Log/LogText.h"
 #include "../../utils/CurlRequestControl.h"
 #include "../../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
@@ -223,7 +224,7 @@ ChatResponse OpenAIStandard::chat_json_parse(const std::string &response)
     }
     catch (const std::exception &e)
     {
-        LOG_ERROR("JSON解析错误，错误内容：" + std::string(e.what()));
+        LOG_ERROR("JSON解析错误，错误内容：" + log_text::reasonOf(e));
         return response_body::malformed<ChatResponse>();
     }
 }
@@ -269,8 +270,7 @@ ImageResponse OpenAIStandard::draw_json_parse(const std::string &response)
     }
     catch (const std::exception &e)
     {
-        LOG_ERROR("Json解析失败。error：" + std::string(e.what()));
-        std::cerr << e.what() << '\n';
+        LOG_ERROR("Json解析失败。error：" + log_text::reasonOf(e));
         return response_body::malformed<ImageResponse>();
     }
 }
@@ -307,7 +307,7 @@ VisionResponse OpenAIStandard::vision_json_parse(const std::string &response)
     }
     catch (const std::exception &e)
     {
-        LOG_ERROR("返回的内容不是有效的Json对象。详细：" + std::string(e.what()));
+        LOG_ERROR("返回的内容不是有效的Json对象。详细：" + log_text::reasonOf(e));
         return response_body::malformed<VisionResponse>();
     }
     return responseFormat;

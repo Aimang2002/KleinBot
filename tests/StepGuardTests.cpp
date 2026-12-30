@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "Library/nlohmann/json.hpp"
 #include "utils/StepGuard.h"
 
 #include <chrono>
@@ -58,6 +59,17 @@ TEST(StepGuardTest, StandardExceptionIsReportedWithOwnerStepAndReason)
     ASSERT_EQ(harness.lines.size(), 1U);
     EXPECT_EQ(harness.lines[0].severity, StepGuard::Severity::Error);
     EXPECT_EQ(harness.lines[0].text, "测试线程：群列表刷新 出异常，这一步跳过：群名是空值");
+}
+
+// 传输线程的步骤会解析收到的消息：JSON 异常自带一段输入，不能跟着进日志（#46）
+TEST(StepGuardTest, JsonExceptionIsReportedWithoutTheInput)
+{
+    Harness harness;
+    EXPECT_FALSE(harness.guard.run("一步", [] { const nlohmann::json document = nlohmann::json::parse("[\"薄荷\" 茉莉]"); }));
+    ASSERT_EQ(harness.lines.size(), 1U);
+    EXPECT_NE(harness.lines[0].text.find("parse_error"), std::string::npos) << harness.lines[0].text;
+    EXPECT_EQ(harness.lines[0].text.find("薄荷"), std::string::npos) << harness.lines[0].text;
+    EXPECT_EQ(harness.lines[0].text.find("茉"), std::string::npos) << harness.lines[0].text;
 }
 
 TEST(StepGuardTest, AnyOtherExceptionTypeIsCaughtToo)

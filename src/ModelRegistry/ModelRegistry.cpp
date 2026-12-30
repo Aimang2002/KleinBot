@@ -1,5 +1,6 @@
 #include "ModelRegistry.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
@@ -185,7 +186,7 @@ bool ModelRegistry::reload()
     }
     catch (const std::exception &e)
     {
-        LOG_FATAL("Models JSON 解析失败！error:" + std::string(e.what()));
+        LOG_FATAL("Models JSON 解析失败！error:" + log_text::reasonOf(e));
         return false;
     }
     if (!document.contains("Models") || !document["Models"].is_array())

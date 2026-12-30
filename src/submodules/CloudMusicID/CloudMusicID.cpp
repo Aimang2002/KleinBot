@@ -1,4 +1,5 @@
 #include "../../Log/Log.h"
+#include "../../Log/LogText.h"
 #include "../../utils/CurlRequestControl.h"
 #include "CloudMusicID.h"
 #include "../../../Library/nlohmann/json.hpp"
@@ -71,7 +72,7 @@ nlohmann::json CloudMusicID::searchSong(const std::string &songName)
     }
     catch (const std::exception &e)
     {
-        LOG_ERROR("搜歌接口的响应不是 JSON：" + std::string(e.what()));
+        LOG_ERROR("搜歌接口的响应不是 JSON：" + log_text::reasonOf(e));
         return {};
     }
 }

@@ -2,6 +2,7 @@
 #include "../utils/CurlRequestControl.h"
 #include "../utils/JsonRead.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 
 #include <curl/curl.h>
 
@@ -111,7 +112,7 @@ OneBotApiResult HttpApiChannel::call(const std::string &action, nlohmann::json p
     }
     catch (const std::exception &error)
     {
-        LOG_ERROR("OneBot HTTP API 通道响应解析失败：" + std::string(error.what()));
+        LOG_ERROR("OneBot HTTP API 通道响应解析失败：" + log_text::reasonOf(error));
         result.networkError = true;
     }
     return result;

@@ -1,5 +1,6 @@
 #include "StepGuard.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 
 #include <algorithm>
 
@@ -22,7 +23,7 @@ StepGuard::StepGuard(std::string owner, Clock clock, Reporter reporter)
 }
 
 // 记账与记日志自己也可能抛（内存不足、日志线程没起来）：吞掉，保护不能反过来弄垮线程
-void StepGuard::noteFailure(std::string_view name, const char *reason) noexcept
+void StepGuard::noteFailure(std::string_view name, const std::exception *error) noexcept
 {
     try
     {
@@ -39,6 +40,7 @@ void StepGuard::noteFailure(std::string_view name, const char *reason) noexcept
             failure.unreported == 0 ? "" : "（期间另有 " + std::to_string(failure.unreported) + " 次）";
         failure.lastReported = now;
         failure.unreported = 0;
+        const std::string reason = error != nullptr ? log_text::reasonOf(*error) : "未知类型的异常";
         reporter(Severity::Error, owner + "：" + std::string(name) + " 出异常，这一步跳过" + since + "：" + reason);
     }
     catch (...)

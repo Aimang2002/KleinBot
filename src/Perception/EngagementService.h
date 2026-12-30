@@ -222,7 +222,8 @@ public:
 
     // @ 硬激活（Message 群 @ 路径调用）：清旧建新开会话；回答本身走既有
     // 回复路径，不入场轮。会话已存活时仅记活动
-    void onAtActivated(std::uint64_t groupId, const std::string &triggerText);
+    void onAtActivated(std::uint64_t groupId, const std::string &triggerText,
+                       const std::string &triggerMessageId = {});
 
     // 她经 @ 路径回答了（Message 在确有出站时调用一次，分条发送也只调一次）：
     // 在场账本记一句应答（不占份额）；会话存活时算会话活动并打开追问窗口
@@ -259,10 +260,13 @@ private:
         std::vector<std::string> peerTexts;
     };
 
+    // triggerMessageId 只写进日志，触发句的正文不进日志
     void createSessionLocked(std::uint64_t groupId, const std::string &topicLine,
-                             std::int64_t now, const char *source);
+                             const std::string &triggerMessageId, std::int64_t now,
+                             const char *source);
+    // reason 可能是她自己写的话；这时由 reasonForLog 给日志用的说法，空 = reason 是程序写的，照记
     void endSessionLocked(EngagementSession &session, std::int64_t now,
-                          std::string reason, bool forced);
+                          std::string reason, bool forced, const std::string &reasonForLog = {});
     // 离场的唯一实现（锁内）：记离场、按 stepBack 进入退场期、结束存活的会话
     void leaveLocked(std::uint64_t groupId, std::int64_t now, bool stepBack,
                      const std::string &reason);

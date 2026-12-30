@@ -9,6 +9,7 @@
 #include "../Affect/KnowledgeGuard.h"
 #include "../Affect/KnowledgeLedger.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../Memory/GroupCard.h"
 #include "../Port/RecallTrace.h"
 #include "../utils/LocalDate.h"
@@ -929,7 +930,7 @@ std::string ReflectionService::ask(std::uint64_t groupId, const Target &target, 
     }
     catch (const std::exception &exception)
     {
-        LOG_WARNING("回想：群 " + std::to_string(groupId) + " 模型调用异常：" + exception.what());
+        LOG_WARNING("回想：群 " + std::to_string(groupId) + " 模型调用异常：" + log_text::reasonOf(exception));
         raw.clear();
     }
     report.latencyMs = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1111,7 +1112,8 @@ ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::stri
                 }
             }
             ++report.rejected;
-            LOG_INFO("回想：群 " + std::to_string(groupId) + " 群卡一项没收（" + reason + "）");
+            LOG_INFO("回想：群 " + std::to_string(groupId) + " 群卡一项没收（" + KnowledgeGuard::reasonForLog(reason) +
+                     "）");
         }
     }
     return unwritten;
@@ -1210,7 +1212,7 @@ ConsolidationReport ReflectionService::proposeNow()
     }
     catch (const std::exception &exception)
     {
-        LOG_WARNING(std::string("整理：模型调用异常：") + exception.what());
+        LOG_WARNING(std::string("整理：模型调用异常：") + log_text::reasonOf(exception));
         raw.clear();
     }
     report.latencyMs = static_cast<long>(
@@ -1254,7 +1256,7 @@ ConsolidationReport ReflectionService::proposeNow()
         if (!reason.empty())
         {
             ++report.rejected;
-            LOG_INFO(std::string("整理：一条") + what + "没收（" + reason + "）");
+            LOG_INFO(std::string("整理：一条") + what + "没收（" + KnowledgeGuard::reasonForLog(reason) + "）");
             return;
         }
         ProposalItem item;

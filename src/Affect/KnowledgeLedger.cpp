@@ -709,7 +709,7 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
              "，丢弃 " + std::to_string(result.rejected.size()) + " 条");
     for (const RejectedChange &rejected : result.rejected)
         LOG_INFO("认识账本：运行 " + result.runId + " 第 " + std::to_string(rejected.index + 1) +
-                 " 条丢弃：" + rejected.reason);
+                 " 条丢弃：" + KnowledgeGuard::reasonForLog(rejected.reason));
     return result;
 }
 

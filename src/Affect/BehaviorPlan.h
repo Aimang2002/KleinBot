@@ -61,6 +61,8 @@ struct BehaviorPlan
     nlohmann::json toJson() const;
     static std::optional<BehaviorPlan> fromJson(const nlohmann::json &value,
                                                 std::string &error);
+    // error 写进日志时的样子：": " 后面是模型写的取值，日志不写
+    static std::string errorForLog(const std::string &error);
 };
 
 bool isKnownBehaviorAction(const std::string &action);

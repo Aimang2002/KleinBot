@@ -4,6 +4,7 @@
 #include "FactsCard.h"
 #include "PlanTask.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../utils/Utils.hpp"
 #include "../../Library/nlohmann/json.hpp"
 
@@ -407,7 +408,7 @@ Decision JudgePolicy::decideFor(const SituationCard &card, const std::string &tr
     }
     catch (const std::exception &exception)
     {
-        LOG_WARNING("judge 调用异常，回退基线：" + std::string(exception.what()));
+        LOG_WARNING("judge 调用异常，回退基线：" + log_text::reasonOf(exception));
         raw.clear();
     }
     result.latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -425,7 +426,8 @@ Decision JudgePolicy::decideFor(const SituationCard &card, const std::string &tr
     if (!plan)
     {
         LOG_WARNING("judge 输出不可用，回退基线（" + card.source + "/" + card.triggerKind +
-                    "，群 " + std::to_string(card.groupId) + "）：" + error);
+                    "，群 " + std::to_string(card.groupId) + "）：" +
+                    BehaviorPlan::errorForLog(error));
         return result;
     }
     result.plan = std::move(*plan);

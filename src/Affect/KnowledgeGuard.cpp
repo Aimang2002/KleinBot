@@ -82,6 +82,7 @@ std::string withoutQuoteMarks(const std::string &text)
             plain += unit;
     return plain;
 }
+constexpr const char *kMarkerNotHeard = "只有一个人说或只出现一两次，不算群里的说话方式";
 } // namespace
 
 bool KnowledgeGuard::templateShaped(const std::string &text, std::string &reason)
@@ -257,6 +258,11 @@ KnowledgeGuard::MarkerSpread KnowledgeGuard::markerSpread(const std::string &mar
     return {speakers.size(), messages.size()};
 }
 
+std::string KnowledgeGuard::reasonForLog(const std::string &reason)
+{
+    return reason.find(kMarkerNotHeard) == std::string::npos ? reason : std::string("有个标记") + kMarkerNotHeard;
+}
+
 bool KnowledgeGuard::markersHeard(const std::vector<std::string> &markers,
                                   const std::optional<std::vector<KnowledgeUtterance>> &utterances,
                                   std::string &reason)
@@ -273,7 +279,7 @@ bool KnowledgeGuard::markersHeard(const std::vector<std::string> &markers,
         const MarkerSpread spread = markerSpread(marker, *utterances);
         if (spread.speakers < kStyleMinSpeakers || spread.messages < kStyleMinMessages)
         {
-            reason = "“" + marker + "”只有一个人说或只出现一两次，不算群里的说话方式";
+            reason = "“" + marker + "”" + kMarkerNotHeard;
             return false;
         }
     }

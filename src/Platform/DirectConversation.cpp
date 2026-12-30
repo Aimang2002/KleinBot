@@ -4,6 +4,7 @@
 #include "../ChatService/ChatService.h"
 #include "../ChatService/ReplyStatusText.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../Port/UsageLabels.h"
 #include "../utils/TextSplit.h"
 #include "../utils/Utils.hpp"
@@ -64,7 +65,7 @@ void DirectConversation::receive(const InboundEvent &event)
     catch (const std::exception &error)
     {
         // 一条消息出了异常不该让整个平台停下，也不能让对方干等
-        LOG_ERROR("处理一对一消息时出现异常：" + std::string(error.what()));
+        LOG_ERROR("处理一对一消息时出现异常：" + log_text::reasonOf(error));
         platform.send(event.conversation, TextMessage{"系统提示：处理这条消息时出错了，请稍后再试。"});
     }
 }

@@ -98,7 +98,7 @@ while (running) {
         retryLog.succeeded("WebSocket（服务器模式）连接成功");
         runOneBotWebSocketSession(...);
     } catch (boost::system::system_error &se) { failure = localToUtf8(se.what()); }
-      catch (e) { failure = e.what(); }
+      catch (e) { failure = log_text::reasonOf(e); }
     if (running) { retryLog.failed("WebSocket（服务器模式）<哪一步>失败（目标 host:port/path）：" + failure); waitBeforeRetry(5s); }
 }
 ```

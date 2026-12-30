@@ -1,5 +1,6 @@
 #include "ToolLoop.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../Tool/ToolArgumentParser.h"
 #include "../Tool/ToolRegistry.h"
 
@@ -107,7 +108,7 @@ ToolResult executeCall(const ResponseToolCall &call, const ToolRegistry *tools,
         path = CallPath::Threw;
         result = ToolResult{};
         result.model_content = "错误：工具执行失败 " + std::string(e.what());
-        LOG_ERROR(hooks.log.toolLabel + call.name + " 执行异常：" + std::string(e.what()));
+        LOG_ERROR(hooks.log.toolLabel + call.name + " 执行异常：" + log_text::reasonOf(e));
     }
     return result;
 }

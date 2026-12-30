@@ -1,5 +1,6 @@
 #include "ResetChatCommand.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 
 #include <exception>
 
@@ -12,7 +13,7 @@ CommandResult ResetChatCommand::execute(const CommandContext &ctx)
     }
     catch (const std::exception &e)
     {
-        LOG_ERROR(e.what());
+        LOG_ERROR(log_text::reasonOf(e));
         return {TextMessage{"重置对话失败！"}};
     }
 }

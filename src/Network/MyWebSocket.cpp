@@ -1,4 +1,5 @@
 #include "MyWebSocket.h"
+#include "../Log/LogText.h"
 #include "OneBotWebSocketSession.h"
 #include "BearerAuth.h"
 #include "HostResolver.h"
@@ -102,7 +103,7 @@ void MyWebSocket::connectWebSocket(
         }
         catch (std::exception const &e)
         {
-            failure = e.what();
+            failure = log_text::reasonOf(e);
         }
 
         if (running.load())

@@ -7,6 +7,7 @@
 #include "WebhookSignature.h"
 #include "WebSocketHead.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../Protocol/OneBot/OneBotMessageId.h"
 #include "../utils/Encoding.h"
 
@@ -106,7 +107,7 @@ public:
         }
         catch (const std::exception &error)
         {
-            LOG_ERROR("投递回执处理异常：" + std::string(error.what()));
+            LOG_ERROR("投递回执处理异常：" + log_text::reasonOf(error));
         }
     }
 
@@ -239,7 +240,7 @@ void EventServer::answerReadyRequests()
         }
         catch (const std::exception &error)
         {
-            LOG_ERROR("OneBot HTTP事件处理失败，只影响这一个请求：" + std::string(error.what()));
+            LOG_ERROR("OneBot HTTP事件处理失败，只影响这一个请求：" + log_text::reasonOf(error));
         }
         connection = connections.erase(connection);
     }
@@ -458,7 +459,7 @@ void OneBotHttpTransport::runApiSender(
         }
         catch (const std::exception &error)
         {
-            LOG_ERROR("OneBot HTTP API处理失败：" + std::string(error.what()));
+            LOG_ERROR("OneBot HTTP API处理失败：" + log_text::reasonOf(error));
         }
     }
 
@@ -494,7 +495,7 @@ void OneBotHttpTransport::runEventServer(
         }
         catch (const std::exception &error)
         {
-            failure = error.what();
+            failure = log_text::reasonOf(error);
         }
 
         if (running.load())

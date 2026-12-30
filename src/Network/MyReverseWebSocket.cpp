@@ -1,4 +1,5 @@
 #include "MyReverseWebSocket.h"
+#include "../Log/LogText.h"
 #include "OneBotWebSocketSession.h"
 #include "BearerAuth.h"
 #include "IoPump.h"
@@ -184,7 +185,7 @@ void MyReverseWebSocket::connectReverseWebSocket(
                 }
                 catch (std::exception const &e)
                 {
-                    reportConnectionFailure(e.what());
+                    reportConnectionFailure(log_text::reasonOf(e));
                 }
             }
         }
@@ -201,7 +202,7 @@ void MyReverseWebSocket::connectReverseWebSocket(
         }
         catch (std::exception const &e)
         {
-            failure = e.what();
+            failure = log_text::reasonOf(e);
         }
 
         // 只有监听本身失败才走到这里（停止时 running 已为 false）：

@@ -21,6 +21,7 @@
 #include "../Application/ShadowDecision.h"
 #include "../ChatService/ReplyStatusText.h"
 #include "../utils/LocalDate.h"
+#include "../Log/LogText.h"
 #include "Message.h"
 #include "ConversationReach.h"
 #include "../Memory/GroupCard.h"
@@ -33,6 +34,13 @@
 
 namespace
 {
+// 日志里认出是哪条消息：哪个会话、谁发的、消息编号
+std::string messageLabel(const InboundMessage &message, const std::string &messageId)
+{
+	const std::string place = message.message_type == "group" ? "群 " + std::to_string(message.group_id) : "私聊";
+	return place + "，用户 " + std::to_string(message.user_id) + "，消息 " + messageId;
+}
+
 // 她这一轮说出口的话：有文字就是文字，用语音说的取原话，发了图只留一个标签
 std::string spokenWords(const ChatReply &reply, bool textWillSend)
 {
@@ -182,18 +190,19 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		}
 	}
 
+	const std::string triggerMessageId = !current_data.message_id_raw.empty()
+		? current_data.message_id_raw
+		: std::to_string(current_data.message_id);
+
 	// 未命中命令 → LLM 对话 / 图像识别
 	try
 	{
-		std::cout << "[" << current_data.message_type << "]" << current_data.user_id << ":" << current_data.plain_text << std::endl;
-
 		std::string conversationText = current_data.plain_text;
 		std::string inboundAssetId;
 		std::optional<ChatImageContent> currentImage;
 		const bool isGroup = current_data.message_type == "group";
-		const std::string triggerMessageId = !current_data.message_id_raw.empty()
-			? current_data.message_id_raw
-			: std::to_string(current_data.message_id);
+		LOG_INFO("入站消息：" + messageLabel(current_data, triggerMessageId) + "，" +
+				 log_text::charCount(current_data.plain_text));
 		if (!current_data.message_data_url.empty())
 		{
 			std::optional<ImageAsset> asset;
@@ -256,7 +265,8 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			// @ 硬激活（意志层 v2）：回答走下方既有回复路径；话题会话的
 			// 开启/合并由 EngagementService 决定
 			if (this->groupContext != nullptr)
-				this->groupContext->onAtActivated(current_data.group_id, current_data.plain_text);
+				this->groupContext->onAtActivated(current_data.group_id, current_data.plain_text,
+					triggerMessageId);
 
 			if (splitConversations)
 			{
@@ -574,7 +584,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 	}
 	catch (const std::exception &e)
 	{
-		std::cerr << e.what() << '\n';
+		LOG_ERROR("处理消息时出现异常（" + messageLabel(current_data, triggerMessageId) + "）：" + log_text::reasonOf(e));
 	}
 }
 

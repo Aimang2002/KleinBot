@@ -1,6 +1,7 @@
 #include "DecisionStore.h"
 
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../utils/FsUtil.h"
 #include "../../Library/nlohmann/json.hpp"
 
@@ -56,14 +57,14 @@ std::optional<DecisionRecord> readDecision(sqlite3_stmt *statement)
         const std::optional<BehaviorPlan> parsed = BehaviorPlan::fromJson(plan, error);
         if (!parsed)
         {
-            LOG_WARNING("决策记录计划解析失败：" + error + "（decision_id=" + record.decisionId + "）");
+            LOG_WARNING("决策记录计划解析失败：" + BehaviorPlan::errorForLog(error) + "（decision_id=" + record.decisionId + "）");
             return std::nullopt;
         }
         record.plan = *parsed;
     }
     catch (const std::exception &exception)
     {
-        LOG_WARNING("决策记录计划 JSON 损坏：" + std::string(exception.what()) +
+        LOG_WARNING("决策记录计划 JSON 损坏：" + log_text::reasonOf(exception) +
                     "（decision_id=" + record.decisionId + "）");
         return std::nullopt;
     }

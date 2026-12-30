@@ -76,6 +76,8 @@ public:
     // 说话方式的认识与群卡的说话形态共用这一处
     static bool markersHeard(const std::vector<std::string> &markers,
                              const std::optional<std::vector<KnowledgeUtterance>> &utterances, std::string &reason);
+    // 没收原因写进日志时的样子：markersHeard 的原因里引着群里的原话，日志不写那个词
+    static std::string reasonForLog(const std::string &reason);
     // 正文的形状（ADR-035）：一行“当…时，我…”，可选“例：…”；不合格时 reason 写一句中文原因
     static bool templateShaped(const std::string &text, std::string &reason);
     // 连续数字超过 KnowledgeRules::kMaxDigitRun 个（像群号或 QQ 号）

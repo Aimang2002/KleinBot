@@ -59,12 +59,12 @@ public:
         }
         catch (const std::exception &exception)
         {
-            noteFailure(name, exception.what());
+            noteFailure(name, &exception);
             return false;
         }
         catch (...)
         {
-            noteFailure(name, "未知类型的异常");
+            noteFailure(name, nullptr);
             return false;
         }
         if (!failures.empty())
@@ -81,7 +81,8 @@ private:
         TimePoint lastFailed;
     };
 
-    void noteFailure(std::string_view name, const char *reason) noexcept;
+    // error 空 = 抛出的不是 std::exception
+    void noteFailure(std::string_view name, const std::exception *error) noexcept;
     void noteSuccess(std::string_view name) noexcept;
     Failure &track(std::string_view name);
 

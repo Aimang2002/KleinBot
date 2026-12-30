@@ -1,5 +1,6 @@
 #include "Consolidation.h"
 
+#include "../Log/LogText.h"
 #include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 
@@ -130,7 +131,7 @@ std::optional<ConsolidationOutput> parseConsolidation(const std::string &raw, st
     }
     catch (const std::exception &exception)
     {
-        error = std::string("json:") + exception.what();
+        error = "json:" + log_text::reasonOf(exception);
         return std::nullopt;
     }
     if (!root.is_object())

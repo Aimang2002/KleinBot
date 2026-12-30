@@ -24,6 +24,7 @@
 #include "Message/ConversationSplit.h"
 #include "Message/Message.h"
 #include "Log/Log.h"
+#include "Log/LogText.h"
 #include "MessageQueue/InboundMessageQueue.h"
 #include "src/Network/MyReverseWebSocket.h"
 #include "src/Network/MyWebSocket.h"
@@ -410,6 +411,17 @@ void init(int schemaVersion)
 	LOG_INFO("当前配置Schema版本：" + std::to_string(schemaVersion));
 }
 
+// 令牌本身不打印：标准输出常被重定向到文件，谁能看日志谁就能改配置
+void logPanelAccess(const WebUiSettings &webUi, const std::string &configPath)
+{
+	// 面板未启用或令牌为空时面板本身不会启动
+	if (!webUi.enabled || webUi.accessToken.empty())
+		return;
+	LOG_INFO("Web 配置面板：http://" + webUi.bind + ":" + std::to_string(webUi.port) + "/");
+	LOG_INFO("面板访问令牌在配置文件 " + configPath +
+			 " 的 webui.access_token 里（那里写的是 from_env 时，在它指定的环境变量里）");
+}
+
 int main(int argc, char **argv)
 {
 	std::signal(SIGINT, signalHandler);
@@ -448,6 +460,8 @@ int main(int argc, char **argv)
 	if (ConfigTemplate::createIfMissing(configPath, bootstrapToken))
 	{
 		LOG_INFO("首次运行：已生成默认配置文件 " + configPath);
+		// 紧跟着生成打印：带 --check-config 首次运行时后面就退出了，下一次启动已经不算首次
+		LOG_INFO("面板访问令牌（只在生成时显示这一次）：" + bootstrapToken);
 		LOG_WARNING("默认配置为占位骨架，请通过面板或直接编辑文件补全机器人 QQ、默认模型与通信配置后重启。");
 	}
 
@@ -479,14 +493,7 @@ int main(int argc, char **argv)
 	const TransportConfig &transportConfig = settings.transport;
 	LOG_INFO("当前通信模式：" + transportModeDisplayName(transportConfig.mode) +
 	         "（配置值 " + transportModeName(transportConfig.mode) + "）");
-	// 面板地址与令牌每次启动都打印：只在首跑生成骨架时打一次，之后找回令牌要翻配置文件；
-	// 面板未启用或令牌为空时面板本身不会启动，不打印
-	if (settings.webUi.enabled && !settings.webUi.accessToken.empty())
-	{
-		LOG_INFO("Web 配置面板：http://" + settings.webUi.bind + ":" +
-		         std::to_string(settings.webUi.port) + "/");
-		LOG_INFO("面板访问令牌：" + settings.webUi.accessToken);
-	}
+	logPanelAccess(settings.webUi, configPath);
 	ModelRegistry models(kModelRegistryPath);
 	// 配置引用的模型名对照注册表（启动）：硬引用 LOG_ERROR、软引用 LOG_WARNING，
 	// 只记录、不阻止启动。注册表一个模型都没有（首次部署还没建表）时不重复刷：
@@ -961,12 +968,12 @@ int main(int argc, char **argv)
 			{
 				// 失败原因进日志（生产只留 WARNING+），否则排障只能看到"无结果"
 				LOG_WARNING("群聊瞥视视觉调用失败：HTTP " + std::to_string(response.code) +
-							(response.error_message.empty() ? "" : "，" + response.error_message) +
+							(response.error_message.empty() ? "" : "，" + HealthAggregator::sanitizeDetail(response.error_message)) +
 							"（" + asset.asset_id + "）");
 				return {};
 			}
 			if (response.content.empty() && !response.refusal.empty())
-				LOG_WARNING("群聊瞥视视觉拒绝：" + response.refusal + "（" + asset.asset_id + "）");
+				LOG_WARNING("群聊瞥视视觉拒绝：说明 " + log_text::charCount(response.refusal) + "（" + asset.asset_id + "）");
 			return response.content;
 		});
 	groupContextService.setGlance(&glanceService);
@@ -1108,7 +1115,7 @@ int main(int argc, char **argv)
 			}
 			catch (const std::exception &exception)
 			{
-				LOG_ERROR("消息处理任务异常：" + std::string(exception.what()));
+				LOG_ERROR("消息处理任务异常：" + log_text::reasonOf(exception));
 			}
 			catch (...)
 			{

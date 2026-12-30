@@ -12,10 +12,9 @@
 #include "../Tool/ToolContext.h"
 #include "../utils/Utils.hpp"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../ModelApiCaller/ModelFailover.h"
 #include "../Port/UsageLabels.h"
-
-#include <iostream>
 
 namespace
 {
@@ -24,6 +23,11 @@ ChatReply failedReply(ChatReply reply, ReplyFailure failure)
     reply.status = ReplyStatus::Failed;
     reply.failure = failure;
     return reply;
+}
+
+std::string scopeLabel(const ConversationScope &scope)
+{
+    return "用户 " + std::to_string(scope.speaker) + (scope.id.empty() ? "" : "，会话 " + scope.id);
 }
 
 // 供应商写的原因只进日志。它可能带着密钥，用自检报警的同一个函数抹掉（同时压成一行、截到 200 字）
@@ -152,7 +156,7 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
         LOG_WARNING("早前对话摘要注入失败：请求中没有 user 消息");
 
     // 4. 调用 LLM + 工具调用循环
-    std::cout << "Send to model..." << std::endl;
+    LOG_INFO("请求模型：" + scopeLabel(scope));
     bundle.request.usage_label = usageLabel;
     bundle.request.conversation_id = scope.id;
     ChatResponse response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
@@ -308,7 +312,7 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
         notice = ReplyNotice::ContentFiltered;
     }
 
-    std::cout << "\033[32m" << "Model response: " << "\033[0m" << LLM_content << std::endl;
+    LOG_INFO("模型回复：" + scopeLabel(scope) + "，" + log_text::charCount(LLM_content));
     if (!suppressTerminalTextReply)
     {
         resultReply.status = ReplyStatus::Spoke;

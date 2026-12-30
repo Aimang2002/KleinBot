@@ -332,4 +332,9 @@ std::optional<BehaviorPlan> BehaviorPlan::fromJson(const nlohmann::json &value, 
     return std::nullopt;
 }
 
+std::string BehaviorPlan::errorForLog(const std::string &error)
+{
+    return error.substr(0, error.find(": "));
+}
+
 } // namespace affect

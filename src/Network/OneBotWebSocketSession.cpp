@@ -1,4 +1,5 @@
 #include "OneBotWebSocketSession.h"
+#include "../Log/LogText.h"
 #include "VoiceAttachmentCleanup.h"
 
 #include <chrono>
@@ -148,7 +149,7 @@ void runOneBotWebSocketSession(
                 }
                 catch (const std::exception &error)
                 {
-                    LOG_ERROR("OneBot WebSocket数据解析失败：" + std::string(error.what()));
+                    LOG_ERROR("OneBot WebSocket数据解析失败：" + log_text::reasonOf(error));
                 }
 
                 startRead();

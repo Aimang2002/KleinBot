@@ -40,6 +40,7 @@ add_executable(kleinbot_tests
     KnowledgeLedgerTests.cpp
     KnowledgeRecallTests.cpp
     LiveTests.cpp
+    LogPrivacyTests.cpp
     MemoryOriginTests.cpp
     MemoryRecallTests.cpp
     ModelCatalogTests.cpp
@@ -147,6 +148,24 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/architecture_dependency_test.py
             --self-test
+    )
+    add_test(
+        NAME LogPrivacyPython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/log_privacy_test.py
+            --source-root ${PROJECT_SOURCE_DIR}/src
+    )
+    add_test(
+        NAME LogPrivacySelfTestPython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/log_privacy_test.py
+            --self-test
+    )
+    add_test(
+        NAME PanelTokenOutputPython
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/panel_token_output_test.py
+            --bot $<TARGET_FILE:KleinBot>
     )
     add_test(
         NAME ConsoleSymbolsPython

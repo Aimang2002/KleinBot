@@ -9,6 +9,8 @@
 #include <curl/curl.h>
 
 #if defined(__linux__)
+#include <cerrno>
+#include <system_error>
 #include <sys/types.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
@@ -105,7 +107,7 @@ std::string ComputerStatus::getInet6()
 
     if (getifaddrs(&ifaddr) == -1)
     {
-        perror("getifaddrs");
+        LOG_ERROR("无法获取 IPv6 接口地址：" + std::error_code(errno, std::generic_category()).message());
         return "";
     }
 

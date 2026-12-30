@@ -1,6 +1,7 @@
 #include "Reflection.h"
 
 #include "KnowledgeGuard.h"
+#include "../Log/LogText.h"
 #include "../Memory/GroupCardShape.h"
 #include "../utils/Hash.h"
 #include "../utils/JsonRead.h"
@@ -273,7 +274,7 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
     }
     catch (const std::exception &exception)
     {
-        error = std::string("json:") + exception.what();
+        error = "json:" + log_text::reasonOf(exception);
         return std::nullopt;
     }
     if (!root.is_object())

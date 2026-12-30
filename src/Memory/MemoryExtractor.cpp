@@ -1,5 +1,6 @@
 #include "MemoryExtractor.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../ModelApiCaller/ModelFailover.h"
 #include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
@@ -219,7 +220,7 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
     {
         // 整份读不出（如回复被截断）这批就不记，也不算没成：同样的输入重发多半还是读不出，
         // 而学习积压在模型恢复时把次数清零，进去了总重试次数没有上限
-        LOG_ERROR("长期记忆 JSON 解析失败：" + std::string(error.what()));
+        LOG_ERROR("长期记忆 JSON 解析失败：" + log_text::reasonOf(error));
     }
     return {ExtractionOutcome::Status::Done, std::move(mutations)};
 }

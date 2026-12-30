@@ -1,4 +1,5 @@
 #include "ConfigLoader.h"
+#include "../Log/LogText.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
@@ -598,7 +599,7 @@ ConfigLoadResult ConfigLoader::loadText(const std::string &content) const
     catch (const std::exception &error)
     {
         return {nullptr, {{ConfigSeverity::Fatal, ConfigErrorCategory::Syntax,
-                           "$", "JSON 解析失败：" + std::string(error.what())}}};
+                           "$", "JSON 解析失败：" + log_text::reasonOf(error)}}};
     }
 }
 

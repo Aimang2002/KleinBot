@@ -3780,3 +3780,52 @@ TEST(EngagementCardTest, WithoutTheRulesEverythingIsShownAsBefore)
     EXPECT_NE(turn.judged.find("你记下：在看牙；开木工坊"), std::string::npos) << turn.judged;
     EXPECT_EQ(changed, "改好了，卡片现在是——这个人（QQ 42）：你记下：话痨；开木工坊");
 }
+
+// ===== 日志里没有群里的话（#46）：只写群号、消息编号、字数 =====
+
+TEST(EngagementLogTest, SessionLifecycleLeavesNoChatInTheOutput)
+{
+    Harness harness;
+    testing::internal::CaptureStdout();
+    // 被 @ 开启 → 她带着理由离场 → 新会话让旧的让位 → 保留期满清理
+    harness.service->onAtActivated(8823, "阳台的薄荷", "501");
+    harness.feed(8823, "窗台的茉莉", harness.now);
+    harness.turnResponses.push_back(leaveResponse("聊完花草了"));
+    harness.service->runTurn(8823);
+    harness.service->onAtActivated(8823, "屋顶的月季", "502");
+    harness.service->leaveTopic(8823, false, "先去浇水");
+    harness.now += 3 * 3600;
+    harness.service->pump(harness.now);
+    // 提名字开启
+    GroupMessageRecord named = record(8824, 42, "小白", "Klein 看海棠", harness.now, true);
+    named.messageId = "503";
+    harness.service->onGroupMessage(named, false);
+    const std::string output = testing::internal::GetCapturedStdout();
+
+    ASSERT_FALSE(harness.service->sessionOf(8823).has_value()) << "保留期满应已清理";
+    ASSERT_TRUE(harness.service->sessionOf(8824).has_value());
+    for (const char *chat : {"薄荷", "茉莉", "月季", "海棠", "花草", "浇水", "小白"})
+        EXPECT_EQ(output.find(chat), std::string::npos) << chat << "\n" << output;
+    for (const char *part :
+         {"话题会话开启（@）：群 8823（触发消息 501，5 字）", "会话离场：群 8823（理由 5 字）",
+          "旧会话上下文让位：群 8823（上一话题的触发句 5 字）", "触发消息 502，5 字",
+          "话题会话结束（自然）：群 8823，原因：离场", "会话保留期满清理：群 8823（上一话题的触发句 5 字）",
+          "话题会话开启（提名字）：群 8824（触发消息 503，9 字）"})
+        EXPECT_NE(output.find(part), std::string::npos) << part << "\n" << output;
+}
+
+TEST(EngagementLogTest, ColdStartLeavesNoChatInTheOutput)
+{
+    Harness harness;
+    ColdFlow flow(harness);
+    flow.setMembers(200);
+    flow.warm(3, 4);
+    testing::internal::CaptureStdout();
+    flow.spike(12);
+    const std::string output = testing::internal::GetCapturedStdout();
+
+    ASSERT_TRUE(harness.service->sessionOf(77500).has_value());
+    EXPECT_EQ(output.find("聊爆"), std::string::npos) << output;
+    EXPECT_NE(output.find("话题会话开启（冷启动）：群 77500（触发消息 编号未知，7 字）"), std::string::npos) << output;
+    EXPECT_NE(output.find("冷启动热度尖峰：群 77500，提交自决入场轮"), std::string::npos) << output;
+}

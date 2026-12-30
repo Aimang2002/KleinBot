@@ -153,11 +153,12 @@ void GroupContextService::onAtAnswered(std::uint64_t groupId)
     engagement->onAtAnswered(groupId);
 }
 
-void GroupContextService::onAtActivated(std::uint64_t groupId, const std::string &triggerText)
+void GroupContextService::onAtActivated(std::uint64_t groupId, const std::string &triggerText,
+                                        const std::string &triggerMessageId)
 {
     if (!observingGroup(groupId) || engagement == nullptr)
         return;
-    engagement->onAtActivated(groupId, triggerText);
+    engagement->onAtActivated(groupId, triggerText, triggerMessageId);
 }
 
 std::string GroupContextService::assemble(std::uint64_t groupId,

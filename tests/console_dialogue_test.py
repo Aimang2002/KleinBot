@@ -140,7 +140,12 @@ class ConsoleDialogueTest(unittest.TestCase):
             [(message["role"], message["content"]) for message in messages[1:]],
             [("user", "你好"), ("assistant", "回复1"), ("user", "还在吗")],
         )
-        self.assertIn("Send to model", (self.database.parent / "logs/console.log").read_text(encoding="utf-8"))
+        log = (self.database.parent / "logs/console.log").read_text(encoding="utf-8")
+        self.assertIn("请求模型", log)
+        # 日志里只有字数，没有双方的话
+        self.assertIn("3 字", log)
+        for words in ("你好", "还在吗", "回复1", "回复2"):
+            self.assertNotIn(words, log)
         self.assertFalse((self.root / "logs").exists())
         self.assertFalse(self.live_database.exists())
         # 内部编号在自己发号的那一段，不是配置里的管理员

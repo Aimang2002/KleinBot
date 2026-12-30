@@ -19,6 +19,7 @@
 #include "../Port/ToolNames.h"
 #include "../utils/LocalDate.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../Memory/TextRecall.h"
 #include "../Tool/ToolArgumentParser.h"
 #include "../Tool/ToolContext.h"
@@ -321,7 +322,7 @@ void EngagementService::onGroupMessage(const GroupMessageRecord &record, bool at
             !presenceLocked(record.groupId).withdrawn(now) &&
             allowNameActivationLocked(record.groupId, now))
         {
-            createSessionLocked(record.groupId, record.text, now, "提名字");
+            createSessionLocked(record.groupId, record.text, record.messageId, now, "提名字");
             sessions[record.groupId].entryPending = true;
             LOG_INFO("提名字激活会话：群 " + std::to_string(record.groupId) +
                      "，提交入场轮");
@@ -352,7 +353,8 @@ void EngagementService::onGroupMessage(const GroupMessageRecord &record, bool at
     }
 }
 
-void EngagementService::onAtActivated(std::uint64_t groupId, const std::string &triggerText)
+void EngagementService::onAtActivated(std::uint64_t groupId, const std::string &triggerText,
+                                      const std::string &triggerMessageId)
 {
     const std::int64_t now = clock();
     std::lock_guard<std::mutex> lock(mutex);
@@ -368,7 +370,7 @@ void EngagementService::onAtActivated(std::uint64_t groupId, const std::string &
         LOG_INFO("退场期内被 @：照常回答，不开始跟进（群 " + std::to_string(groupId) + "）");
         return;
     }
-    createSessionLocked(groupId, triggerText, now, "@");
+    createSessionLocked(groupId, triggerText, triggerMessageId, now, "@");
 }
 
 void EngagementService::onAtAnswered(std::uint64_t groupId)
@@ -411,7 +413,7 @@ void EngagementService::leaveLocked(std::uint64_t groupId, std::int64_t now, boo
     if (it == sessions.end() || it->second.state != EngagementState::Active)
         return;
     const std::string why = !reason.empty() ? reason : (stepBack ? "被请退开" : "离场");
-    endSessionLocked(it->second, now, why, false);
+    endSessionLocked(it->second, now, why, false, stepBack ? "被请退开" : "离场");
 }
 
 void EngagementService::pump(std::int64_t now)
@@ -429,7 +431,7 @@ void EngagementService::pump(std::int64_t now)
                 if (now - session.endTs >= kRetentionSeconds)
                 {
                     LOG_INFO("会话保留期满清理：群 " + std::to_string(session.groupId) +
-                             "（上一话题：" + session.topicLine + "）");
+                             "（上一话题的触发句 " + log_text::charCount(session.topicLine) + "）");
                     it = sessions.erase(it);
                     continue;
                 }
@@ -513,20 +515,18 @@ void EngagementService::pump(std::int64_t now)
             submitTurn(groupId);
         for (std::uint64_t groupId : coldTriggers)
         {
-            std::string topic;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto records = store != nullptr ? store->snapshot(groupId)
                                                       : std::vector<GroupMessageRecord>{};
                 if (records.empty())
                     continue;
-                createSessionLocked(groupId, records.back().text, now, "冷启动");
+                createSessionLocked(groupId, records.back().text, records.back().messageId, now, "冷启动");
                 sessions[groupId].coldPending = true;
                 sessions[groupId].coldInitiated = true;
-                topic = records.back().text;
             }
             LOG_INFO("冷启动热度尖峰：群 " + std::to_string(groupId) +
-                     "，提交自决入场轮（话题：" + topic + "）");
+                     "，提交自决入场轮");
             submitTurn(groupId);
         }
     }
@@ -1300,8 +1300,8 @@ void EngagementService::runTurn(std::uint64_t groupId)
             break;
         }
         case EngagementTurn::Kind::Leave:
-            LOG_INFO("会话离场：群 " + std::to_string(groupId) + "（" + turn.reason +
-                     (turn.stepBack ? "，暂时退开" : "") + "）");
+            LOG_INFO("会话离场：群 " + std::to_string(groupId) + "（理由 " +
+                     log_text::charCount(turn.reason) + (turn.stepBack ? "，暂时退开" : "") + "）");
             if (!utils::trim(turn.text).empty())
             {
                 deliverPending = true;
@@ -1460,13 +1460,14 @@ affect::PresenceView EngagementService::presenceOf(std::uint64_t groupId) const
 }
 
 void EngagementService::createSessionLocked(std::uint64_t groupId, const std::string &topicLine,
-                                            std::int64_t now, const char *source)
+                                            const std::string &triggerMessageId, std::int64_t now,
+                                            const char *source)
 {
     auto it = sessions.find(groupId);
     if (it != sessions.end())
     {
-        LOG_INFO("旧会话上下文让位：群 " + std::to_string(groupId) + "（上一话题：" +
-                 it->second.topicLine + "）");
+        LOG_INFO("旧会话上下文让位：群 " + std::to_string(groupId) + "（上一话题的触发句 " +
+                 log_text::charCount(it->second.topicLine) + "）");
         sessions.erase(it);
     }
     EngagementSession session;
@@ -1477,18 +1478,21 @@ void EngagementService::createSessionLocked(std::uint64_t groupId, const std::st
     session.lastTurnTs = now; // 开场不计 lull，节流从激活时刻起算
     sessions[groupId] = session;
     LOG_INFO("话题会话开启（" + std::string(source) + "）：群 " + std::to_string(groupId) +
-             "（话题：" + topicLine + "）");
+             "（触发消息 " + (triggerMessageId.empty() ? "编号未知" : triggerMessageId) + "，" +
+             log_text::charCount(topicLine) + "）");
 }
 
 void EngagementService::endSessionLocked(EngagementSession &session, std::int64_t now,
-                                         std::string reason, bool forced)
+                                         std::string reason, bool forced,
+                                         const std::string &reasonForLog)
 {
     session.state = EngagementState::Ended;
     session.endTs = now;
     session.endReason = forced ? "forced: " + reason : reason;
     // 会话结束不再给冷启动上冷却（2026-11-21）：再进不进由她看现场定
     LOG_INFO("话题会话结束（" + std::string(forced ? "强制" : "自然") + "）：群 " +
-             std::to_string(session.groupId) + "，原因：" + reason + "，保留 2 小时");
+             std::to_string(session.groupId) + "，原因：" + (reasonForLog.empty() ? reason : reasonForLog) +
+             "，保留 2 小时");
 }
 
 void EngagementService::deliverMessage(std::uint64_t groupId, const OutboundMessage &message,

@@ -1,6 +1,7 @@
 #include "DeliveryReceiptRegistry.h"
 
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../Protocol/OneBot/OneBotMessageId.h"
 
 #include <ctime>
@@ -138,6 +139,6 @@ void DeliveryReceiptRegistry::emit(DeliveryReceipt receipt) const
     catch (const std::exception &error)
     {
         // 回执消费失败不能打断传输线程
-        LOG_ERROR("投递回执处理异常：" + std::string(error.what()));
+        LOG_ERROR("投递回执处理异常：" + log_text::reasonOf(error));
     }
 }
