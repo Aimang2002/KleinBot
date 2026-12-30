@@ -2,14 +2,31 @@
 #define CURL_REQUEST_CONTROL_H
 
 #include <atomic>
+#include <cstddef>
 #include <curl/curl.h>
+#include <string>
 
 namespace CurlRequestControl
 {
 constexpr long kDefaultTimeoutMs = 300000;
 
+// 每个 curl 请求发出前都要经过它：时限、停止信号、多线程下不用信号。
+// src/ 里绕过它的写法由 tests/architecture_dependency_test.py 拒绝
 void configure(CURL *curl, const std::atomic<bool> *running,
                long connectTimeoutMs = kDefaultTimeoutMs, long requestTimeoutMs = kDefaultTimeoutMs);
+
+// 有上限的响应体：再收就超过 limit 时中止传输并记下 exceeded，已收的部分不完整，不要用
+struct LimitedBody
+{
+    explicit LimitedBody(std::size_t limit) : limit(limit) {}
+
+    std::string content;
+    const std::size_t limit;
+    bool exceeded = false;
+};
+// 响应体收进 body；body 要活到请求结束
+void receiveInto(CURL *curl, LimitedBody &body);
+
 bool cancellationRequested(const std::atomic<bool> *running);
 bool wasCancelled(CURLcode result, const std::atomic<bool> *running);
 long failureStatusCode(CURLcode result);

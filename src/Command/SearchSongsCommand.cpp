@@ -23,7 +23,7 @@ CommandResult SearchSongsCommand::execute(const CommandContext &ctx)
     }
 
     // 开始搜索
-    CloudMusicID cm;
+    CloudMusicID cm(running);
     long long songID = 0;
     nlohmann::json response = cm.searchSong(musicName);
 

@@ -192,7 +192,7 @@ Beast 实现的极简 HTTP 服务器，每连接串行处理（accept → 读请
 
 ## 7. curl 请求控制（CurlRequestControl）
 
-所有模型/搜索/抓网页的 curl 句柄共用这套配置（`configure`）：
+`src/` 里每个 curl 请求发出前都要经过这套配置（`configure`），由 `architecture_dependency_test.py` 机检（#41）：
 
 | 设置 | 值 | 目的 |
 | --- | --- | --- |
@@ -202,7 +202,9 @@ Beast 实现的极简 HTTP 服务器，每连接串行处理（accept → 读请
 
 辅助函数：`cancellationRequested(running)`、`wasCancelled(code,running)`（= code 是 ABORTED_BY_CALLBACK 或现在 running 已 false——后者覆盖"回调没来得及触发但已经在停"的窗口）、`failureStatusCode`（TIMEOUT→504，其他→503）、`failureMessage`（对应中文提示"模型请求超时，请稍后重试。"/"无法连接模型服务，请稍后重试。"）。
 
-OneBot HTTP API sender 用的是自己的双开关版本（观察 transportRunning+running），不共用这套。
+`LimitedBody` 与 `receiveInto`：有上限的响应体，超过就中止传输并置 `exceeded`。搜歌、查公网 IP、下载图片用它；搜索与抓网页的上限来自配置，仍用各自的缓冲。
+
+OneBot HTTP API sender 的时限也经 `configure`，但停止信号用自己的双开关回调（同时观察 transportRunning 与 running）。面板拉模型列表、探测看图能力，以及下载图片，没有接停止信号，最多等到各自的时限（10 秒、15 秒、30 秒）。
 
 ## 8. OneBot 编解码（Protocol/OneBot）
 

@@ -5,11 +5,14 @@
 #include "Network/OneBotHttpTransport.h"
 #include "../Library/httplib/httplib.h"
 #include "Action/WebFetchAction.h"
+#include "Asset/ImageAssetStore.h"
+#include "ComputerStatus/ComputerStatus.h"
 #include "ModelApiCaller/AnthropicStandard/AnthropicStandard.h"
 #include "ModelApiCaller/Dock.hpp"
 #include "ModelApiCaller/ModelHttp.h"
 #include "ModelApiCaller/OpenAIStandard/OpenAIStandard.h"
 #include "WebSearch/TavilySearchProvider.h"
+#include "submodules/CloudMusicID/CloudMusicID.h"
 #include "utils/Live.h"
 
 #include <boost/asio.hpp>
@@ -18,6 +21,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <curl/curl.h>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -90,6 +94,180 @@ TEST(CurlRequestControlTest, CancelsConnectedRequestWhenApplicationStops)
     ASSERT_EQ(received, std::future_status::ready);
     ASSERT_TRUE(cancelledPromptly);
     EXPECT_EQ(request.get(), CURLE_ABORTED_BY_CALLBACK);
+}
+
+namespace
+{
+// 本机假服务：接受连接、收下请求，然后一直不回数据，直到析构
+class SilentServer
+{
+public:
+    SilentServer()
+    {
+        server.Get(".*", [this](const httplib::Request &, httplib::Response &)
+                   {
+                       received = true;
+                       std::unique_lock<std::mutex> lock(mutex);
+                       changed.wait(lock, [this] { return released; });
+                   });
+        port = server.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+    }
+    ~SilentServer()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            released = true;
+        }
+        changed.notify_all();
+        server.stop();
+        thread.join();
+    }
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+    bool waitForRequest() const
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!received && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return received;
+    }
+
+private:
+    httplib::Server server;
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::atomic<bool> received{false};
+    bool released = false;
+    int port = 0;
+};
+
+// 本机假服务：任何 GET 都回同一段内容，并记下最近一次的查询参数
+class FixedPageServer
+{
+public:
+    explicit FixedPageServer(const std::string &body)
+    {
+        server.Get(".*", [this, body](const httplib::Request &request, httplib::Response &response)
+                   {
+                       {
+                           std::lock_guard<std::mutex> lock(mutex);
+                           params = request.params;
+                       }
+                       response.set_content(body, "text/plain");
+                   });
+        port = server.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+    }
+    ~FixedPageServer()
+    {
+        server.stop();
+        thread.join();
+    }
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+    httplib::Params lastParams() const
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return params;
+    }
+
+private:
+    httplib::Server server;
+    std::thread thread;
+    mutable std::mutex mutex;
+    httplib::Params params;
+    int port = 0;
+};
+
+constexpr long kShortTimeoutMs = 300;
+// 到点或收到停止信号后应当很快返回；放宽到 10 秒是给负载高的机器留余地
+constexpr std::chrono::seconds kPromptly{10};
+// 只有停止信号能在 kPromptly 之内结束的请求用它
+constexpr long kLongTimeoutMs = 60000;
+
+CloudMusicOptions musicOptions(const std::string &url, long timeoutMs)
+{
+    CloudMusicOptions options;
+    options.searchUrl = url;
+    options.requestTimeoutMs = timeoutMs;
+    return options;
+}
+
+PublicIpOptions ipOptions(std::vector<PublicIpService> services, long timeoutMs)
+{
+    PublicIpOptions options;
+    options.services = std::move(services);
+    options.requestTimeoutMs = timeoutMs;
+    return options;
+}
+}
+
+// Issue #41：对方接受连接后不回数据时，以前一直等下去
+TEST(LowFrequencyRequestTest, SilentServerTimesOut)
+{
+    SilentServer server;
+    const auto started = std::chrono::steady_clock::now();
+    CloudMusicID music(nullptr, musicOptions(server.url(), kShortTimeoutMs));
+    EXPECT_TRUE(music.searchSong("歌").is_null());
+    ComputerStatus status(nullptr, ipOptions({{server.url(), "v4: "}}, kShortTimeoutMs));
+    EXPECT_TRUE(status.getPublicIP().empty());
+    EXPECT_LT(std::chrono::steady_clock::now() - started, kPromptly);
+}
+
+// Issue #41：程序停止时进行中的请求立即取消，不必等到时限
+TEST(LowFrequencyRequestTest, StopSignalCancelsTheRequest)
+{
+    const auto returnsAfterStop = [](const std::function<void(const std::string &, std::atomic<bool> &)> &request)
+    {
+        SilentServer server;
+        std::atomic<bool> running{true};
+        auto finished = std::async(std::launch::async, [&] { request(server.url(), running); });
+        EXPECT_TRUE(server.waitForRequest());
+        running = false;
+        return finished.wait_for(kPromptly) == std::future_status::ready;
+    };
+    EXPECT_TRUE(returnsAfterStop([](const std::string &url, std::atomic<bool> &running)
+        { CloudMusicID(&running, musicOptions(url, kLongTimeoutMs)).searchSong("歌"); }));
+    EXPECT_TRUE(returnsAfterStop([](const std::string &url, std::atomic<bool> &running)
+        { ComputerStatus(&running, ipOptions({{url, "v4: "}}, kLongTimeoutMs)).getPublicIP(); }));
+}
+
+// Issue #41：歌名里的 &、=、换行只属于歌名，不会变成别的查询参数
+TEST(LowFrequencyRequestTest, SongNameStaysOneParameter)
+{
+    FixedPageServer server(R"({"result":{"songs":[{"id":42}]}})");
+    CloudMusicID music(nullptr, musicOptions(server.url(), kLongTimeoutMs));
+    const std::string name = "爱&limit=50?a=b 100%\n+#";
+    EXPECT_EQ(music.searchSong(name)["result"]["songs"][0]["id"], 42);
+    EXPECT_EQ(server.lastParams(), (httplib::Params{{"s", name}, {"type", "1"}, {"limit", "1"}}));
+}
+
+// Issue #41：响应大小有上限，超过的当作失败；正常大小的照旧
+TEST(LowFrequencyRequestTest, OversizedResponsesAreRejected)
+{
+    FixedPageServer hugeSong(R"({"padding":")" + std::string(2 * 1024 * 1024, 'x') + R"("})");
+    EXPECT_TRUE(CloudMusicID(nullptr, musicOptions(hugeSong.url(), kLongTimeoutMs)).searchSong("歌").is_null());
+
+    FixedPageServer hugePage(std::string(64 * 1024, 'x'));
+    FixedPageServer address("192.0.2.1");
+    ComputerStatus status(nullptr, ipOptions({{hugePage.url(), "v4: "}, {address.url(), "v6: "}}, kLongTimeoutMs));
+    EXPECT_EQ(status.getPublicIP(), "v6: 192.0.2.1\n") << "一个没查到不影响另一个";
+}
+
+// 下载图片：超过 20MB 就停下，不会先把整个响应收进内存
+TEST(LowFrequencyRequestTest, OversizedImageDownloadIsRejected)
+{
+    char directory[] = "/tmp/kleinbot-image-limit-XXXXXX";
+    ASSERT_NE(mkdtemp(directory), nullptr);
+    {
+        FixedPageServer server(std::string(20 * 1024 * 1024 + 1, 'x'));
+        ImageAssetStore store(std::string(directory) + "/assets.db", std::string(directory) + "/images");
+        EXPECT_FALSE(store.importFromUrl(10, server.url(), 1).has_value());
+        EXPECT_FALSE(store.findLatest(10).has_value());
+    }
+    std::filesystem::remove_all(directory);
 }
 
 TEST(ModelCancellationTest, SkipsAllAdapterRequestsAfterApplicationStops)

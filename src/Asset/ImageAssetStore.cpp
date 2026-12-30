@@ -1,5 +1,6 @@
 #include "ImageAssetStore.h"
 #include "../Log/Log.h"
+#include "../utils/CurlRequestControl.h"
 #include "../utils/FsUtil.h"
 #include <curl/curl.h>
 #include <sqlite3.h>
@@ -16,12 +17,8 @@
 
 namespace
 {
-size_t writeBytes(void *ptr, size_t size, size_t count, void *userdata)
-{
-    auto *data = static_cast<std::string *>(userdata);
-    data->append(static_cast<const char *>(ptr), size * count);
-    return size * count;
-}
+constexpr std::size_t kMaxImageBytes = 20 * 1024 * 1024;
+constexpr long kDownloadTimeoutMs = 30000;
 
 std::string base64Decode(std::string input)
 {
@@ -166,13 +163,12 @@ std::optional<ImageAsset> ImageAssetStore::importFromUrl(uint64_t user_id, const
     if (curl == nullptr)
         return std::nullopt;
 
-    std::string bytes;
+    CurlRequestControl::LimitedBody image(kMaxImageBytes);
     std::string contentType;
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeBytes);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &bytes);
+    CurlRequestControl::configure(curl, nullptr, kDownloadTimeoutMs, kDownloadTimeoutMs);
+    CurlRequestControl::receiveInto(curl, image);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION,
                      +[](char *buffer, size_t size, size_t count, void *userdata) -> size_t {
                          auto *type = static_cast<std::string *>(userdata);
@@ -193,17 +189,17 @@ std::optional<ImageAsset> ImageAssetStore::importFromUrl(uint64_t user_id, const
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(curl);
-    if (result != CURLE_OK || status >= 400 || bytes.empty())
-    {
-        LOG_ERROR("图片下载失败：" + std::string(curl_easy_strerror(result)));
-        return std::nullopt;
-    }
-    if (bytes.size() > 20 * 1024 * 1024)
+    if (image.exceeded)
     {
         LOG_ERROR("图片超过20MB限制，拒绝保存");
         return std::nullopt;
     }
-    return saveBytes(user_id, bytes, contentType.empty() ? "image/jpeg" : contentType,
+    if (result != CURLE_OK || status >= 400 || image.content.empty())
+    {
+        LOG_ERROR("图片下载失败：" + std::string(curl_easy_strerror(result)));
+        return std::nullopt;
+    }
+    return saveBytes(user_id, image.content, contentType.empty() ? "image/jpeg" : contentType,
                      source, prompt, source_message_id);
 }
 
@@ -225,7 +221,7 @@ std::optional<ImageAsset> ImageAssetStore::saveBytes(uint64_t user_id, const std
 {
     if (bytes.empty())
         return std::nullopt;
-    if (bytes.size() > 20 * 1024 * 1024)
+    if (bytes.size() > kMaxImageBytes)
     {
         LOG_ERROR("图片超过20MB限制，拒绝保存");
         return std::nullopt;

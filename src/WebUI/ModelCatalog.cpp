@@ -1,5 +1,6 @@
 #include "ModelCatalog.h"
 #include "../../Library/nlohmann/json.hpp"
+#include "../utils/CurlRequestControl.h"
 
 #include <curl/curl.h>
 
@@ -63,17 +64,7 @@ struct HttpResult
 HttpResult httpExchange(const std::string &url, curl_slist *headers,
                         const std::string *requestBody, long timeoutMs)
 {
-    static const bool curlReady = [] {
-        return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
-    }();
-
     HttpResult result;
-    if (!curlReady)
-    {
-        result.code = CURLE_FAILED_INIT;
-        return result;
-    }
-
     CURL *curl = curl_easy_init();
     if (curl == nullptr)
     {
@@ -91,8 +82,7 @@ HttpResult httpExchange(const std::string &url, curl_slist *headers,
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 4000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
+    CurlRequestControl::configure(curl, nullptr, 4000L, timeoutMs);
     if (requestBody != nullptr)
     {
         curl_easy_setopt(curl, CURLOPT_POST, 1L);

@@ -82,6 +82,11 @@ KNOWN_UPWARD_INCLUDES = {
 STATIC_BUFFER_TIME_CALL = re.compile(r"\b(localtime|gmtime|ctime|asctime)\s*\(")
 STATIC_BUFFER_TIME_ALLOWED = Path("utils/LocalDate.cpp")
 
+# 每次 curl_easy_perform 之前都要经过 CurlRequestControl::configure（时限与停止信号，#41）。
+# 按次数比：一个文件里发几处请求就要有几处 configure，免得只配了其中一处
+CURL_PERFORM_CALL = re.compile(r"\bcurl_easy_perform\s*\(")
+CURL_CONFIGURE_CALL = re.compile(r"\bCurlRequestControl::configure\s*\(")
+
 
 def included_module(include: str):
     parts = [part for part in include.replace("\\", "/").split("/") if part not in {"", ".", ".."}]
@@ -133,6 +138,25 @@ def scan_time_calls(source_root: Path):
                     f"{relative}:{line_number}: {name} returns a shared static buffer and is not "
                     "thread-safe: use localTimeOf from utils/LocalDate.h"
                 )
+    return violations
+
+
+def scan_curl_calls(source_root: Path):
+    violations = []
+    for path in sorted(source_root.rglob("*")):
+        if path.suffix not in SOURCE_SUFFIXES:
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        # 行注释里提到函数名不算调用
+        code = "\n".join(line.partition("//")[0] for line in lines)
+        performed = len(CURL_PERFORM_CALL.findall(code))
+        configured = len(CURL_CONFIGURE_CALL.findall(code))
+        if performed > configured:
+            violations.append(
+                f"{path.relative_to(source_root)}: {performed} curl_easy_perform call(s) but only "
+                f"{configured} CurlRequestControl::configure call(s): every request needs a time limit "
+                "(utils/CurlRequestControl.h)"
+            )
     return violations
 
 
@@ -247,6 +271,15 @@ def self_test():
     expect(check({"Low/Low.cpp": harmless}, scan_time_calls))
     expect(check({"utils/LocalDate.cpp": "std::localtime(&now);\n"}, scan_time_calls))
 
+    # curl 请求：没经过 configure、只在注释里提到它、两处请求只配了一处，都要报出来
+    perform = "curl_easy_perform(curl);\n"
+    configure = "CurlRequestControl::configure(curl, running, 1000, 1000);\n"
+    for text in (perform, "// CurlRequestControl::configure(curl, running);\n" + perform, configure + perform * 2):
+        expect(check({"Low/Low.cpp": text}, scan_curl_calls), "Low/Low.cpp: ")
+    # 不误报：都配了、注释里提到、没有请求
+    for text in (configure + perform, "// curl_easy_perform(curl)\n", configure):
+        expect(check({"Low/Low.cpp": text}, scan_curl_calls))
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -264,6 +297,7 @@ def main():
         scan(source_root)
         + scan_layers(source_root, LAYERS, KNOWN_UPWARD_INCLUDES)
         + scan_time_calls(source_root)
+        + scan_curl_calls(source_root)
     )
     if violations:
         print("Architecture dependency violations:")

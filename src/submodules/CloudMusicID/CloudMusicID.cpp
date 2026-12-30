@@ -1,102 +1,77 @@
 #include "../../Log/Log.h"
+#include "../../utils/CurlRequestControl.h"
 #include "CloudMusicID.h"
 #include "../../../Library/nlohmann/json.hpp"
-#include <cctype>
+#include <cstddef>
 #include <exception>
-#include <iostream>
-#include <new>
-#include <sstream>
+#include <memory>
+#include <utility>
 #include <curl/curl.h>
 
-size_t WriteCallback(void *contents, size_t size, size_t nmemb, std::string *s)
+namespace
 {
-    size_t newLength = size * nmemb;
-    try
-    {
-        s->append((char *)contents, newLength);
-    }
-    catch (std::bad_alloc &e)
-    {
-        return 0;
-    }
-    return newLength;
+// 只要一条结果，正常响应几 KB
+constexpr std::size_t kMaxResponseBytes = 1024 * 1024;
 }
 
-std::string CloudMusicID::urlEncode(const std::string &url)
+CloudMusicID::CloudMusicID(const std::atomic<bool> *running, CloudMusicOptions options)
+    : running(running), options(std::move(options))
 {
-    std::ostringstream encoded;
-    for (char c : url)
-    {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' ||
-            c == ':' || c == '/' || c == '?' || c == '=' || c == '&')
-        {
-            encoded << c;
-        }
-        else
-        {
-            // 对非ASCII字符进行编码
-            encoded << '%' << std::uppercase << std::hex << (int)(unsigned char)c;
-        }
-    }
-    return encoded.str();
 }
 
-nlohmann::json CloudMusicID::searchSong(const std::string songName)
+nlohmann::json CloudMusicID::searchSong(const std::string &songName)
 {
-    CURL *curl;
-    CURLcode res;
-    std::string readBuffer;
-
-    curl = curl_easy_init();
-    if (curl == NULL)
+    const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+    if (!curl)
     {
         LOG_ERROR("curl初始化失败!");
         return {};
     }
 
-    std::string url = "https://music.163.com/api/search/get/web";
-    std::string params = "s=" + songName + "&type=1&limit=1";
-    std::string request = urlEncode(url + "?" + params);
-
-    curl_easy_setopt(curl, CURLOPT_URL, request.c_str());
-
-    struct curl_slist *headers = NULL;
-    headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3");
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &readBuffer);
-
-    res = curl_easy_perform(curl);
-
-    curl_easy_cleanup(curl);
-    curl_slist_free_all(headers);
-
-    // 检查请求是否成功
-    if (res != CURLE_OK)
+    // 只编码歌名这一个参数：歌名里的 & 和 = 不能变成别的参数
+    const std::unique_ptr<char, decltype(&curl_free)> encodedName(
+        curl_easy_escape(curl.get(), songName.c_str(), static_cast<int>(songName.size())), curl_free);
+    if (!encodedName)
     {
-        LOG_ERROR("请求失败: " + std::string(curl_easy_strerror(res)));
+        LOG_ERROR("歌名编码失败");
+        return {};
+    }
+    const std::string request = options.searchUrl + "?s=" + encodedName.get() + "&type=1&limit=1";
+    const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
+        curl_slist_append(nullptr, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3"),
+        curl_slist_free_all);
+
+    CurlRequestControl::LimitedBody response(kMaxResponseBytes);
+    curl_easy_setopt(curl.get(), CURLOPT_URL, request.c_str());
+    curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
+    CurlRequestControl::receiveInto(curl.get(), response);
+    CurlRequestControl::configure(curl.get(), running, options.connectTimeoutMs, options.requestTimeoutMs);
+
+    const CURLcode result = curl_easy_perform(curl.get());
+    if (CurlRequestControl::wasCancelled(result, running))
+    {
+        LOG_INFO("搜歌请求已因程序停止而取消");
+        return {};
+    }
+    if (response.exceeded)
+    {
+        LOG_ERROR("搜歌接口的响应超过大小限制");
+        return {};
+    }
+    if (result != CURLE_OK)
+    {
+        LOG_ERROR("请求失败: " + std::string(curl_easy_strerror(result)));
         return {};
     }
 
-    nlohmann::json data;
     try
     {
-        LOG_DEBUG(readBuffer);
-        data = nlohmann::json::parse(readBuffer);
+        LOG_DEBUG(response.content);
+        return nlohmann::json::parse(response.content);
     }
     catch (const std::exception &e)
     {
-        std::cerr << e.what() << '\n';
+        LOG_ERROR("搜歌接口的响应不是 JSON：" + std::string(e.what()));
         return {};
     }
-    return data;
-}
-
-CloudMusicID::CloudMusicID()
-{
-}
-
-CloudMusicID::~CloudMusicID()
-{
 }

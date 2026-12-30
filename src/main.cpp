@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <curl/curl.h>
 #include "Application/EventRouter.h"
 #include "Application/InboundCoalescer.h"
 #include "Port/ToolNames.h"
@@ -433,6 +434,13 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// libcurl 的全局初始化要在只有一个线程时做：日志线程在写第一条日志时就起来了，所以放在它前面
+	if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
+	{
+		std::cerr << "libcurl 初始化失败，程序无法启动" << std::endl;
+		return -1;
+	}
+
 	std::string bootstrapToken;
 	if (ConfigTemplate::createIfMissing(configPath, bootstrapToken))
 	{
@@ -634,7 +642,7 @@ int main(int argc, char **argv)
 	// 手动整理（经历层 S5，ADR-041）：同一开放规则，同样在回想服务接线后 bind
 	ConsolidateAction consolidateAction(liveSettings.affect);
 	ToolRegistry tools;
-	ComputerStatus adminComputerStatus;
+	ComputerStatus adminComputerStatus(&running);
 	GetCurrentModelAction getCurrentModelAction([&userSession](uint64_t userId)
 		{ return userSession.getModelName(userId); });
 	// 语音总开关是活值 liveSettings.globalVoice（决定 10）：启动时取 voice.enabled；
@@ -884,7 +892,7 @@ int main(int argc, char **argv)
 	CommandRegistry commandRegistry(settings.bot.managerId);
 	commandRegistry.registryCommand(std::make_unique<HelpCommand>());
 	commandRegistry.registryCommand(std::make_unique<ModelListCommand>(models));
-	commandRegistry.registryCommand(std::make_unique<SearchSongsCommand>());
+	commandRegistry.registryCommand(std::make_unique<SearchSongsCommand>(&running));
 	commandRegistry.registryCommand(std::make_unique<QueryModelCommand>(getCurrentModelAction));
 	commandRegistry.registryCommand(std::make_unique<GeneratePictureCommand>(dock, drawingEndpoint, conversationIdOf));
 	commandRegistry.registryCommand(std::make_unique<ResetChatCommand>(userSession));

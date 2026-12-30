@@ -7,6 +7,19 @@ int cancelWhenStopped(void *runningPointer, curl_off_t, curl_off_t, curl_off_t, 
     const auto *running = static_cast<const std::atomic<bool> *>(runningPointer);
     return running != nullptr && !running->load() ? 1 : 0;
 }
+
+std::size_t appendWithinLimit(char *data, std::size_t size, std::size_t count, void *output)
+{
+    auto *body = static_cast<CurlRequestControl::LimitedBody *>(output);
+    const std::size_t received = size * count;
+    if (body->content.size() + received > body->limit)
+    {
+        body->exceeded = true;
+        return 0; // 返回值与收到的字节数不符，libcurl 就会中止传输
+    }
+    body->content.append(data, received);
+    return received;
+}
 }
 
 void CurlRequestControl::configure(CURL *curl, const std::atomic<bool> *running,
@@ -21,6 +34,12 @@ void CurlRequestControl::configure(CURL *curl, const std::atomic<bool> *running,
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancelWhenStopped);
         curl_easy_setopt(curl, CURLOPT_XFERINFODATA, running);
     }
+}
+
+void CurlRequestControl::receiveInto(CURL *curl, LimitedBody &body)
+{
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, appendWithinLimit);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
 }
 
 bool CurlRequestControl::cancellationRequested(const std::atomic<bool> *running)

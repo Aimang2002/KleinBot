@@ -169,9 +169,7 @@ bool Voice::reachable()
         const std::string url = target + "/";
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
         curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 1L);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 1000L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 1500L);
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        CurlRequestControl::configure(curl, running, 1000L, 1500L);
         ok = curl_easy_perform(curl) == CURLE_OK;
         curl_easy_cleanup(curl);
     }

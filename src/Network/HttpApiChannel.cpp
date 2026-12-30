@@ -22,12 +22,6 @@ size_t appendResponse(char *data, size_t size, size_t count, void *output)
     response->append(data, size * count);
     return size * count;
 }
-
-int cancelWhenStopped(void *runningPointer, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
-{
-    const auto *running = static_cast<const std::atomic<bool> *>(runningPointer);
-    return running != nullptr && running->load() ? 0 : 1;
-}
 }
 
 HttpApiChannel::HttpApiChannel(std::string apiBaseUrl, std::string apiAuthToken,
@@ -81,19 +75,11 @@ OneBotApiResult HttpApiChannel::call(const std::string &action, nlohmann::json p
     curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, requestBody.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, requestBody.size());
-    curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, connectTimeoutMs);
-    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, totalTimeoutMs);
-    curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
+    CurlRequestControl::configure(curl.get(), running, connectTimeoutMs, totalTimeoutMs);
     curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, appendResponse);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &responseBody);
-    if (running != nullptr)
-    {
-        curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
-        curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, cancelWhenStopped);
-        curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, running);
-    }
 
     const CURLcode code = curl_easy_perform(curl.get());
     if (code != CURLE_OK)

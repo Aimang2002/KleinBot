@@ -186,9 +186,8 @@ void OneBotHttpTransport::runApiSender(
             curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
             curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, requestBody.c_str());
             curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, requestBody.size());
-            curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, config.connectTimeoutMs);
-            curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, config.requestTimeoutMs);
-            curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
+            // 停止信号不交给它：这里要同时看通信线程与程序两个标志，用下面自己的回调
+            CurlRequestControl::configure(curl.get(), nullptr, config.connectTimeoutMs, config.requestTimeoutMs);
             curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYPEER, 1L);
             curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYHOST, 2L);
             curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, appendResponse);

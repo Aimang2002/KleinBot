@@ -1,9 +1,10 @@
 #include "ComputerStatus.h"
 #include "../Log/Log.h"
+#include "../utils/CurlRequestControl.h"
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <utility>
-#include <vector>
 #include <sstream>
 #include <curl/curl.h>
 
@@ -22,7 +23,14 @@
 
 #endif
 
-ComputerStatus::ComputerStatus()
+namespace
+{
+// 正常响应就是一行地址
+constexpr std::size_t kMaxResponseBytes = 4096;
+}
+
+ComputerStatus::ComputerStatus(const std::atomic<bool> *running, PublicIpOptions options)
+    : running(running), options(std::move(options))
 {
 }
 
@@ -152,49 +160,33 @@ std::string ComputerStatus::getInet6()
     return ipv6Addresses;
 }
 
-std::size_t callback(const char *in, std::size_t size, std::size_t num, std::string *out)
-{
-    const std::size_t totalBytes(size * num);
-    out->append(in, totalBytes);
-    return totalBytes;
-}
 std::string ComputerStatus::getPublicIP()
 {
-    std::string IP;
-    std::vector<std::pair<std::string, std::string>> url = {
-        std::make_pair("http://ip.3322.net", "IPv4 Address: "),
-        std::make_pair("http://ipv6.icanhazip.com", "IPv6 Address: ")};
-
-    for (int index = 0; index < 2; ++index)
+    std::string addresses;
+    for (const PublicIpService &service : options.services)
     {
-        CURL *curl = curl_easy_init();
-        std::string response;
-
-        if (curl)
-        {
-            curl_easy_setopt(curl, CURLOPT_URL, url[index].first.c_str());
-            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, callback);
-            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-
-            CURLcode res = curl_easy_perform(curl);
-            if (res != CURLE_OK)
-            {
-                std::cerr << "curl_easy_perform() failed: " << curl_easy_strerror(res) << '\n';
-            }
-            else
-            {
-                IP.append(url[index].second + response + "\n");
-            }
-
-            curl_easy_cleanup(curl);
-        }
-        else
-        {
+        const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+        if (!curl)
             return "Failed to initialize CURL";
-        }
-    }
 
-    return IP;
+        CurlRequestControl::LimitedBody response(kMaxResponseBytes);
+        curl_easy_setopt(curl.get(), CURLOPT_URL, service.url.c_str());
+        CurlRequestControl::receiveInto(curl.get(), response);
+        CurlRequestControl::configure(curl.get(), running, options.connectTimeoutMs, options.requestTimeoutMs);
+
+        const CURLcode result = curl_easy_perform(curl.get());
+        if (CurlRequestControl::wasCancelled(result, running))
+        {
+            LOG_INFO("公网 IP 查询已因程序停止而取消");
+            return {};
+        }
+        if (result == CURLE_OK)
+            addresses.append(service.label + response.content + "\n");
+        else
+            LOG_ERROR("公网 IP 查询失败（" + service.url + "）：" +
+                      (response.exceeded ? "响应超过大小限制" : curl_easy_strerror(result)));
+    }
+    return addresses;
 }
 
 ComputerStatus::~ComputerStatus()

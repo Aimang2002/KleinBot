@@ -388,6 +388,8 @@ flowchart TB
 
 取本地时间统一走 `utils/LocalDate.h` 的 `localTimeOf`（线程安全）。`src/` 里直接调用 `localtime`、`gmtime`、`ctime`、`asctime` 会被同一项检查拒绝：它们返回进程内共享的静态缓冲，多线程同时调用是数据竞争（#44）。
 
+每个 curl 请求发出前都要经过 `utils/CurlRequestControl.h` 的 `configure`（时限与停止信号）。同一项检查按次数比对 `src/` 里每个文件的 `curl_easy_perform` 与 `configure`，绕过的会被拒绝（#41）。`curl_global_init` 只在 `main` 里、第一条日志之前做一次：那时还只有一个线程。
+
 依赖方向规则的目的不是追求图形上的“纯洁”，而是控制变化的爆炸半径：
 
 - OneBot 协议变化只应影响入站 OneBot 解析和 `Protocol/OneBot`；Milky、Satori 等协议应新增边缘适配器，不修改语义队列；
@@ -1325,7 +1327,7 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 
 ### 14.4 音乐
 
-`#搜歌` 通过 `CloudMusicID` 查询歌曲，提取第一个结果的 ID，发送网易云音乐消息段。当前没有多候选交互、平台抽象或结果缓存。
+`#搜歌` 通过 `CloudMusicID` 查询歌曲，提取第一个结果的 ID，发送网易云音乐消息段。只编码歌名这一个参数；连接限 5 秒、整个请求限 15 秒、响应限 1MB，程序停止时立即取消（#41）。当前没有多候选交互、平台抽象或结果缓存。
 
 ## 15. 定时提醒
 
@@ -1839,7 +1841,7 @@ Memory worker 的重要规则：
 | 配置叶子键扁平化 | 不同分类同名键会覆盖 | 已以 Schema v1、Schema DTO、Bootstrap 映射和模块 Options 根治 | 不恢复字符串键、全局配置或向核心传递 `RuntimeSettings` |
 | 运行时刷新无锁 | map/vector 数据竞争 | 当前未根治 | 修复前不扩大 refresh；目标是不可变快照原子交换 |
 | `std::map<timestamp,...>` 存提醒 | 同一秒多提醒 insert 失败 | 当前未根治 | 迁移为唯一事件 ID 或 `multimap` |
-| 图片下载不设上限 | SSRF、内存耗尽、超时 | 当前未根治 | 上线外部 URL 能力前必须补安全限制 |
+| 图片下载不设上限 | SSRF、内存耗尽、超时 | 时限 30 秒、大小 20MB 已限（#41），SSRF 未根治 | 上线外部 URL 能力前必须补安全限制 |
 | 会话轮把无工具调用的非空 content 当成发言（"宽容规则"，2026-09-16 起） | 她写给自己的旁白被发进群（截至 2026-11-14，主动轮 459 条里 5 条） | 会话轮只认工具调用里的话，判定唯一实现 `Application/EngagementTurn`（L3 护栏，2026-11-14） | 会话轮发言只取 `group_say` 的 text 与离场的 final_text，不得恢复"content 非空即说话"；`EngagementTurnTests` 与 `EngagementTests` 的裸文本用例守住 |
 | 配置重载发布语义校验失败的候选：`ConfigSnapshotStore::reload()` 先把诊断移进结果再调 `canStart()`，后者只剩“config 非空”一个条件（该函数 2026-07-26 引入时就是这个写法，2026-11-15 发现） | 手改 `.config.json` 出错（如缺 `bot.id`、档案 `path` 不以 `/` 开头）后 `#刷新配置文件` 仍发布坏快照、返回 success=true、反馈“已刷新”，只有 JSON 解析失败或文件打不开才被拒绝；面板保存有 `ConfigWriter` 严格校验在前，不受影响 | 先判 `canStart()` 再移动诊断（L0.d）；失败时诊断完整带回、旧快照不变、差异为空 | `ConfigSnapshotStoreTest.KeepsCurrentSnapshotWhenParsedCandidateHas{Fatal,Error}` 用能解析但不合格的候选（不能只用解析失败的候选测“不发布”）；`ConfigReloaderFixture.ParsedButInvalidCandidateAppliesNothing` 钉住这类候选不触发应用 |
 
@@ -1860,7 +1862,7 @@ Memory worker 的重要规则：
 | DEBT-012 | SQLite 没有迁移版本 | 表结构需要新增字段或索引 | schema version + 事务迁移 | 增加 `schema_meta`；每次迁移备份/事务；失败停止迁移但保留旧库 | 当前表结构稳定，`IF NOT EXISTS` 足够启动新库但不能迁移旧库；加列用“先查再 `ALTER TABLE`”逐列补（§10.5），还没有需要改旧数据的迁移 |
 | DEBT-013 | 提醒使用 timestamp 作为 map key | 同一时间允许多个提醒 | 唯一 event ID + 按时间排序的容器 | 先把 value 加 ID；改为 `multimap` 或 priority queue；再决定是否持久化 | 当前提醒创建入口已经缺失，先恢复产品入口再扩展 |
 | DEBT-014 | HTTP 代码在两个 adapter 重复 | 第三个 HTTP 模型适配器出现 | `HttpClient` 只承载传输、代理、超时和响应 | 先锁定三个 adapter 的共同参数；抽纯传输 DTO；适配器继续负责供应商 JSON | 两个实现尚不足以确定稳定抽象 |
-| DEBT-015 | 图片下载缺少安全边界 | 开放公网图片、生产部署或出现恶意 URL | 下载策略对象：协议白名单、DNS/IP 限制、大小、超时、MIME 校验 | 先限制响应大小和总时长；再做 URL/IP 校验；最后接入隔离下载器 | 当前功能已存在，但安全风险不能在公网场景下继续接受 |
+| DEBT-015 | 图片下载缺少安全边界 | 开放公网图片、生产部署或出现恶意 URL | 下载策略对象：协议白名单、DNS/IP 限制、大小、超时、MIME 校验 | 响应大小和总时长已限（#41）；再做 URL/IP 校验；最后接入隔离下载器 | 当前功能已存在，但安全风险不能在公网场景下继续接受 |
 | DEBT-016 | 工具结果不具备统一结构 | 工具数量增加、出现图片/文件/表格结果 | `ToolResult` 包含文本、结构化数据和资源引用 | 先保留文本协议；第二个非文本工具出现时抽交集，并继续禁止工具直接发 QQ | 当前两个工具都是文本结果 |
 
 每项债务开始偿还时，应遵循相同的迁移模板：
