@@ -17,12 +17,14 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <regex>
 #include <sqlite3.h>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -75,7 +77,7 @@ TEST(ConversationStoreIntegrationTest, PersistsSearchesAndRemovesUserHistory)
     ASSERT_EQ(searchResult.size(), 1U);
     EXPECT_EQ(searchResult.front().content, "second answer");
 
-    EXPECT_EQ(store.removeLast(10, 1), secondId);
+    EXPECT_TRUE(store.removeFrom(10, secondId));
     ASSERT_EQ(store.loadAll(10).size(), 1U);
 
     store.clearUser(10);
@@ -465,6 +467,153 @@ TEST(UserSessionWindowTest, DropsExpiredMessagesOnColdStartLoad)
     ASSERT_TRUE(bundle.has_value());
     EXPECT_EQ(bundle->request.history.size(), 1U);
     EXPECT_EQ(bundle->request.history.front().content, "存活消息");
+}
+
+namespace
+{
+// 锚点已经前移过的会话：11 条把窗口撑过高水位，前 6 条移进了摘要，窗口从消息7开始。时钟由用例拨
+struct TrimmedSession
+{
+    TrimmedSession()
+    {
+        for (int index = 1; index <= 11; ++index)
+            say(index, unit);
+        EXPECT_EQ(windowStarts(), (std::vector<int>{7, 8, 9, 10, 11}));
+    }
+
+    void say(int index, std::size_t tokens = 10)
+    {
+        session.appendMessage(10, roleOf(index), paddedMessage(index, tokens));
+    }
+
+    // 这次请求带了第几条到第几条；移出窗口的原文留在 evicted
+    std::vector<int> windowStarts()
+    {
+        const auto bundle = session.buildChatRequest(10);
+        evicted = bundle->evicted_lines;
+        std::vector<int> indexes;
+        for (const ChatMessage &message : bundle->request.history)
+            indexes.push_back(std::stoi(message.content.substr(std::string("消息").size())));
+        return indexes;
+    }
+
+    static ChatOptions chatOptions()
+    {
+        ChatOptions options;
+        options.defaultModel = "test-model";
+        options.messageSurvivalSeconds = 3600;
+        return options;
+    }
+
+    const std::size_t unit = UserSessionService::kContextHighTokens / 10;
+    TemporaryDirectory directory;
+    std::time_t now = 100000;
+    ConversationStore store{directory.path() + "/conversation.db"};
+    ModelRegistry registry{writeModelRegistryFile(directory.path())};
+    Live<BotIdentity> bot{BotIdentity{}};
+    Live<ChatOptions> liveChat{chatOptions()};
+    UserSessionService session{registry, store, bot, liveChat, "source/soul.md", [this] { return now; }};
+    std::string evicted;
+};
+}
+
+// 隔久了再聊：之前的全过期了，刚说的这句必须在
+TEST(UserSessionWindowTest, LatestMessageStaysAfterEverythingBeforeItExpired)
+{
+    TrimmedSession trimmed;
+    trimmed.now += 7200;
+    trimmed.say(13);
+    EXPECT_EQ(trimmed.windowStarts(), std::vector<int>{13});
+    EXPECT_TRUE(trimmed.evicted.empty());
+}
+
+// 只过期一部分：没过期的一条都不能少，之后再裁切也从它们开始
+TEST(UserSessionWindowTest, UnexpiredMessagesStayWhenOnlySomeExpired)
+{
+    TrimmedSession trimmed;
+    trimmed.now += 3000;
+    trimmed.say(12);
+    trimmed.say(13);
+    trimmed.say(14);
+    trimmed.now += 3000; // 前 11 条过期
+    trimmed.say(15);
+    EXPECT_EQ(trimmed.windowStarts(), (std::vector<int>{12, 13, 14, 15}));
+
+    for (int index = 16; index <= 25; ++index)
+        trimmed.say(index, trimmed.unit);
+    EXPECT_EQ(trimmed.windowStarts(), (std::vector<int>{21, 22, 23, 24, 25}));
+    EXPECT_TRUE(startsWith(trimmed.evicted, "Klein: 消息12字")) << trimmed.evicted.substr(0, 40);
+    EXPECT_EQ(lineCount(trimmed.evicted), 9U);
+}
+
+// 时钟往回拨过：过期的不一定是开头连续的一段
+TEST(UserSessionWindowTest, ExpiredMessagesInTheMiddleAreSkippedAlone)
+{
+    TrimmedSession trimmed;
+    trimmed.now -= 5000;
+    trimmed.say(12);
+    trimmed.now += 5000;
+    trimmed.say(13);
+    EXPECT_EQ(trimmed.windowStarts(), (std::vector<int>{7, 8, 9, 10, 11, 13}));
+
+    // 隔着过期的那条裁切：锚点记的是完整历史里的位置，下一次请求从同一条开始
+    for (int index = 14; index <= 20; ++index)
+        trimmed.say(index, trimmed.unit);
+    EXPECT_EQ(trimmed.windowStarts(), (std::vector<int>{17, 18, 19, 20}));
+    EXPECT_EQ(trimmed.windowStarts(), (std::vector<int>{17, 18, 19, 20}));
+}
+
+// 撤回之后锚点不能指到历史外面，否则接着说的话进不了窗口
+TEST(UserSessionWindowTest, MessagesAfterAnUndoAreInTheWindow)
+{
+    TrimmedSession trimmed;
+    for (int round = 0; round < 3; ++round)
+        trimmed.session.removePreviousContext(10); // 撤到锚点之前：剩消息1到消息6
+    ASSERT_EQ(trimmed.session.getUserConfig(10).user_chatHistory.size(), 6U);
+    trimmed.session.removePreviousContext(10);
+    trimmed.say(15);
+    trimmed.say(16);
+    trimmed.say(17);
+    EXPECT_EQ(trimmed.windowStarts(), (std::vector<int>{15, 16, 17}));
+}
+
+// 最后一条没落库时重置：重启之后旧话题不能回来
+TEST(UserSessionWindowTest, ResetAfterAFailedWriteStillHoldsAcrossRestart)
+{
+    for (const bool wholePersonality : {false, true})
+    {
+        TemporaryDirectory temporaryDirectory;
+        const std::string path = temporaryDirectory.path() + "/conversation.db";
+        ConversationStore store(path);
+        ModelRegistry registry(writeModelRegistryFile(temporaryDirectory.path()));
+        Live<BotIdentity> bot{BotIdentity{}};
+        Live<ChatOptions> liveChat(ChatOptions{});
+        UserSessionService session(registry, store, bot, liveChat);
+        const auto reset = [&] { wholePersonality ? session.resetPersonality(10) : session.resetChat(10); };
+        const auto withBrokenWrites = [&path](const std::function<void()> &action)
+        {
+            sqlite3 *db = nullptr;
+            ASSERT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+            ASSERT_EQ(sqlite3_exec(db, "CREATE TRIGGER broken BEFORE INSERT ON conversations "
+                                       "BEGIN SELECT RAISE(ABORT, 'broken'); END;", nullptr, nullptr, nullptr), SQLITE_OK);
+            action();
+            ASSERT_EQ(sqlite3_exec(db, "DROP TRIGGER broken;", nullptr, nullptr, nullptr), SQLITE_OK);
+            sqlite3_close(db);
+        };
+
+        session.appendMessage(10, "user", "旧话题提问");
+        session.appendMessage(10, "assistant", "旧话题回答");
+        withBrokenWrites([&] { session.appendMessage(10, "user", "没存进去的话"); });
+        reset();
+        EXPECT_EQ(store.contextStartId(10), 3);
+        EXPECT_FALSE(UserSessionService(registry, store, bot, liveChat).hasChatHistory(10));
+
+        // 新话题里一条都没落库：原来的起点不变
+        withBrokenWrites([&] { session.appendMessage(10, "user", "又没存进去"); });
+        reset();
+        EXPECT_EQ(store.contextStartId(10), 3);
+        EXPECT_FALSE(session.hasChatHistory(10));
+    }
 }
 
 TEST(ConversationStoreIntegrationTest, ContextStartBoundaryFiltersColdStartLoadOnly)

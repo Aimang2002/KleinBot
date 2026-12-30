@@ -80,6 +80,96 @@ void writeEvidence(std::ostringstream &output, const std::vector<TimestampedMess
         output << "  [" << message.role << originTag(reach, message.origin) << "] " << message.content << "\n";
     }
 }
+
+// 这一轮在不在撤回的范围里；firstSourceId 的意思见 MemoryService::removeBySourceFrom
+bool isWithdrawn(const MemoryTurn &turn, int64_t firstSourceId)
+{
+    if (!turn.has_source_rows)
+        return false;
+    return isUnsaved(turn) ||
+           (firstSourceId > 0 && std::max(turn.source_start_id, turn.source_end_id) >= firstSourceId);
+}
+
+// 存着的请求里有没有被撤回的轮次。行号全是 0 = 整批都没落库
+bool isWithdrawn(const ExtractionRequest &request, int64_t firstSourceId)
+{
+    if (!request.hasSourceRows)
+        return false;
+    return request.hasUnsavedTurns || request.sourceEndId <= 0 ||
+           (firstSourceId > 0 && request.sourceEndId >= firstSourceId);
+}
+
+// 一轮里第一条落了库的行号：排先后、认出同一轮都用它
+int64_t firstSavedId(const MemoryTurn &turn)
+{
+    return turn.source_start_id > 0 ? turn.source_start_id : turn.source_end_id;
+}
+
+bool earlier(const MemoryTurn &left, const MemoryTurn &right)
+{
+    return firstSavedId(left) < firstSavedId(right);
+}
+
+bool sameTurn(const MemoryTurn &left, const MemoryTurn &right)
+{
+    return firstSavedId(left) == firstSavedId(right);
+}
+
+// 把会话库的行配成轮次：同一个会话里，一句用户的话和随后的回答是一轮；没得到回答的那句当初也没进提取。
+// origin 不为空时只要那个会话的
+std::vector<MemoryTurn> pairTurns(const std::vector<TimestampedMessage> &rows, const std::string &origin)
+{
+    std::vector<MemoryTurn> turns;
+    std::map<std::string, const TimestampedMessage *> waiting; // 会话 → 还没等到回答的那句
+    for (const TimestampedMessage &row : rows)
+    {
+        if (!origin.empty() && row.origin != origin)
+            continue;
+        if (row.role == "user")
+        {
+            waiting[row.origin] = &row;
+            continue;
+        }
+        const auto asked = waiting.find(row.origin);
+        if (asked == waiting.end())
+            continue;
+        turns.push_back({asked->second->content, row.content, asked->second->id, row.id, row.origin, true});
+        waiting.erase(asked);
+    }
+    return turns;
+}
+
+// 学习积压里随请求存下的来源；提示词另存
+std::string backlogContext(const ExtractionRequest &request)
+{
+    return nlohmann::json{{"source_start_id", request.sourceStartId},
+                          {"source_end_id", request.sourceEndId},
+                          {"origin", request.origin},
+                          {"has_source_rows", request.hasSourceRows},
+                          {"has_unsaved_turns", request.hasUnsavedTurns}}
+        .dump();
+}
+
+// 存下的那份请求；以前存的没有后面几样来源，按默认算
+ExtractionRequest storedRequest(const LearningBacklogEntry &entry)
+{
+    ExtractionRequest request;
+    request.systemPrompt = entry.systemPrompt;
+    request.userPrompt = entry.userPrompt;
+    try
+    {
+        const nlohmann::json context = nlohmann::json::parse(entry.contextJson);
+        request.sourceStartId = context.value("source_start_id", std::int64_t{0});
+        request.sourceEndId = context.value("source_end_id", std::int64_t{0});
+        request.origin = context.value("origin", std::string());
+        request.hasSourceRows = context.value("has_source_rows", true);
+        request.hasUnsavedTurns = context.value("has_unsaved_turns", false);
+    }
+    catch (const std::exception &)
+    {
+    }
+    return request;
+}
 }
 
 MemoryService::MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
@@ -121,13 +211,17 @@ void MemoryService::enqueueTurn(uint64_t user_id, const std::string &userText,
     std::lock_guard<std::mutex> lock(queueMutex);
     if (stopping)
         return;
-    const std::string conversation = handling.batching == MemoryBatching::PerConversation ? origin : std::string();
-    PendingBatch &batch = pending[user_id][BatchKey{conversation, hasSourceRows}];
-    batch.hasSourceRows = hasSourceRows;
-    batch.epoch = currentEpoch(user_id, hasSourceRows);
-    batch.lastUpdated = std::chrono::steady_clock::now();
-    batch.turns.push_back({userText, assistantText, sourceStartId, sourceEndId, origin, hasSourceRows});
+    addToQueue(user_id, {userText, assistantText, sourceStartId, sourceEndId, origin, hasSourceRows});
     queueChanged.notify_one();
+}
+
+void MemoryService::addToQueue(uint64_t user_id, MemoryTurn turn)
+{
+    const std::string conversation =
+        handling.batching == MemoryBatching::PerConversation ? turn.origin : std::string();
+    PendingBatch &batch = pending[user_id][BatchKey{conversation, turn.has_source_rows}];
+    batch.lastUpdated = std::chrono::steady_clock::now();
+    batch.turns.push_back(std::move(turn));
 }
 
 std::string MemoryService::recall(uint64_t user_id, const std::vector<std::string> &queries,
@@ -290,10 +384,12 @@ std::string MemoryService::recallForMessage(uint64_t user_id, const std::string 
 
 void MemoryService::clearUser(uint64_t user_id)
 {
+    std::lock_guard<std::mutex> undoing(undoMutex);
     {
         std::lock_guard<std::mutex> lock(queueMutex);
-        ++resetEpoch[user_id];
         pending.erase(user_id); // 这个人所有会话的批次
+        if (extracting && extracting->user_id == user_id)
+            extracting.reset();
     }
     if (backlog != nullptr)
         backlog->clearOwner(kBacklogKind, user_id); // #重置上下文：这个人的学习积压一起删（ADR-037）
@@ -303,20 +399,88 @@ void MemoryService::clearUser(uint64_t user_id)
 
 void MemoryService::removeBySourceFrom(uint64_t user_id, int64_t firstSourceId)
 {
-    {
-        std::lock_guard<std::mutex> lock(queueMutex);
-        ++undoEpoch[user_id];
-        if (const auto found = pending.find(user_id); found != pending.end())
-        {
-            std::map<BatchKey, PendingBatch> &batches = found->second;
-            for (auto batch = batches.begin(); batch != batches.end();)
-                batch = batch->first.hasSourceRows ? batches.erase(batch) : std::next(batch);
-            if (batches.empty())
-                pending.erase(found);
-        }
-    }
+    std::lock_guard<std::mutex> undoing(undoMutex);
+    std::vector<SourceSpan> cutSpans = dropWithdrawnBacklog(user_id, firstSourceId);
+    // 停用之后就查不到了，所以先问
+    const std::vector<SourceSpan> extracted = store.spansAcross(user_id, firstSourceId);
+    cutSpans.insert(cutSpans.end(), extracted.begin(), extracted.end());
     store.deactivateBySourceFrom(user_id, firstSourceId);
     ++cardGen; // 按来源回滚可能撤回了卡片上的改动
+    rebuildQueue(user_id, readKeptTurns(user_id, cutSpans, firstSourceId), firstSourceId);
+}
+
+std::vector<SourceSpan> MemoryService::dropWithdrawnBacklog(uint64_t user_id, int64_t firstSourceId)
+{
+    std::vector<SourceSpan> dropped;
+    if (backlog == nullptr)
+        return dropped;
+    for (const LearningBacklogEntry &entry : backlog->list(kBacklogKind))
+    {
+        const ExtractionRequest request = storedRequest(entry);
+        if (entry.owner != user_id || !isWithdrawn(request, firstSourceId))
+            continue;
+        backlog->done(entry.id);
+        dropped.push_back({request.sourceStartId, request.sourceEndId, request.origin});
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (extracting && extracting->backlogId == entry.id)
+            extracting.reset();
+    }
+    return dropped;
+}
+
+std::vector<MemoryTurn> MemoryService::readKeptTurns(uint64_t user_id, const std::vector<SourceSpan> &spans,
+                                                     int64_t firstSourceId)
+{
+    std::vector<MemoryTurn> kept;
+    for (const SourceSpan &span : spans)
+    {
+        const int64_t last = firstSourceId > 0 ? std::min(span.end_id, firstSourceId - 1) : span.end_id;
+        if (span.start_id > last)
+            continue;
+        const std::vector<MemoryTurn> turns =
+            pairTurns(conversationStore.loadByIdRange(user_id, span.start_id, last, 0), span.origin);
+        kept.insert(kept.end(), turns.begin(), turns.end());
+    }
+    return kept;
+}
+
+void MemoryService::rebuildQueue(uint64_t user_id, std::vector<MemoryTurn> returning, int64_t firstSourceId)
+{
+    const auto withdrawn = [firstSourceId](const MemoryTurn &turn) { return isWithdrawn(turn, firstSourceId); };
+    std::lock_guard<std::mutex> lock(queueMutex);
+    if (extracting && extracting->user_id == user_id)
+    {
+        std::vector<MemoryTurn> &turns = extracting->turns;
+        if (std::any_of(turns.begin(), turns.end(), withdrawn))
+        {
+            returning.insert(returning.begin(), turns.begin(), turns.end());
+            extracting.reset();
+        }
+        else
+        {
+            for (const MemoryTurn &running : turns)
+                returning.erase(std::remove_if(returning.begin(), returning.end(), [&running](const MemoryTurn &turn)
+                                               { return sameTurn(turn, running); }),
+                                returning.end());
+        }
+    }
+    for (MemoryTurn &turn : returning)
+        addToQueue(user_id, std::move(turn));
+
+    std::map<BatchKey, PendingBatch> &batches = pending[user_id];
+    for (auto batch = batches.begin(); batch != batches.end();)
+    {
+        std::vector<MemoryTurn> &turns = batch->second.turns;
+        if (batch->first.hasSourceRows)
+        {
+            turns.erase(std::remove_if(turns.begin(), turns.end(), withdrawn), turns.end());
+            std::stable_sort(turns.begin(), turns.end(), earlier);
+            turns.erase(std::unique(turns.begin(), turns.end(), sameTurn), turns.end());
+        }
+        batch = turns.empty() ? batches.erase(batch) : std::next(batch);
+    }
+    if (batches.empty())
+        pending.erase(user_id);
 }
 
 void MemoryService::shutdown()
@@ -333,7 +497,7 @@ void MemoryService::shutdown()
         worker.join();
 }
 
-std::optional<MemoryService::ReadyBatch> MemoryService::takeReadyBatch(const MemoryOptions &options)
+std::optional<MemoryService::Extracting> MemoryService::takeReadyBatch(const MemoryOptions &options)
 {
     const std::chrono::minutes idleDelay(options.idleMinutes);
     const auto now = std::chrono::steady_clock::now();
@@ -346,11 +510,11 @@ std::optional<MemoryService::ReadyBatch> MemoryService::takeReadyBatch(const Mem
             const bool idleReady = now - batch->second.lastUpdated >= idleDelay;
             if (!batchReady && !idleReady)
                 continue;
-            ReadyBatch ready{person->first, std::move(batch->second)};
+            extracting = Extracting{person->first, std::move(batch->second.turns)};
             batches.erase(batch);
             if (batches.empty())
                 pending.erase(person);
-            return ready;
+            return extracting;
         }
     }
     return std::nullopt;
@@ -366,7 +530,7 @@ void MemoryService::workerLoop()
         // queueMutex 嵌套。本轮挑批次用的 batch_turns、idle_minutes 与提取用的 model 都出自
         // 这一份；配置换了，最迟下一轮（约 500 毫秒）起用新值，正在提取的批次不受影响
         const Live<MemoryOptions>::Snapshot options = config.get();
-        std::optional<ReadyBatch> ready;
+        std::optional<Extracting> ready;
         {
             std::unique_lock<std::mutex> lock(queueMutex);
             queueChanged.wait_for(lock, std::chrono::milliseconds(500));
@@ -378,7 +542,8 @@ void MemoryService::workerLoop()
         if (ready && ready->user_id != 0)
         {
             guard.run("提取用户 " + std::to_string(ready->user_id) + " 的记忆",
-                      [&] { processBatch(ready->user_id, std::move(ready->batch), options->model); });
+                      [&] { processBatch(ready->user_id, ready->turns, options->model); });
+            finishExtracting(); // 出了异常的那一批也到此为止
             continue;
         }
         // 学习积压（ADR-037）：每 30 秒看一次——丢掉存满 7 天的，到点的原样重发一条；补上了下一轮接着补
@@ -391,45 +556,54 @@ void MemoryService::workerLoop()
             if (replayDue(options->model))
                 lastUpkeep = {};
         });
+        finishExtracting();
     }
 }
 
-void MemoryService::processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName)
+void MemoryService::processBatch(uint64_t user_id, const std::vector<MemoryTurn> &turns, const std::string &modelName)
 {
     // 写之前先查（S3c，ADR-038）：把这个人已有的主体与和这批对话相关的已有记忆列给提取模型，同一件事沿用
     // 已有的名字，值变了才能正确取代旧值；代码不判断语义
     std::string batchText;
-    for (const MemoryTurn &turn : batch.turns)
+    for (const MemoryTurn &turn : turns)
         batchText += turn.user_text + "\n" + turn.assistant_text + "\n";
-    const RecallReach reach = handling.knownTo ? handling.knownTo(commonOrigin(batch.turns)) : RecallReach{};
-    const ExtractionContext known =
-        storeOpen ? store.extractionContext(user_id, batchText, reach) : ExtractionContext{};
-    const ExtractionRequest request = extractor.buildRequest(user_id, batch.turns, known);
+    const RecallReach reach = handling.knownTo ? handling.knownTo(commonOrigin(turns)) : RecallReach{};
+    ExtractionRequest request;
+    {
+        std::lock_guard<std::mutex> undoing(undoMutex);
+        if (!stillExtracting())
+            return; // 刚取出来就被撤回或重置了
+        request = extractor.buildRequest(user_id, turns, store.extractionContext(user_id, batchText, reach));
+    }
     const ExtractionOutcome outcome = send(user_id, request, modelName);
+
+    std::lock_guard<std::mutex> undoing(undoMutex);
+    const bool counts = finishExtracting();
     if (outcome.status == ExtractionOutcome::Status::Cancelled)
         return;
     if (outcome.status == ExtractionOutcome::Status::Failed)
     {
-        // 换过的模型都没成（ADR-037）：把这次发给模型的请求原样存进学习积压，之后原样重发。在队列锁里确认
-        // 这批还作数再存：不把刚被 #重置上下文 清掉的对话存回去
-        std::lock_guard<std::mutex> lock(queueMutex);
-        if (backlog == nullptr || currentEpoch(user_id, batch.hasSourceRows) != batch.epoch)
-            return;
-        const nlohmann::json context = {{"source_start_id", request.sourceStartId},
-                                        {"source_end_id", request.sourceEndId},
-                                        {"origin", request.origin},
-                                        {"has_source_rows", request.hasSourceRows}};
-        const std::int64_t id =
-            backlog->store(kBacklogKind, user_id, request.systemPrompt, request.userPrompt, context.dump());
-        if (id != 0)
-            LOG_WARNING("长期记忆提取：用户 " + std::to_string(user_id) + " 换过的模型都没成，这次的请求原样存进积压（#" +
-                        std::to_string(id) + "），" +
-                        std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) + " 分钟后重发");
+        if (counts)
+            storeInBacklog(user_id, request);
         return;
     }
-    applyMutations(user_id, outcome.mutations, batch.epoch, batch.hasSourceRows);
+    if (counts)
+        applyMutations(user_id, outcome.mutations);
     if (backlog != nullptr)
         backlog->recovered(); // 学习调用成功一次 = 模型恢复了：积压全部重新排上（ADR-037）
+}
+
+void MemoryService::storeInBacklog(uint64_t user_id, const ExtractionRequest &request)
+{
+    // 换过的模型都没成（ADR-037）：把这次发给模型的请求原样存进学习积压，之后原样重发
+    if (backlog == nullptr)
+        return;
+    const std::int64_t id =
+        backlog->store(kBacklogKind, user_id, request.systemPrompt, request.userPrompt, backlogContext(request));
+    if (id != 0)
+        LOG_WARNING("长期记忆提取：用户 " + std::to_string(user_id) + " 换过的模型都没成，这次的请求原样存进积压（#" +
+                    std::to_string(id) + "），" +
+                    std::to_string(LearningBacklogRules::kRetryIntervalSeconds / 60) + " 分钟后重发");
 }
 
 ExtractionOutcome MemoryService::send(uint64_t user_id, const ExtractionRequest &request, const std::string &modelName)
@@ -441,15 +615,10 @@ ExtractionOutcome MemoryService::send(uint64_t user_id, const ExtractionRequest 
     return extractor.send(user_id, request, chain);
 }
 
-void MemoryService::applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations, uint64_t epoch,
-                                   bool hasSourceRows)
+void MemoryService::applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations)
 {
-    if (!isEpochCurrent(user_id, epoch, hasSourceRows))
-        return;
     for (const auto &mutation : mutations)
     {
-        if (!isEpochCurrent(user_id, epoch, hasSourceRows))
-            return;
         // 人物卡的谓词是保留的（ADR-032）：卡片只由 update_person_card 与程序写，批量提取不碰
         if (isPersonCardPredicate(mutation.item.predicate) ||
             isPersonCardPredicate(mutation.item.memory_key))
@@ -470,33 +639,23 @@ bool MemoryService::replayDue(const std::string &modelName)
 {
     if (backlog == nullptr)
         return false;
-    const std::optional<LearningBacklogEntry> entry = backlog->due(kBacklogKind);
-    if (!entry)
-        return false;
-    const uint64_t user_id = entry->owner;
-    // 原样重发存下的那份请求（ADR-037）；来源在上下文里，以前存的没有会话与原文行这两样，按默认算
-    ExtractionRequest request;
-    request.systemPrompt = entry->systemPrompt;
-    request.userPrompt = entry->userPrompt;
-    try
+    std::optional<LearningBacklogEntry> entry;
     {
-        const nlohmann::json context = nlohmann::json::parse(entry->contextJson);
-        request.sourceStartId = context.value("source_start_id", std::int64_t{0});
-        request.sourceEndId = context.value("source_end_id", std::int64_t{0});
-        request.origin = context.value("origin", std::string());
-        request.hasSourceRows = context.value("has_source_rows", true);
-    }
-    catch (const std::exception &)
-    {
-    }
-    uint64_t epoch = 0;
-    {
+        std::lock_guard<std::mutex> undoing(undoMutex);
+        entry = backlog->due(kBacklogKind);
+        if (!entry)
+            return false;
         std::lock_guard<std::mutex> lock(queueMutex);
         if (stopping)
             return false;
-        epoch = currentEpoch(user_id, request.hasSourceRows);
+        extracting = Extracting{entry->owner, {}, entry->id};
     }
+    const uint64_t user_id = entry->owner;
+    const ExtractionRequest request = storedRequest(*entry); // 原样重发存下的那份（ADR-037）
     const ExtractionOutcome outcome = send(user_id, request, modelName);
+
+    std::lock_guard<std::mutex> undoing(undoMutex);
+    const bool counts = finishExtracting();
     if (outcome.status == ExtractionOutcome::Status::Cancelled)
         return false;
     const std::string head = "长期记忆提取：积压 #" + std::to_string(entry->id) + "（用户 " + std::to_string(user_id) + "）";
@@ -510,23 +669,28 @@ bool MemoryService::replayDue(const std::string &modelName)
                                                : std::string("重试用完，等模型恢复后再补；存满 7 天丢弃")));
         return false;
     }
-    applyMutations(user_id, outcome.mutations, epoch, request.hasSourceRows);
-    backlog->done(entry->id);
-    LOG_INFO(head + "补上了");
+    if (counts)
+    {
+        applyMutations(user_id, outcome.mutations);
+        backlog->done(entry->id);
+        LOG_INFO(head + "补上了");
+    }
     backlog->recovered();
     return true;
 }
 
-uint64_t MemoryService::currentEpoch(uint64_t user_id, bool hasSourceRows)
-{
-    // 两个计数都只增不减，相加后任何一个动过都对不上
-    return resetEpoch[user_id] + (hasSourceRows ? undoEpoch[user_id] : 0);
-}
-
-bool MemoryService::isEpochCurrent(uint64_t user_id, uint64_t epoch, bool hasSourceRows)
+bool MemoryService::stillExtracting()
 {
     std::lock_guard<std::mutex> lock(queueMutex);
-    return currentEpoch(user_id, hasSourceRows) == epoch && !stopping;
+    return extracting.has_value();
+}
+
+bool MemoryService::finishExtracting()
+{
+    std::lock_guard<std::mutex> lock(queueMutex);
+    const bool counts = extracting.has_value();
+    extracting.reset();
+    return counts;
 }
 
 std::vector<SubjectSlot> MemoryService::cardSlots(uint64_t user_id)

@@ -68,6 +68,7 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
     int64_t sourceStartId = 0;
     int64_t sourceEndId = 0;
     bool hasSourceRows = true;
+    bool hasUnsavedTurns = false;
     for (const auto &turn : turns)
     {
         conversation.push_back({{"user", turn.user_text}, {"assistant", turn.assistant_text}});
@@ -76,6 +77,7 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
         sourceEndId = std::max(sourceEndId, turn.source_end_id);
         // 提取结果分不清出自哪一轮：有一轮的行号是借来的就整批不当原文行用；来源同理，混着的当不知道
         hasSourceRows = hasSourceRows && turn.has_source_rows;
+        hasUnsavedTurns = hasUnsavedTurns || isUnsaved(turn);
     }
 
     ExtractionRequest request;
@@ -83,6 +85,7 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
     request.sourceEndId = sourceEndId;
     request.origin = commonOrigin(turns);
     request.hasSourceRows = hasSourceRows;
+    request.hasUnsavedTurns = hasUnsavedTurns;
     request.systemPrompt =
         "你是长期记忆提取器。只提取未来对话仍可能有价值、且能从原文直接确认的信息。"
         "允许类型：profile、preference、relationship、event、state、decision、task、technical。"

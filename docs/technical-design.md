@@ -475,7 +475,7 @@ flowchart TB
 | 图片工具 | JSON 参数、`ToolContext`、`ImageAssetStore` | `ToolResult`（模型文本、出站消息、上下文占位符） | 图片文件和图片元数据 | 找不到资源或视觉/生图失败时返回工具错误文本 |
 | `ConversationStore` | 用户、消息、关键词 | ID、消息列表 | conversations 表 | DB 不可用时 no-op/空结果 |
 | `ImageAssetStore` | 用户、URL/Base64、来源、对话消息 ID | `ImageAsset` 或图片 Base64 | image_assets 表和本地图片文件 | 下载、解码或文件写入失败返回空结果 |
-| `MemoryService` | 已完成对话轮次、召回请求 | pending job 或召回文本 | pending、epoch、memory 表 | 提取失败不影响当前聊天；首选模型没成按顺序换下一个，都没成这次的请求原样存进学习积压、之后重发（ADR-037） |
+| `MemoryService` | 已完成对话轮次、召回请求 | pending job 或召回文本 | pending、正在提取的那一批、memory 表 | 提取失败不影响当前聊天；首选模型没成按顺序换下一个，都没成这次的请求原样存进学习积压、之后重发（ADR-037） |
 | `QueuedMessageSender` | target + `OutboundMessage`（+ 可选 `correlation_id`） | `OutboundDelivery` 入队 | `OutboundMessageQueue` | 不负责协议编码、重试和 socket 生命周期；`correlation_id` 非空的投递由传输层索要回执（R0.2） |
 | `DeliveryReceiptRegistry` | 带 `correlation_id` 的投递、OneBot 响应帧 | `DeliveryReceipt`（sent / failed / unknown + 真实 `message_id`）经 `DeliveryReceiptSink` 扇出 | echo→correlation 未决表（互斥锁；echo 从 2^40 起与 API 通道分段） | 60s 超时与断连按 unknown 兑现，绝不伪造 sent；HTTP 模式不经本表，发送线程按响应体直接回报 |
 | `OneBotMessageEncoder` | `OutboundDelivery` | `OneBotAction` | 无 | 非数字 OneBot 目标 ID 抛出参数异常 |
@@ -537,6 +537,7 @@ flowchart TB
 | [ADR-050](adr/ADR-050.md) | 群里被 @ 用群自己的边界，私聊的内容只有她自己去翻才看得到 |
 | [ADR-051](adr/ADR-051.md) | 平台像插头一样接到核心上，核心只认 `Platform` 接口；第一个插头是命令行 |
 | [ADR-052](adr/ADR-052.md) | 别人在群里打听一个人，她只拿得到这个人愿意让别人知道的 |
+| [ADR-053](adr/ADR-053.md) | 撤回只带走被撤回的轮次，同一批里的其余轮次重新提取 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -875,7 +876,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 
 1. 读取当前时间 `now`（取自构造时给的时钟，默认系统时间）；
 2. 丢弃 `timestamp + message_survival_seconds < now` 的消息（存活时间、采样参数与模型解析都取本次装配开头的 chat 活值快照，L1.a）；
-3. 高低水位裁切（2026-11-08 起按 token 计量）：`Person.history_anchor` 记录当前窗口在存活消息列表中的起始下标；窗口（含滚动摘要）累计 token（`utils::estimateTokens` 启发式）不超过 `kContextHighTokens=32000` 时锚点不动；一旦超过，锚点一次性前移到"从该点到末尾 ≤ `kContextLowTokens=16000`"的最小下标，落在 assistant 上则后挪到下一条 user；被移出的原文格式化进 `ChatCallBundle::evicted_lines`；
+3. 高低水位裁切（2026-11-08 起按 token 计量）：`Person.history_anchor` 记录当前窗口在完整历史里的起始下标，窗口是锚点之后没过期的那些；窗口（含滚动摘要）累计 token（`utils::estimateTokens` 启发式）不超过 `kContextHighTokens=32000` 时锚点不动；一旦超过，锚点一次性前移到"从该点到末尾 ≤ `kContextLowTokens=16000`"的最小下标，落在 assistant 上则后挪到下一条 user；被移出的原文格式化进 `ChatCallBundle::evicted_lines`；
 4. 将窗口内 `TimestampedMessage` 转换为不带时间戳的 `ChatMessage`。
 
 窗口以 user 消息开头，但不保证 tool 调用结构完整（会话镜像只有 user/assistant 文本）；token 为启发式估算，不是供应商计价。被移出窗口的原文由 `ChatService::reply` 在锁外交杂务模型（`makeWorkerSeam(workerEndpoint, "对话摘要", 20000)`）经 `Application/ContextDigest::mergeDigest` 合并进 `Person::context_digest`（与群会话轮滚动摘要共用同一合并实现），再经 `attachDigestContext` 前插到最后一条 user 消息，与召回证据同一注入点，位于召回块之前。摘要只在内存，重启即空（用户 2026-11-08 决定不落库）；`#重置对话`/`#重置上下文`/`#人格还原` 清空，`#删除上条对话` 不动；合并失败或未注入 worker 时保留旧摘要，被移出的那段丢弃。原始历史和 SQLite 数据保持完整，只有发给模型的临时 history 被裁切。
@@ -1056,7 +1057,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 每次有状态聊天成功后，`ChatService` 将一轮 user（仅用户原文，不含群背景等请求临时上下文）/assistant 文本和对应 SQLite source ID 放入 `MemoryService`，同时带上来源（ADR-049）：会话标识，以及这两个 source ID 是不是说话人自己的行（历史记在说话人名下时才是）。来源只随记忆存下，不进提取请求。
 
 1. 以用户 ID 聚合 pending batch（`MemoryBatching::PerPerson`）。另有按“人 + 会话”聚合的 `PerConversation`，由临时开关 `kConversationSplitEnabled`（`src/Message/ConversationSplit.h`，默认关）决定，组合根据此给出 `MemoryHandling`（ADR-049、ADR-050）；两种下行号是借来的轮次都单独成批；
-2. 记录最后更新时间和当前 epoch；
+2. 记录最后更新时间；
 3. 达到 `MEMORY_BATCH_TURNS`（默认 3）立即可处理；
 4. 未达到批量但空闲超过 `MEMORY_IDLE_SECONDS`（默认 20 秒）也可处理；
 5. worker 取出一个用户 batch，释放队列锁后调用模型提取；
@@ -1064,7 +1065,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 这样模型提取不阻塞用户主回复，但记忆具有最终一致性，刚产生的内容不保证立即可召回。
 
-**换模型与学习积压（ADR-037）**：提取与回想按同一个顺序换模型：`memory.model` → `chat.default_model` → `models.worker`。都没成时，这次发给模型的请求原样拷贝进会话库的 `learning_backlog` 表（`src/Persistence/LearningBacklog`）：种类（`memory` / `reflection`）、属主（QQ 号 / 群号）、system 与 user 提示词、处理结果要用的上下文（提取：来源号、来源会话与有没有原文行，以前存下的没有后两样，按“不知道来源、有原文行”算；回想：决策号、当时的群聊原文、在场的人、经历次数）、存进来的时刻、连续没成的次数、下一次重发的时刻。存的是拷贝：群聊缓冲过期、撤回对话都不影响它，只有 `#重置上下文` 删掉那个人的私聊积压、忘掉一个群（`forget_guidance`）删掉那个群的回想积压。存进来后每 10 分钟重发一次、至多 3 次；用完等模型恢复——任何一次学习调用成功就把全部积压马上排上（次数从头算），提取的后台线程每 30 秒、回想的工作线程随 `pump`（60 秒节流）各自一条一条补，补上一条接着补下一条；存满 7 天的丢弃。模型回了但解析不出的算有结果，不进积压。回想另有一种进积压的情况：模型回了、读法、账本或群卡有没写进库的，上下文里带上没写成的那部分回答（`answer`、`answered_by`），到点只补写、不再问模型，重试次数与保存期照旧；都写成了才删原件。
+**换模型与学习积压（ADR-037）**：提取与回想按同一个顺序换模型：`memory.model` → `chat.default_model` → `models.worker`。都没成时，这次发给模型的请求原样拷贝进会话库的 `learning_backlog` 表（`src/Persistence/LearningBacklog`）：种类（`memory` / `reflection`）、属主（QQ 号 / 群号）、system 与 user 提示词、处理结果要用的上下文（提取：来源号、来源会话、有没有原文行、有没有没落库的轮次，以前存下的没有后三样，按“不知道来源、有原文行、都落了库”算；回想：决策号、当时的群聊原文、在场的人、经历次数）、存进来的时刻、连续没成的次数、下一次重发的时刻。存的是拷贝，群聊缓冲过期不影响它；`#重置上下文` 删掉那个人的私聊积压，`#删除上条对话` 删掉含有被撤回轮次的那几条（§11.7），忘掉一个群（`forget_guidance`）删掉那个群的回想积压。存进来后每 10 分钟重发一次、至多 3 次；用完等模型恢复——任何一次学习调用成功就把全部积压马上排上（次数从头算），提取的后台线程每 30 秒、回想的工作线程随 `pump`（60 秒节流）各自一条一条补，补上一条接着补下一条；存满 7 天的丢弃。模型回了但解析不出的算有结果，不进积压。回想另有一种进积压的情况：模型回了、读法、账本或群卡有没写进库的，上下文里带上没写成的那部分回答（`answer`、`answered_by`），到点只补写、不再问模型，重试次数与保存期照旧；都写成了才删原件。
 
 ### 11.3 记忆提取模型协议
 
@@ -1180,27 +1181,26 @@ CREATE TABLE memories (
 
 当前召回不使用 Embedding。候选读取仍是多短语 `LIKE`，相关性由完整短语命中、拆分词命中、中文 n-gram 覆盖率共同计算；长期记忆的 `importance` 和 `confidence` 只作为加分项，不能再完全替代查询相关性。`search_text` 的同义表达仍由提取模型生成。
 
-### 11.7 清理、删除和 epoch
+### 11.7 清理与删除
 
 `#重置上下文`：
 
-- 增加该用户的重置纪元；
-- 删除该用户 pending batch（所有会话的）；
+- 删除该用户 pending batch（所有会话的），正在提取的作废；
 - 删除该用户的私聊学习积压（`learning_backlog` 里种类为 `memory` 的，ADR-037）；
 - 删除该用户全部 memory；
 - 删除该用户全部 conversations；
 - 上下文起点归零。
 
-`#重置对话`（轻重置）不触碰 memory、conversations 和 epoch，只清空内存镜像并把上下文起点前移，后台提取不受影响。
+`#重置对话`（轻重置）不触碰 memory 和 conversations，只清空内存镜像并把上下文起点前移，后台提取不受影响。起点是镜像里最大的已落库行号 + 1；一条都没落库时不动。
 
-`#删除上条对话`：
+`#删除上条对话`（ADR-053）：
 
-- 删除内存 history 尾部最后一轮；
-- 删除 SQLite 中对应数量的尾部行；
-- 通过首个被删除 source ID，使相关 memory 失效；行号是借来的不受影响，它取代掉的旧值若出自被删的对话则从历史里撤掉（ADR-049）；
-- 增加该用户的撤回纪元并清掉未处理 batch；行号是借来的批次不是被删的那段对话，排队的与正在提取的都留下（ADR-049）。
+- 最后一轮里第一个落了库的行号是撤回点。先删 SQLite 里这个人不小于它的行；库打开着却没删成时，内存、记忆、图片都不动，回一句没删成；
+- 再删内存 history 尾部最后一轮。这一轮一行都没落库时，库、记忆与图片里已有的都不动，只有还没提取完的那几句不再提取；
+- 来源号不小于撤回点的 memory 失效，事实退回之前的一版；行号是借来的不受影响。当前值留下、而它历史里的版本出自被删的对话时，那一版从历史里撤掉（ADR-049）；
+- 同一批里没被撤回的轮次重新提取：排队的只去掉被撤回的；正在提取的含有被撤回的才作废，其余放回队列；已经提取完而来源范围跨过撤回点的、存在学习积压里的，从 `conversations` 读回撤回点之前的行，按会话配成轮次放回队列，按行号排在已有的前面，同一轮只留一份。没落库的轮次分不清先后，每次撤回都一并去掉。
 
-worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户在后台提取期间执行重置或回滚，旧 batch 的结果被丢弃，避免删除后的记忆被异步任务重新写回。提取没成要存进学习积压时，先在队列锁里确认 epoch 没变再存，不把刚被清掉的对话存回去；`#删除上条对话` 不动已存的积压（存的是拷贝，ADR-037）。
+后台线程取出一批时记为“正在提取”，撤回或重置让它作废时清空；写请求之前、结果回来写库或存进积压之前都确认它还在。这两步与撤回、重置由 `undoMutex` 互斥，所以撤回做完之后，不会再有被撤回的内容写进请求、记忆库或积压；撤回时已经发出去的那次请求收不回来，只是结果不要。
 
 ### 11.8 人物卡（ADR-032）
 
@@ -1803,7 +1803,8 @@ lock → 判断 empty → move front → pop → unlock
 | 用户 map 和会话 | `UserSessionService::mutex_message` | 多个消息工作线程 |
 | Conversation SQLite connection | `ConversationStore::dbMutex` | USS、Recall、MemoryService |
 | Memory SQLite connection | `MemoryStore::dbMutex` | memory worker、reset/undo 路径、recall |
-| Memory pending/epoch | `MemoryService::queueMutex` | 消息工作线程、memory worker、reset/undo |
+| Memory pending 与正在提取的那一批 | `MemoryService::queueMutex` | 消息工作线程、memory worker、reset/undo |
+| 撤回、重置与后台提取的先后 | `MemoryService::undoMutex`（memory worker 只在写请求、收结果时持有，等模型时不持有） | memory worker、reset/undo |
 | 瞥视队列与 stopping | `GlanceService::queueMutex + condition_variable`（预算历史与去重表仅 worker 线程访问，无锁） | 消息工作线程（observe 入队）、瞥视 worker |
 | 回想队列与 started/stopping | `ReflectionService::queueMutex + condition_variable`（按群去重：每群至多排一次） | `pollingThread`（`pump` 入队）、执行 `reflect_now` / `tidy_guidance` 的消息工作线程、回想线程 |
 | 忘掉一个群与写回结果的先后 | `ReflectionService::forgetGate`（`utils/ForgetGate`）；没写进库的进度另由 `progressMutex` 护着（叶子锁） | 执行 `forget_guidance` 的消息工作线程、回想线程、`pollingThread`（推地板） |
@@ -1829,16 +1830,20 @@ lock → 判断 empty → move front → pop → unlock
 ```text
 USS mutex
   → ConversationStore dbMutex
-  → MemoryService clear/remove 内部短暂 queueMutex
-  → MemoryStore dbMutex
+```
+
+```text
+USS mutex（撤回、重置）
+  → MemoryService undoMutex
+  → queueMutex，或 ConversationStore / MemoryStore / LearningBacklog 的 dbMutex（这几把互不嵌套）
 ```
 
 Memory worker 的重要规则：
 
 - 在 `queueMutex` 内只选择并移出 batch；
 - 释放 `queueMutex` 后再执行耗时模型调用；
-- 写 MemoryStore 时不持有 pending queue 锁；
-- epoch 检查只短暂持 queue mutex。
+- 持有 `queueMutex` 时不碰数据库；
+- 写请求与收结果时持有 `undoMutex`，等模型回复时不持有；它不反过来取 USS 的锁。
 
 禁止在持有全局会话锁时执行外部 HTTP 请求。当前聊天路径会在 `buildChatRequest` 返回后释放 USS 锁，再调用模型，这是必须保持的行为。
 
@@ -1881,7 +1886,7 @@ Memory worker 的重要规则：
 | admin seed 未走懒加载 | 内存和 SQLite 历史分叉 | public ensure 委托 Unlock loader | 所有首次创建用户必须走同一入口 |
 | recall 无 LIMIT | 大历史可能无限回灌 | 最近 30 条限制 | 所有召回必须有硬上限 |
 | reset 只清内存 | 重启后历史复活 | 同步清 conversations 和 memories | 删除功能必须列出跨层影响 |
-| 后台提取与 reset 竞争 | 已删除事实被重新 upsert | 用户 epoch | 任何异步派生数据都要有版本/取消语义 |
+| 后台提取与 reset 竞争 | 已删除事实被重新 upsert | 记下正在提取的那一批，撤回、重置时作废；写结果与撤回互斥 | 任何异步派生数据都要有版本/取消语义 |
 | 配置叶子键扁平化 | 不同分类同名键会覆盖 | 已以 Schema v1、Schema DTO、Bootstrap 映射和模块 Options 根治 | 不恢复字符串键、全局配置或向核心传递 `RuntimeSettings` |
 | 运行时刷新无锁 | map/vector 数据竞争 | 当前未根治 | 修复前不扩大 refresh；目标是不可变快照原子交换 |
 | `std::map<timestamp,...>` 存提醒 | 同一秒多提醒 insert 失败 | 当前未根治 | 迁移为唯一事件 ID 或 `multimap` |
@@ -1901,7 +1906,7 @@ Memory worker 的重要规则：
 | DEBT-005 | `ConversationStore` 没有存储端口 | 出现第二个存储后端、内存测试替身或远程存储 | `ConversationStorePort` | 先冻结 USS 需要的最小方法集合；SQLite 适配器实现；测试替身实现；再替换 USS 引用 | 当前只有一个 SQLite 实现，具体类边界已足够 |
 | DEBT-006 | Voice 未完全过端口 | 出现第二个 TTS 后端或需要独立测试 | `TtsPort` | 先按现有调用返回值建立最小端口，不把配置字段全部塞进接口；适配器保留协议细节 | 当前主要由 QQ 入口使用，收益低于并发和配置问题。Stable Diffusion 与 Realesrgan 适配器已于 2026-08 移除（生图统一走 `models.drawing`；图片放大暂无内置路径，如重建按 `ImageProcessingPort` + 托管/本地适配器设计） |
 | DEBT-007 | `Message` 同时做路由和输出策略 | 出现第二个消息平台或 Message 构造函数继续膨胀 | `MessageRouter` + QQ 入站适配器；输出策略由应用层结果或专用策略对象承载 | 先提取纯函数 `classify`、`dispatchTarget`；保持外部行为；最后迁移资源和命令注册 | 现在它仍然是明确的 QQ 适配器，直接拆分会制造更多对象 |
-| DEBT-010 | 长期记忆 pending 不持久化 | 记忆完整性成为产品承诺 | 可恢复的 `memory_jobs` 表或对话 offset 扫描 | 先保存 batch source ID 和状态；worker 幂等；启动恢复未完成任务；保留 epoch | 当前长期记忆是增强功能，原始历史仍可召回 |
+| DEBT-010 | 长期记忆 pending 不持久化 | 记忆完整性成为产品承诺 | 可恢复的 `memory_jobs` 表或对话 offset 扫描 | 先保存 batch source ID 和状态；worker 幂等；启动恢复未完成任务；保留撤回时作废的语义 | 当前长期记忆是增强功能，原始历史仍可召回 |
 | DEBT-011 | 模型/语音设置只在内存 | 用户要求重启后保留个性化设置 | `user_settings` 表和版本化设置 DTO | 先定义 reset 的设置语义；写入成功后更新内存；启动懒加载；旧用户使用默认值 | 人格已由 `user_persona` 表持久化（见 10.4），模型和语音仍未持久化 |
 | DEBT-012 | SQLite 没有迁移版本 | 表结构需要新增字段或索引 | schema version + 事务迁移 | 增加 `schema_meta`；每次迁移备份/事务；失败停止迁移但保留旧库 | 当前表结构稳定，`IF NOT EXISTS` 足够启动新库但不能迁移旧库；加列用“先查再 `ALTER TABLE`”逐列补（§10.5），还没有需要改旧数据的迁移 |
 | DEBT-013 | 提醒使用 timestamp 作为 map key | 同一时间允许多个提醒 | 唯一 event ID + 按时间排序的容器 | 先把 value 加 ID；改为 `multimap` 或 priority queue；再决定是否持久化 | 当前提醒创建入口已经缺失，先恢复产品入口再扩展 |
@@ -2029,7 +2034,7 @@ Memory worker 的重要规则：
 - shutdown 是排空还是丢弃；
 - 是否允许重复执行；
 - 如何处理任务执行期间的 reset/delete；
-- 是否需要 epoch、版本号或幂等 key；
+- 是否需要取消标记、版本号或幂等 key；
 - 异常和失败如何记录；
 - 对象析构顺序。
 
@@ -2048,7 +2053,7 @@ Memory worker 的重要规则：
 | Tool | schema、调用循环、未知工具、异常、轮次上限、不落库 |
 | Session | 首次用户、重启恢复、reset、undo、并发追加 |
 | Store | 空库建表、写读、特殊字符 LIKE、数据库失败降级 |
-| Memory | batch、idle、upsert、delete、recall fallback、epoch |
+| Memory | batch、idle、upsert、delete、recall fallback、撤回与重置时作废 |
 | WebSocket | 连接、断线重连、停止期间退出、消息不重复 |
 | Outbound | 语义队列 FIFO、QueuedMessageSender target、各 variant 的 OneBot 编码、UTF-8 长文本分段 |
 | Config | 缺失、非法值、可选能力降级和独立 `--check-config` |
@@ -2060,7 +2065,7 @@ Memory worker 的重要规则：
 
 1. 上下文裁切已是 token 水位（启发式估算，2026-11-08），但预算只覆盖 history 与摘要，未拆分 system、工具 schema 与输出预留，也不按完整 tool 结构裁切；
 2. 原始历史与长期记忆使用 LIKE，尚未使用 FTS5、BM25 或 embedding；
-3. 长期记忆提取是异步最终一致，进程退出时 pending batch 会被丢弃；
+3. 长期记忆提取是异步最终一致，进程退出时 pending batch 会被丢弃，撤回之后等着重新提取的轮次也在里面；
 4. Anthropic 当前没有接入本项目的 Function Calling；
 5. 定时任务只在内存中，重启丢失，且相同时间戳可能覆盖；
 6. 用户模型和语音设置不持久化（人格已通过 `user_persona` 表持久化）；
@@ -2073,6 +2078,7 @@ Memory worker 的重要规则：
 13. 没有统一的重试、超时、熔断和供应商降级策略；
 14. 日志和运行指标不足以支持完整生产运维。
 15. 群回应请求里的临时上下文 `requestContext` 仍是裸字符串（B4）：R1 的 `SituationCard` 只把**决策输入**结构化（派生字段，落 `state_json`），表达模型侧仍拼字符串，属部分解决。
+16. 撤回上一轮之后恢复不了的（ADR-053）：`memories` 没有历史版本，被停用的那一批改写过的更早的同名开放记忆回不来，要等以后再说到（结构化事实有历史，会退回旧值）；那一批里“忘掉某件事”的结果也不会撤销；没落库的话如果和别的轮次一起已经提取成记忆，撤回时认不出来；实体的名字与别名不记来自哪一行，撤回不收回它们。
 
 ## 24. 演进路线
 

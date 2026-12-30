@@ -24,7 +24,7 @@ public:
 
     bool isOpen() const { return db != nullptr; }
 
-    // 追加一条消息（write-through 的写入点）。origin：在哪个会话里说的，不透明，空 = 不知道
+    // 追加一条消息（write-through 的写入点），返回行号；0 = 没落库。origin：在哪个会话里说的，不透明，空 = 不知道
     int64_t append(uint64_t user_id, const std::string &role,
                    const std::string &content, time_t timestamp, const std::string &origin = {});
 
@@ -73,8 +73,8 @@ public:
     // 删除某用户全部对话（配合 resetChat）
     void clearUser(uint64_t user_id);
 
-    // 删除某用户末尾 count 条（配合 removePreviousContext，按 id 倒序删）
-    int64_t removeLast(uint64_t user_id, int count);
+    // 删除某用户 id >= firstId 的行（配合 removePreviousContext）；没删成返回 false，一行都不会少
+    bool removeFrom(uint64_t user_id, int64_t firstId);
 
 private:
     sqlite3 *db = nullptr;

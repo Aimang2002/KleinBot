@@ -52,6 +52,20 @@ struct MemoryTurn
     bool has_source_rows = true; // 同 MemoryItem::has_source_rows
 };
 
+// 两句话都没落库的一轮：没有行号，分不清它在别的轮次之前还是之后
+inline bool isUnsaved(const MemoryTurn &turn)
+{
+    return turn.source_start_id <= 0 && turn.source_end_id <= 0;
+}
+
+// 一批对话的来源行号从哪到哪、来自哪个会话（空 = 不知道，或混着几个会话）
+struct SourceSpan
+{
+    int64_t start_id = 0;
+    int64_t end_id = 0;
+    std::string origin;
+};
+
 // 同一件事有两种说法时，哪一种算现在的
 enum class CurrentValueRule
 {

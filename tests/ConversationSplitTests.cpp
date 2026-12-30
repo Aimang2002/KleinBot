@@ -1000,7 +1000,7 @@ TEST(ConversationSplitTest, BorrowedNumberNeverGoesBackwards)
     EXPECT_EQ(store.latestId(), 0);
     store.append(kAsker, "user", "第一句", kNoon);
     store.append(kAsker, "assistant", "第二句", kNoon);
-    store.removeLast(kAsker, 2);
+    ASSERT_TRUE(store.removeFrom(kAsker, 1));
     EXPECT_EQ(store.latestId(), 2);
 }
 

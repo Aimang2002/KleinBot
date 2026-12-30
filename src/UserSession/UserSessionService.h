@@ -81,6 +81,7 @@ public:
     void setPersonality(const uint64_t user_id, const std::string &Personality);
     void resetPersonality(const uint64_t user_id);
     void switchModel(const uint64_t user_id, const std::string &modelName);
+    // 撤回最后一轮。库里的行没删成时什么都不动，返回的话会说明没删成
     std::string removePreviousContext(const uint64_t user_id);
     // origin：在哪个会话里说的，不透明，空 = 不知道。只随这一行存下，不影响上下文
     int64_t appendMessage(const uint64_t user_id, const std::string &role, const std::string &content,
@@ -117,6 +118,8 @@ private:
 private:
     void ensureUserExistsUnlock(const uint64_t user_id, const BotIdentity &bot);
     Person createDefaultPerson(const uint64_t user_id, const BotIdentity &bot);
+    // 从头开始一段新对话：清空镜像与摘要，旧话题留在库里，重启也不读回
+    void startNewTopicUnlock(uint64_t user_id, Person &person);
     // 实际会用的模型（resolveModelName 的运行期版本）：手动选的模型已不在注册表时
     // 清空 current_model、回落当前默认模型并 LOG_WARNING 一次，此后跟随默认
     std::string resolveModelNameUnlock(uint64_t user_id, Person &person,

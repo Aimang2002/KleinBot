@@ -81,6 +81,8 @@ public:
                                  int64_t currentMessageId = 0, RecallTrace *trace = nullptr,
                                  const RecallReach &reach = {});
     void clearUser(uint64_t user_id);
+    // 撤回这个人来源号 ≥ firstSourceId 的轮次；0 = 被撤回的都没落库。没落库的轮次分不清先后，每次撤回都一并去掉。
+    // 和被撤回的混在一批里的其余轮次重新排队提取
     void removeBySourceFrom(uint64_t user_id, int64_t firstSourceId);
     void shutdown();
     // 记忆库可用且当前 memory.enabled 为真
@@ -121,13 +123,13 @@ private:
     {
         std::vector<MemoryTurn> turns;
         std::chrono::steady_clock::time_point lastUpdated;
-        bool hasSourceRows = true;
-        uint64_t epoch = 0; // 见 currentEpoch
     };
-    struct ReadyBatch
+    // 正在提取的那一批，或正在重发的那条积压
+    struct Extracting
     {
         uint64_t user_id = 0;
-        PendingBatch batch;
+        std::vector<MemoryTurn> turns; // 重发积压时为空
+        int64_t backlogId = 0;         // 0 = 不是重发积压
     };
 
     std::string recallWith(const MemoryOptions &options, uint64_t user_id,
@@ -135,19 +137,30 @@ private:
                            const std::vector<StructuredFactQuery> &factQueries,
                            int64_t excludeConversationId, RecallTrace *trace, const RecallReach &reach);
     void workerLoop();
-    // 取出一批攒够了或闲置够久的；调用时已持 queueMutex
-    std::optional<ReadyBatch> takeReadyBatch(const MemoryOptions &options);
-    void processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName);
+    // 放进这一轮该在的那一批；调用时已持 queueMutex
+    void addToQueue(uint64_t user_id, MemoryTurn turn);
+    // 取出一批攒够了或闲置够久的，记为正在提取；调用时已持 queueMutex
+    std::optional<Extracting> takeReadyBatch(const MemoryOptions &options);
+    void processBatch(uint64_t user_id, const std::vector<MemoryTurn> &turns, const std::string &modelName);
     // 按顺序换模型发一次（组合根的顺序，没给就只用 memory.model）
     ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const std::string &modelName);
-    void applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations, uint64_t epoch,
-                        bool hasSourceRows);
+    void applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations);
+    void storeInBacklog(uint64_t user_id, const ExtractionRequest &request);
     // 原样重发一条到点的学习积压（ADR-037）；补上了返回真
     bool replayDue(const std::string &modelName);
-    // 一批对话还作不作数：入队时记下当时的纪元，之后对不上就作废。重置让这个人的全部作废，
-    // 撤回只让有原文行的作废。调用时已持 queueMutex
-    uint64_t currentEpoch(uint64_t user_id, bool hasSourceRows);
-    bool isEpochCurrent(uint64_t user_id, uint64_t epoch, bool hasSourceRows);
+    // 正在提取的还作不作数（撤回与重置会让它作废）
+    bool stillExtracting();
+    // 同上，并且从此不再有正在提取的
+    bool finishExtracting();
+
+    // 撤回的几步，调用时都已持 undoMutex。
+    // 删掉含有被撤回轮次的积压，返回它们各自的来源范围
+    std::vector<SourceSpan> dropWithdrawnBacklog(uint64_t user_id, int64_t firstSourceId);
+    // 这些范围里没被撤回的轮次，从会话库读回来
+    std::vector<MemoryTurn> readKeptTurns(uint64_t user_id, const std::vector<SourceSpan> &spans,
+                                          int64_t firstSourceId);
+    // 队列里和正在提取的里面去掉被撤回的，再放进要重新提取的
+    void rebuildQueue(uint64_t user_id, std::vector<MemoryTurn> returning, int64_t firstSourceId);
 
     MemoryStore store;
     ConversationStore &conversationStore;
@@ -159,12 +172,14 @@ private:
     std::atomic<std::uint64_t> cardGen{0}; // 人物卡代数（见 cardGeneration）
 
     std::thread worker;
-    std::mutex queueMutex;
+    // 撤回、重置与后台线程的“写请求”“收结果”互斥：撤回做完之后，不会再有它之前的内容写进请求、记忆库或积压。
+    // 等模型回复时不持有。锁的顺序：会话服务的锁 → undoMutex → queueMutex；各个库自己的锁在最里面
+    std::mutex undoMutex;
+    std::mutex queueMutex; // 保护 pending、extracting、stopping；持有时不碰数据库
     std::condition_variable queueChanged;
     const MemoryHandling handling;
     std::unordered_map<uint64_t, std::map<BatchKey, PendingBatch>> pending;
-    std::unordered_map<uint64_t, uint64_t> resetEpoch; // 这个人重置过几次
-    std::unordered_map<uint64_t, uint64_t> undoEpoch;  // 这个人撤回过几次
+    std::optional<Extracting> extracting; // 空 = 没有，或已被撤回、重置作废
     bool stopping = false;
 };
 

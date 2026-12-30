@@ -13,7 +13,8 @@ struct Person
     // 历史对话
     std::vector<TimestampedMessage> user_chatHistory; // 用户聊天信息和时间戳
 
-    // 上下文裁切锚点：当前请求窗口在存活消息列表中的起始下标。
+    // 上下文裁切锚点：当前请求窗口在 user_chatHistory 里的起始下标，之前的都已移出窗口。
+    // 不能按“去掉过期消息之后的列表”算：那个列表会从头变短，下标就指错了。
     // 只有窗口超过高水位时才整体前移，两次移动之间头部逐字节稳定，
     // 供应商前缀缓存才能跨请求命中（见 UserSessionService::buildChatRequest）
     std::size_t history_anchor = 0;

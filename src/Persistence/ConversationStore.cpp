@@ -452,49 +452,23 @@ void ConversationStore::clearUser(uint64_t user_id)
     sqlite3_finalize(stmt);
 }
 
-// 删除该用户末尾 count 条（按 id 倒序选出后删除），与内存删除条数对齐
-int64_t ConversationStore::removeLast(uint64_t user_id, int count)
+bool ConversationStore::removeFrom(uint64_t user_id, int64_t firstId)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    if (!db || count <= 0)
-        return 0;
-
-    int64_t firstRemovedId = 0;
-    const char *findSql =
-        "SELECT MIN(id) FROM "
-        "(SELECT id FROM conversations WHERE user_id=? ORDER BY id DESC LIMIT ?);";
-    sqlite3_stmt *findStmt = nullptr;
-    if (sqlite3_prepare_v2(db, findSql, -1, &findStmt, nullptr) == SQLITE_OK)
-    {
-        sqlite3_bind_int64(findStmt, 1, static_cast<sqlite3_int64>(user_id));
-        sqlite3_bind_int(findStmt, 2, count);
-        if (sqlite3_step(findStmt) == SQLITE_ROW && sqlite3_column_type(findStmt, 0) != SQLITE_NULL)
-            firstRemovedId = static_cast<int64_t>(sqlite3_column_int64(findStmt, 0));
-    }
-    else
-    {
-        LOG_ERROR("removeLast find prepare 失败：" + std::string(sqlite3_errmsg(db)));
-    }
-    sqlite3_finalize(findStmt);
-
-    if (firstRemovedId == 0)
-        return 0;
-    const char *sql =
-        "DELETE FROM conversations WHERE id IN "
-        "(SELECT id FROM conversations WHERE user_id=? ORDER BY id DESC LIMIT ?);";
+    if (!db || firstId <= 0)
+        return false;
+    const char *sql = "DELETE FROM conversations WHERE user_id=? AND id>=?;";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
-        LOG_ERROR("removeLast prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return 0;
+        LOG_ERROR("removeFrom prepare 失败：" + std::string(sqlite3_errmsg(db)));
+        return false;
     }
     sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-    sqlite3_bind_int(stmt, 2, count);
-    if (sqlite3_step(stmt) != SQLITE_DONE)
-    {
-        LOG_ERROR("removeLast step 失败：" + std::string(sqlite3_errmsg(db)));
-        firstRemovedId = 0;
-    }
+    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(firstId));
+    const bool removed = sqlite3_step(stmt) == SQLITE_DONE;
+    if (!removed)
+        LOG_ERROR("removeFrom step 失败：" + std::string(sqlite3_errmsg(db)));
     sqlite3_finalize(stmt);
-    return firstRemovedId;
+    return removed;
 }

@@ -38,6 +38,7 @@ struct ExtractionRequest
     std::int64_t sourceEndId = 0;
     std::string origin;        // 整批来自同一个会话才有值，混着的为空
     bool hasSourceRows = true; // 整批每一轮都有原文行才为真
+    bool hasUnsavedTurns = false; // 有没落库的轮次：它不在上面的行号范围里，撤回时要另外认出来
 };
 
 // 这些轮次都来自同一个会话时返回它，混着的返回空

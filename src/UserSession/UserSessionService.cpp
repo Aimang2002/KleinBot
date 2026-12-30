@@ -132,17 +132,21 @@ void UserSessionService::resetChat(const uint64_t user_id)
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
     this->ensureUserExistsUnlock(user_id, *bot);
-    auto user = this->user_messages->find(user_id);
-    auto &history = user->second.user_chatHistory;
-    // 轻重置：只丢弃内存镜像，并把起点持久化为最后一条消息的下一个 id，
-    // 重启后冷启动不再读回旧话题；镜像清空后与库重新构成"后缀"关系，
-    // #删除上条对话 的按条数删末尾逻辑因此天然只作用于新话题
-    if (!history.empty())
-        this->store.setContextStartId(user_id, history.back().id + 1);
-    history.clear();
-    user->second.history_anchor = 0;
-    user->second.context_digest.clear();
     // 长期记忆不受重置影响——它以对话轮次为源，与 system_prompt 正交
+    this->startNewTopicUnlock(user_id, this->user_messages->find(user_id)->second);
+}
+
+void UserSessionService::startNewTopicUnlock(const uint64_t user_id, Person &person)
+{
+    // 最后几条可能没落库（id 为 0），所以取最大的行号；一条都没落库时原来的起点不变
+    int64_t lastSavedId = 0;
+    for (const TimestampedMessage &message : person.user_chatHistory)
+        lastSavedId = std::max(lastSavedId, message.id);
+    if (lastSavedId > 0)
+        this->store.setContextStartId(user_id, lastSavedId + 1);
+    person.user_chatHistory.clear();
+    person.history_anchor = 0;
+    person.context_digest.clear();
 }
 
 void UserSessionService::resetContext(const uint64_t user_id)
@@ -211,15 +215,8 @@ void UserSessionService::resetPersonality(const uint64_t user_id)
     this->store.clearPersona(user_id);
     // 每次重读 soul.md：管理员改默认人格后，#人格还原 无需重启即可生效
     user->second.system_prompt = this->loadSoulFallback(*bot);
-    // 人格切换即新对话起点：RAM 镜像清空 + 起点持久化（重启不回读旧话题，
-    // 旧话题行仍留库供召回），与 resetChat 的轻量清空同语义——
-    // 否则旧人格口吻的上下文会压在新人格上
-    auto &history = user->second.user_chatHistory;
-    if (!history.empty())
-        this->store.setContextStartId(user_id, history.back().id + 1);
-    history.clear();
-    user->second.history_anchor = 0;
-    user->second.context_digest.clear();
+    // 人格切换即新对话起点，否则旧人格口吻的上下文会压在新人格上
+    this->startNewTopicUnlock(user_id, user->second);
 }
 
 void UserSessionService::switchModel(const uint64_t user_id, const std::string &newModel)
@@ -235,24 +232,29 @@ std::string UserSessionService::removePreviousContext(const uint64_t user_id)
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
     this->ensureUserExistsUnlock(user_id, *bot);
-    auto &user_context = this->user_messages->find(user_id)->second.user_chatHistory;
+    Person &person = this->user_messages->find(user_id)->second;
+    std::vector<TimestampedMessage> &history = person.user_chatHistory;
 
-    for (auto it = user_context.rbegin(); it != user_context.rend(); ++it)
-    {
-        if (it->role == "user")
-        {
-            // erase 区间 [it.base()-1, end) 的条数 = 要从库里删除的末尾行数
-            const int removed = static_cast<int>(user_context.end() - (it.base() - 1));
-            user_context.erase(it.base() - 1, user_context.end());
-            const int64_t firstRemovedId = this->store.removeLast(user_id, removed);
-            if (this->memoryService != nullptr && firstRemovedId > 0)
-                this->memoryService->removeBySourceFrom(user_id, firstRemovedId);
-            if (this->imageAssetStore != nullptr && firstRemovedId > 0)
-                this->imageAssetStore->removeByConversationFrom(user_id, firstRemovedId);
-            return "上条对话已被删除！";
-        }
-    }
-    return "没有上下文！";
+    const auto lastUser = std::find_if(history.rbegin(), history.rend(),
+                                       [](const TimestampedMessage &message) { return message.role == "user"; });
+    if (lastUser == history.rend())
+        return "没有上下文！";
+    const auto firstRemoved = std::prev(lastUser.base());
+    const auto firstSaved = std::find_if(firstRemoved, history.end(),
+                                         [](const TimestampedMessage &message) { return message.id > 0; });
+    const int64_t firstSavedId = firstSaved == history.end() ? 0 : firstSaved->id;
+
+    // 先删库再动内存：没删成就什么都不动，不能说已经删了
+    if (firstSavedId > 0 && !this->store.removeFrom(user_id, firstSavedId))
+        return "上条对话没有删成，请稍后再试。";
+    history.erase(firstRemoved, history.end());
+    person.history_anchor = std::min(person.history_anchor, history.size());
+    // 都没落库（0）时也要告诉长期记忆：那几句可能还在等着提取
+    if (this->memoryService != nullptr)
+        this->memoryService->removeBySourceFrom(user_id, firstSavedId);
+    if (this->imageAssetStore != nullptr && firstSavedId > 0)
+        this->imageAssetStore->removeByConversationFrom(user_id, firstSavedId);
+    return "上条对话已被删除！";
 }
 
 int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::string &role, const std::string &content,
@@ -343,7 +345,7 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const Request
     //   1. 丢弃超过存活时间的旧消息（仅在缓存已冷的场景生效，
     //      供应商缓存 TTL 只有几分钟，隔天返回时缓存本来就失效）
     //   2. 高低水位裁切（按 utils::estimateTokens 估算）：history_anchor 记录当前
-    //      窗口在存活消息列表中的起始下标。窗口（含滚动摘要）累计未超过高水位
+    //      窗口在完整历史里的起始下标。窗口（含滚动摘要）累计未超过高水位
     //      kContextHighTokens 时锚点不动，历史头部逐字节稳定，供应商前缀缓存才能
     //      跨请求命中；越过高水位时把锚点一次性前移到"从该点到末尾（含摘要）
     //      ≤ 低水位 kContextLowTokens"的最小下标，落在 assistant 上则后挪到下一条
@@ -356,62 +358,56 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const Request
     const time_t now = this->clock();
     const time_t survival = chat->messageSurvivalSeconds;
 
-    std::vector<ChatMessage> filtered;
-    filtered.reserve(historyOwner.user_chatHistory.size());
-    for (const auto &tm : historyOwner.user_chatHistory)
-    {
-        if (tm.timestamp + survival < now)
-            continue;
-        filtered.push_back({tm.role, tm.content});
-    }
-    // 先夹紧锚点：撤回、重置或过期收缩存活列表时保证下标合法
-    historyOwner.history_anchor = std::min(historyOwner.history_anchor, filtered.size());
+    const std::vector<TimestampedMessage> &history = historyOwner.user_chatHistory;
+    // 窗口里各条在 history 中的下标：锚点之后、没过期的。时间不保证递增，所以逐条看
+    std::vector<std::size_t> window;
+    for (std::size_t index = historyOwner.history_anchor; index < history.size(); ++index)
+        if (history[index].timestamp + survival >= now)
+            window.push_back(index);
     result.digest_before = historyOwner.context_digest;
 
-    if (trimWindow && !filtered.empty())
+    std::size_t cut = 0; // 窗口里前 cut 条这次移出去
+    if (trimWindow && !window.empty())
     {
         const std::size_t digestTokens = utils::estimateTokens(historyOwner.context_digest);
         std::size_t windowTokens = digestTokens;
-        for (std::size_t index = historyOwner.history_anchor; index < filtered.size(); ++index)
-            windowTokens += utils::estimateTokens(filtered[index].content);
+        for (const std::size_t index : window)
+            windowTokens += utils::estimateTokens(history[index].content);
         if (windowTokens > kContextHighTokens)
         {
             // 从末尾往前累计，找"到末尾 ≤ 低水位"的最小下标
             std::size_t suffixTokens = digestTokens;
-            std::size_t cut = filtered.size();
-            while (cut > historyOwner.history_anchor)
+            cut = window.size();
+            while (cut > 0)
             {
-                const std::size_t tokens = utils::estimateTokens(filtered[cut - 1].content);
+                const std::size_t tokens = utils::estimateTokens(history[window[cut - 1]].content);
                 if (suffixTokens + tokens > kContextLowTokens)
                     break;
                 suffixTokens += tokens;
                 --cut;
             }
             // 最后一条单独就超过低水位时至少保住它
-            if (cut >= filtered.size())
-                cut = filtered.size() - 1;
+            if (cut >= window.size())
+                cut = window.size() - 1;
             // 窗口以用户发言开头；后面没有 user 时保持原位
             std::size_t userCut = cut;
-            while (userCut < filtered.size() && filtered[userCut].role != "user")
+            while (userCut < window.size() && history[window[userCut]].role != "user")
                 ++userCut;
-            if (userCut < filtered.size())
+            if (userCut < window.size())
                 cut = userCut;
-            if (cut > historyOwner.history_anchor)
+            for (std::size_t position = 0; position < cut; ++position)
             {
-                for (std::size_t index = historyOwner.history_anchor; index < cut; ++index)
-                {
-                    std::string line = filtered[index].content;
-                    std::replace(line.begin(), line.end(), '\n', ' ');
-                    result.evicted_lines +=
-                        (filtered[index].role == "user" ? std::string("用户") : bot->name) +
-                        ": " + line + "\n";
-                }
-                historyOwner.history_anchor = cut;
+                const TimestampedMessage &message = history[window[position]];
+                std::string line = message.content;
+                std::replace(line.begin(), line.end(), '\n', ' ');
+                result.evicted_lines +=
+                    (message.role == "user" ? std::string("用户") : bot->name) + ": " + line + "\n";
             }
+            historyOwner.history_anchor = window[cut];
         }
     }
-    result.request.history.assign(filtered.begin() + historyOwner.history_anchor,
-                                  filtered.end());
+    for (std::size_t position = cut; position < window.size(); ++position)
+        result.request.history.push_back({history[window[position]].role, history[window[position]].content});
 
     return result;
 }

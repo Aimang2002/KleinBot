@@ -696,6 +696,35 @@ void MemoryStore::withdrawMemoriesFrom(uint64_t user_id, int64_t firstSourceId)
     sqlite3_finalize(stmt);
 }
 
+std::vector<SourceSpan> MemoryStore::spansAcross(uint64_t user_id, int64_t firstSourceId)
+{
+    std::lock_guard<std::mutex> lock(dbMutex);
+    std::vector<SourceSpan> spans;
+    if (db == nullptr || firstSourceId <= 0)
+        return spans;
+    const std::string across =
+        " WHERE user_id=?1 AND source_start_id<?2 AND source_end_id>=?2 AND has_source_rows=1 AND ";
+    const std::string columns = "SELECT source_start_id, source_end_id, origin FROM ";
+    // 历史也要看：一批写下的事实可能已经被别的批取代，只剩历史里的一版
+    const std::string sql = columns + "memories" + across + "active=1 UNION " + columns + "memory_current_facts" +
+                            across + "active=1 UNION " + columns + "memory_fact_history" + across +
+                            "status IN ('active','superseded');";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        LOG_ERROR("查跨过撤回点的记忆 prepare 失败：" + std::string(sqlite3_errmsg(db)));
+        return spans;
+    }
+    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(firstSourceId));
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        spans.push_back({static_cast<int64_t>(sqlite3_column_int64(stmt, 0)),
+                         static_cast<int64_t>(sqlite3_column_int64(stmt, 1)),
+                         reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))});
+    sqlite3_finalize(stmt);
+    return spans;
+}
+
 void MemoryStore::withdrawVersionsBehindKeptFacts(uint64_t user_id, int64_t firstSourceId)
 {
     // 只看当前值留下来的那些项；当前值本身要撤的，由 restoreStructuredFactsBefore 处理
@@ -703,7 +732,8 @@ void MemoryStore::withdrawVersionsBehindKeptFacts(uint64_t user_id, int64_t firs
         " WHERE user_id=?1 AND source_end_id>=?2 AND has_source_rows=1 AND EXISTS ("
         "SELECT 1 FROM memory_current_facts c WHERE c.user_id=memory_fact_history.user_id "
         "AND c.subject_key=memory_fact_history.subject_key "
-        "AND c.predicate=memory_fact_history.predicate AND c.active=1 AND c.has_source_rows=0)";
+        "AND c.predicate=memory_fact_history.predicate AND c.active=1 "
+        "AND (c.has_source_rows=0 OR c.source_end_id<?2))";
     const std::string statements[] = {
         // 已被取代的旧值：撤掉
         "UPDATE memory_fact_history SET status='removed', valid_to_source_id=?2" + withdrawnVersion +

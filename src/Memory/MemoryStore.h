@@ -46,6 +46,9 @@ public:
     void deactivate(uint64_t user_id, const std::string &memoryKey, std::optional<int64_t> saidAt = std::nullopt);
     // 撤回来源行号 ≥ firstSourceId 的记忆，事实退回之前的一版；行号是借来的（has_source_rows 为假）不受影响
     void deactivateBySourceFrom(uint64_t user_id, int64_t firstSourceId);
+    // 仍有效的记忆与事实里，来源跨过 firstSourceId 的那些各出自哪一批（起点在它之前，终点不在）。
+    // 撤回会把它们整批停用，之前的轮次要重新提取
+    std::vector<SourceSpan> spansAcross(uint64_t user_id, int64_t firstSourceId);
     void clearUser(uint64_t user_id);
     // 下面的查询都收 reach（ADR-049）：够不着的来源当它不存在，不占条数，也不参与打分与规划。
     // 实体的名字与别名按实体行自己的来源算，够不着时只剩 subject_key
@@ -104,7 +107,7 @@ private:
     void restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSourceId);
     // 撤掉从这一行起的开放记忆
     void withdrawMemoriesFrom(uint64_t user_id, int64_t firstSourceId);
-    // 当前值的行号是借来的：它不撤，但历史里由被撤回的对话写下的版本要处理
+    // 当前值不撤（行号是借来的，或说得比撤回点早），但历史里由被撤回的对话写下的版本要处理
     void withdrawVersionsBehindKeptFacts(uint64_t user_id, int64_t firstSourceId);
     const WallClock clock;
     sqlite3 *db = nullptr;
