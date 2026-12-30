@@ -5,6 +5,7 @@
 #include "../Port/ToolFailure.h"
 #include "../Tool/ToolArgumentParser.h"
 #include "../Tool/ToolRegistry.h"
+#include "../utils/Encoding.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
@@ -246,7 +247,7 @@ ToolLoopResult runToolLoop(std::vector<ChatMessage> &history, ChatResponse first
             ChatMessage toolMsg;
             toolMsg.role = "tool";
             toolMsg.tool_call_id = call.id;
-            toolMsg.content = toolResult.model_content;
+            toolMsg.content = utils::toValidUtf8(toolResult.model_content); // 工具带回来的是外部内容
             history.push_back(std::move(toolMsg));
             if (!toolResult.context_content.empty())
                 result.context_annotations.push_back(toolResult.context_content);

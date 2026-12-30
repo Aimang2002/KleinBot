@@ -57,7 +57,7 @@ std::vector<ContentBlock> contentBlocks(const InboundMessage &message)
     std::vector<ContentBlock> content;
     if (!message.plain_text.empty())
         content.push_back(TextBlock{message.plain_text});
-    if (!message.message_data_url.empty())
+    if (!message.message_data_url.empty() || message.image_url_missing)
         content.push_back(ImageBlock{message.message_data_url, message.image_is_sticker,
                                      message.image_summary});
     for (const std::string &label : message.face_summaries)

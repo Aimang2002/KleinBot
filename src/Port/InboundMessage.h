@@ -23,8 +23,10 @@ struct InboundMessage
     // 形态发送；summary 原样保存（如 "[动画表情]"）。与 message_data_url 同取最后一个 image 段
     bool image_is_sticker = false;
     std::string image_summary;
+    // 有 image 段但协议端没给下载地址：图是有的，只是取不到
+    bool image_url_missing = false;
     // mface 段的 data.summary（如 "[狗头]"）与 face 段的 "face:<id>"，按出现顺序。
-    // 只有群观察路径消费（拼成 [表情 …] 进群缓冲），私聊路径不读
+    // 群观察路径拼成 [表情 …] 进群缓冲；对话路径只在没有文字也没有图片时说明发了什么表情
     std::vector<std::string> face_summaries;
     // 没有正文也没有可下载 url 的段的文字标签（2026-10-30，真机：这类消息此前整条退化成
     // 裸 "[图片]"）：video→"[视频]"、record→"[语音]"、file→"[文件 名]"、json→"[卡片 提示语]"、

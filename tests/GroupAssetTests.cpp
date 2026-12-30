@@ -268,7 +268,7 @@ TEST(GroupContextImageTest, ObserveImportsImageIntoSharedStoreAndWritesPlacehold
     const auto second = group.findBySourceMessage(88, 5002);
     ASSERT_TRUE(second.has_value());
     EXPECT_EQ(records[1].text, "[image asset_id=" + second->asset_id + " source=inbound]");
-    EXPECT_EQ(records[2].text, "[图片]") << "下载失败退回旧占位符";
+    EXPECT_EQ(records[2].text, "[图片，没取到内容]") << "下载失败要说明没取到";
 
     // 她生成的图经 recordOutbound 入库时按路径反查出占位符
     const auto generated = group.saveBase64(88, "Zw==", "generated", "一只猫", 0);

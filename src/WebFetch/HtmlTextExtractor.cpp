@@ -47,7 +47,8 @@ bool isHeadingTag(const std::string &name)
 
 void appendUtf8(std::string &output, unsigned int codepoint)
 {
-    if (codepoint > 0x10FFFF)
+    const bool surrogate = codepoint >= 0xD800 && codepoint <= 0xDFFF; // 单独一个不是合法的字
+    if (codepoint > 0x10FFFF || surrogate)
         codepoint = 0xFFFD;
     if (codepoint < 0x80)
     {
@@ -223,7 +224,7 @@ std::string detectHtmlCharset(const std::string &html)
     std::string charset;
     while (cursor < lowered.size() && charset.size() < 24 &&
            (std::isalnum(static_cast<unsigned char>(lowered[cursor])) ||
-            lowered[cursor] == '-'))
+            lowered[cursor] == '-' || lowered[cursor] == '_'))
     {
         charset += lowered[cursor];
         ++cursor;

@@ -1,6 +1,8 @@
 #include "ModelCatalog.h"
 #include "../../Library/nlohmann/json.hpp"
 #include "../utils/CurlRequestControl.h"
+#include "../utils/Encoding.h"
+#include "../utils/TextSplit.h"
 
 #include <curl/curl.h>
 
@@ -38,10 +40,7 @@ std::string trimmedSnippet(const std::string &text, std::size_t limit)
     if (begin == std::string::npos)
         return {};
     std::size_t end = text.find_last_not_of(" \t\r\n");
-    std::string snippet = text.substr(begin, end - begin + 1);
-    if (snippet.size() > limit)
-        snippet = snippet.substr(0, limit) + "…";
-    return snippet;
+    return utils::truncateUtf8(text.substr(begin, end - begin + 1), limit);
 }
 
 std::string lowered(std::string text)
@@ -94,7 +93,7 @@ HttpResult httpExchange(const std::string &url, curl_slist *headers,
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &result.statusCode);
     curl_easy_cleanup(curl);
 
-    result.body = std::move(buffer.content);
+    result.body = utils::toValidUtf8(std::move(buffer.content));
     result.exceeded = buffer.exceeded;
     return result;
 }

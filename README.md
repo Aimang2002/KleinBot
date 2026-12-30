@@ -182,7 +182,7 @@ export KLEIN_TAVILY_API_KEY="tvly-..."
 }
 ```
 
-抓取流程：本机 curl 下载（大小上限、超时与取消保护）→ 提取标题与正文（丢弃 script/style/nav 等噪声）→ 超过 `max_content_chars` 时把「用户问题 + 正文」交给默认模型做原文摘录，蒸馏失败退回 UTF-8 安全截断。结果按 URL 缓存 15 分钟；只允许公网 http/https 地址，本地回环、内网段和重定向到内网的目标会被拒绝。
+抓取流程：本机 curl 下载（大小上限、超时与取消保护）→ 按页面声明的编码转成 UTF-8（GBK、Big5、Shift_JIS 等）→ 提取标题与正文（丢弃 script/style/nav 等噪声）→ 超过 `max_content_chars` 时把「用户问题 + 正文」交给默认模型做原文摘录，蒸馏失败退回 UTF-8 安全截断。结果按 URL 缓存 15 分钟；只允许公网 http/https 地址，本地回环、内网段和重定向到内网的目标会被拒绝。
 
 ### 观察通道（默认关闭）
 

@@ -1,5 +1,6 @@
 #include "ConfigWriter.h"
 #include "ConfigLoader.h"
+#include "../Log/LogText.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
@@ -246,7 +247,7 @@ ConfigWriter::Result ConfigWriter::write(const std::string &path, const json &ca
         catch (const std::exception &error)
         {
             result.diagnostics.push_back({ConfigSeverity::Fatal, ConfigErrorCategory::Source,
-                                          path, "当前配置文件不是有效 JSON：" + std::string(error.what())});
+                                          path, "当前配置文件不是有效 JSON：" + log_text::reasonOf(error)});
             return result;
         }
     }

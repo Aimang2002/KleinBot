@@ -2,6 +2,7 @@
 #include "../ChatPayloadBuilder.h"
 #include "../ImageMimeType.h"
 #include "../ModelHttp.h"
+#include "../RequestBody.h"
 #include "../ResponseBody.h"
 #include "../ThinkingText.h"
 #include "../TokenUsage.h"
@@ -51,7 +52,7 @@ ChatResponse AnthropicStandard::request_chat(const ChatModel &model, const std::
     nlohmann::json payload_json = ChatPayloadBuilder::anthropic(
         model_name, request, DEFAULT_MAX_TOKENS);
     const bool multimodalRequest = ChatPayloadBuilder::imageCount(request) > 0;
-    std::string payload = payload_json.dump();
+    std::string payload = request_body::serialize(payload_json);
     LOG_DEBUG("发送模型请求：消息数 " + std::to_string(request.history.size()) +
               "，图片数 " + std::to_string(ChatPayloadBuilder::imageCount(request)));
 
@@ -95,7 +96,7 @@ VisionResponse AnthropicStandard::request_vision(const ChatModel &model, const s
     payload_json["model"] = model_name;
     payload_json["max_tokens"] = DEFAULT_MAX_TOKENS;
     payload_json["messages"] = messages;
-    std::string payload = payload_json.dump();
+    std::string payload = request_body::serialize(payload_json);
 
     const model_http::Reply reply =
         model_http::postJson(model, authHeaders, payload, network.get()->proxy, running);

@@ -813,3 +813,21 @@ TEST_F(ToolLoopTest, ReasonWrittenByTheToolReachesTheModel)
     EXPECT_TRUE(has(log, "upstream said")) << log;
     EXPECT_FALSE(has(log, "sk-test")) << log;
 }
+
+// 工具结果是外部内容：坏字节在这里换掉，不带进之后的请求；工具抛出的原因同样
+TEST_F(ToolLoopTest, ToolResultsReachTheModelAsValidUtf8)
+{
+    addTool("broken", [](const std::string &, const ToolContext &) { return textResult("半\xE4\xBD"); });
+    addTool("throws", [](const std::string &, const ToolContext &) -> ToolResult
+            { throw ToolFailure("坏\xE4\xBD"); });
+    ScriptedModel model({textResponse("好")});
+    ToolLoopHooks hooks;
+    hooks.request = model.fn();
+
+    std::vector<ChatMessage> history = freshHistory();
+    runToolLoop(history, toolResponse({call("c1", "broken"), call("c2", "throws")}), &registry, context, hooks);
+
+    ASSERT_EQ(history.size(), 4U);
+    EXPECT_EQ(history[2].content, "半\xEF\xBF\xBD");
+    EXPECT_EQ(history[3].content, "错误：坏\xEF\xBF\xBD。");
+}

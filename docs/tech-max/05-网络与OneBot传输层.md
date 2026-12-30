@@ -255,12 +255,14 @@ WS 模式整体 toJson().dump() 后作为一帧文本发出；HTTP 模式 action
 
 `message_id` 双形态（T3）：数字形态存 `message_id`（int64），字符串形态（NapCat 新版）存 `message_id_raw` 供出站 reply 段原样回填；两者皆缺时记一条 WARNING 留痕（引用降级为仅@不引用）。不能先 `value("message_id", 0LL)`——字符串形态会让 `value()` 抛类型异常丢掉整个事件。
 
+解析前先经 `utils::toValidUtf8`：协议端发来的坏字节换成替换符，不丢整条事件；API 响应同样（#23）。
+
 `message` 数组遍历（逐段，缺字段跳过该段而非整事件失败）：
 
 | 段类型 | 提取 | 去向 |
 | --- | --- | --- |
 | `text` | `data.text` | 累加进 `plain_text`，循环结束后统一 `trim` 首尾空白（at 段独立于 text 段，`"@bot #帮助"` 的文本段会残留空格，群聊命令匹配因此需要它） |
-| `image` | `data.url`；`data.subType`（LLOneBot 键名，驼峰，无 summary；NapCat 为 `sub_type` + `summary`——两种都认；数字/字符串宽容提取）、`data.summary` | `message_data_url`（**多图只保留最后一张**——已知简化）；`image_summary` = summary 原样；`image_is_sticker` = subType 非零（QQ NT picSubType 原样透传：0 普通图、1 表情包、7 贴图/联想表情、13 热搜图、11 未见文档）或 summary 非空（R1.1：群观察路径据此给占位符加 ` sticker`、瞥视 hint 写"发送者以表情包形式发送"）。url 为空时 LOG_WARNING 列出 data 字段名（2026-10-30） |
+| `image` | `data.url`；`data.subType`（LLOneBot 键名，驼峰，无 summary；NapCat 为 `sub_type` + `summary`——两种都认；数字/字符串宽容提取）、`data.summary` | `message_data_url`（**多图只保留最后一张**——已知简化）；`image_summary` = summary 原样；`image_is_sticker` = subType 非零（QQ NT picSubType 原样透传：0 普通图、1 表情包、7 贴图/联想表情、13 热搜图、11 未见文档）或 summary 非空（R1.1：群观察路径据此给占位符加 ` sticker`、瞥视 hint 写"发送者以表情包形式发送"）。url 为空时置 `image_url_missing`，并 LOG_WARNING 列出 data 字段名（2026-10-30） |
 | `video` / `record` / `file` / `json` / `forward` / `markdown` / `keyboard` | `file`（文件名）、`data`（json 卡片内层 JSON 的 `prompt`） | 追加 `attachment_labels`：`[视频]` / `[语音]` / `[文件 名]` / `[卡片 prompt]`（内层非 JSON 或无 prompt 为 `[卡片]`）/ `[合并转发]` / `[卡片]`。2026-10-30 起；此前这些段被忽略，整条消息退化成裸 `[图片]`（真机：38MB 的 png 以文件发送） |
 | `mface` | `data.summary`（如 `[狗头]`） | 非空时追加进 `face_summaries`（R1.1 零成本表情，不下载） |
 | `face` | `data.id`（数字/字符串） | 追加 `"face:<id>"` 进 `face_summaries`（R1.1） |

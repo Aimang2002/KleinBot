@@ -755,3 +755,12 @@ TEST(MemoryServiceWorkerTest, UnreadableExtractionReplyIsDroppedWithoutEnteringT
     ASSERT_TRUE(backlog.open());
     EXPECT_TRUE(backlog.list(MemoryService::kBacklogKind).empty());
 }
+
+// 以前存下的坏字节不该让这一轮请求作废
+TEST(RecallContextInjectionTest, BrokenBytesInEvidenceAreReplaced)
+{
+    ChatRequest request;
+    request.history.push_back({"user", "现在呢"});
+    ASSERT_TRUE(attachRecallContext(request, "旧资料\xE5\x86"));
+    EXPECT_NE(request.history.back().content.find("旧资料\xEF\xBF\xBD"), std::string::npos);
+}

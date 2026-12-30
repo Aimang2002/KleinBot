@@ -1,24 +1,13 @@
 #include "ConsolePlatform.h"
 
 #include "../Log/Log.h"
-#include "../../Library/nlohmann/json.hpp"
+#include "../utils/Encoding.h"
 
 #include <ctime>
 #include <istream>
 #include <ostream>
 #include <string>
 #include <variant>
-
-namespace
-{
-// 终端里退格删中文可能只删掉半个字，留下不合法的 UTF-8。它一旦写进历史，之后每次请求都会编码失败，
-// 所以在入口就把坏字节换成替换符
-std::string validUtf8(const std::string &line)
-{
-    using nlohmann::json;
-    return json::parse(json(line).dump(-1, ' ', false, json::error_handler_t::replace)).get<std::string>();
-}
-} // namespace
 
 ConsolePlatform::ConsolePlatform(std::istream &input, std::ostream &output, const std::atomic<bool> &running)
     : input(input), output(output), running(running)
@@ -42,7 +31,8 @@ void ConsolePlatform::run(InboundSink &sink)
         event.conversation.kind = ConversationKind::Direct;
         event.sender.id = "console:user:local";
         event.timestamp = static_cast<std::int64_t>(std::time(nullptr));
-        event.content.push_back(TextBlock{validUtf8(line)});
+        // 终端里退格删中文可能只删掉半个字：它一旦写进历史，之后每次请求都带着
+        event.content.push_back(TextBlock{utils::toValidUtf8(line)});
         event.sizeBytes = line.size();
         sink.receive(event);
     }

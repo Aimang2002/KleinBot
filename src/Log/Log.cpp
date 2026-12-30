@@ -1,5 +1,6 @@
 #include "Log.h"
 #include "../utils/LocalDate.h"
+#include "../utils/TextSplit.h"
 
 #include <condition_variable>
 #include <cstring>
@@ -68,7 +69,7 @@ struct Log::Impl
     void addMessage(const std::string message);
     void record(const std::string message);
 
-    int maxLength;
+    std::size_t maxLength;
     bool isRunning;                       // 线程运行状态
     std::ofstream logFile;                // 日志文件对象
     std::queue<std::string> messageQueue; // 消息队列
@@ -216,21 +217,8 @@ void Log::shutdown()
 std::string Log::Impl::messageLengthCheck(std::string message)
 {
     if (message.size() <= maxLength)
-    {
         return message;
-    }
-
-    const char *chs = message.c_str();
-    int end = 0;
-    while (end < strlen(chs) && end < maxLength)
-    {
-        end += ((unsigned int)chs[end] > 0x80) ? 3 : 1;
-    }
-    if (end > message.length())
-    {
-        end = message.length();
-    }
-    return message.substr(0, end) + "...";
+    return message.substr(0, utils::utf8PrefixByBytes(message, maxLength)) + "...";
 }
 
 void Log::Impl::addMessage(const std::string message)

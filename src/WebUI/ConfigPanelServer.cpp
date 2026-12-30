@@ -5,6 +5,7 @@
 #include "../Configuration/ConfigWriter.h"
 #include "../Configuration/ModelReferenceCheck.h"
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 #include "../ModelRegistry/ModelRegistry.h"
 #include "../Network/BearerAuth.h"
 #include "../Network/OneBotApiChannel.h"
@@ -78,7 +79,7 @@ bool readJsonFile(const std::string &path, json &document,
     catch (const std::exception &error)
     {
         diagnostics.push_back({ConfigSeverity::Error, ConfigErrorCategory::Syntax,
-                               path, "文件不是有效 JSON：" + std::string(error.what())});
+                               path, "文件不是有效 JSON：" + log_text::reasonOf(error)});
         return false;
     }
     return true;
@@ -517,7 +518,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         {
             response.status = 400;
             response.set_content(errorBody({{ConfigSeverity::Error, ConfigErrorCategory::Syntax,
-                                             "$", std::string("请求体不是有效 JSON：") + error.what()}}),
+                                             "$", "请求体不是有效 JSON：" + log_text::reasonOf(error)}}),
                                  "application/json");
             return;
         }
@@ -694,7 +695,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         {
             response.status = 400;
             response.set_content(errorBody({{ConfigSeverity::Error, ConfigErrorCategory::Syntax,
-                                             "$", std::string("请求体不是有效 JSON：") + error.what()}}),
+                                             "$", "请求体不是有效 JSON：" + log_text::reasonOf(error)}}),
                                  "application/json");
             return;
         }
@@ -817,7 +818,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         catch (const std::exception &error)
         {
             response.status = 400;
-            response.set_content(json({{"error", std::string("请求体不是有效 JSON：") + error.what()}})
+            response.set_content(json({{"error", "请求体不是有效 JSON：" + log_text::reasonOf(error)}})
                                      .dump(),
                                  "application/json");
             return;
@@ -885,7 +886,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         catch (const std::exception &error)
         {
             response.status = 400;
-            response.set_content(json({{"error", std::string("请求体不是有效 JSON：") + error.what()}})
+            response.set_content(json({{"error", "请求体不是有效 JSON：" + log_text::reasonOf(error)}})
                                      .dump(),
                                  "application/json");
             return;
@@ -994,7 +995,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         {
             response.status = 400;
             response.set_content(
-                json({{"error", std::string("请求体不是有效 JSON：") + error.what()}}).dump(),
+                json({{"error", "请求体不是有效 JSON：" + log_text::reasonOf(error)}}).dump(),
                 "application/json");
             return;
         }
@@ -1035,7 +1036,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         {
             response.status = 400;
             response.set_content(
-                json({{"error", std::string("请求体不是有效 JSON：") + error.what()}}).dump(),
+                json({{"error", "请求体不是有效 JSON：" + log_text::reasonOf(error)}}).dump(),
                 "application/json");
             return;
         }

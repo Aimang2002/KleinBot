@@ -44,9 +44,13 @@ public:
     const std::string &path() const { return filePath; }
 
 private:
+    // 不是 UTF-8 存的文件：坏字节换成替换符，告警一次
+    std::string repaired(std::string content) const;
+
     std::string filePath;
     std::size_t maxBytes;
     mutable std::atomic<std::uintmax_t> warnedSize{0}; // 已为之告警的超长文件大小（0 = 没有）
+    mutable std::atomic<bool> warnedEncoding{false};
 };
 
 // 一轮的事实卡：两条群聊路径共用的装配点，调用方只决定放哪

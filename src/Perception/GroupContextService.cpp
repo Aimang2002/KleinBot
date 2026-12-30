@@ -1,5 +1,5 @@
 #include "GroupContextService.h"
-#include "../Application/NonTextLabels.h"
+#include "../Application/InboundDescription.h"
 #include "EngagementService.h"
 #include "GlanceService.h"
 #include "GroupLineFormat.h"
@@ -7,6 +7,7 @@
 #include "../Asset/ImagePlaceholder.h"
 #include "../Log/Log.h"
 #include "../Memory/TextRecall.h"
+#include "../utils/TextSplit.h"
 #include "../utils/Utils.hpp"
 
 #include <algorithm>
@@ -49,26 +50,23 @@ void GroupContextService::observe(const InboundMessage &message)
     record.groupId = message.group_id;
     record.userId = message.user_id;
     record.nickname = message.card.empty() ? message.nickname : message.card;
-    record.text = message.plain_text;
-    // 零成本表情（R1.1）与无正文段标签（视频/语音/文件/卡片/合并转发）：拼进缓冲文本，
-    // 不下载不瞥视；渲染与 @ 路径共用 Application/NonTextLabels.h
-    appendLabels(record.text, nonTextLabels(message, /*includeFaces=*/true));
     std::optional<ImageAsset> asset;
+    std::string imagePlaceholder;
     if (!message.message_data_url.empty())
     {
         // 群资产（ADR-019）：图片进群库（24h），占位符带 asset_id 让后续轮次能
-        // 识别/重发；没有群库或下载失败时退回 "[图片]"
-        std::string placeholder = "[图片]";
+        // 识别/重发
         if (imageImporter)
             asset = imageImporter(message.group_id, message.message_data_url, message.message_id);
         else if (sharedAssets != nullptr)
             asset = sharedAssets->importFromUrl(message.group_id, message.message_data_url,
                                                 message.message_id);
         if (asset)
-            placeholder = formatImagePlaceholder(asset->asset_id, "inbound",
-                                                 message.image_is_sticker);
-        record.text = record.text.empty() ? placeholder : (record.text + " " + placeholder);
+            imagePlaceholder = formatImagePlaceholder(asset->asset_id, "inbound",
+                                                      message.image_is_sticker);
     }
+    // 表情与无正文段（视频/语音/文件/卡片/合并转发）写成标签，不下载不瞥视；图片没取到也写明
+    record.text = describeForGroupBuffer(message, imagePlaceholder);
     const bool atMentioned =
         std::find(message.mentioned_ids.begin(), message.mentioned_ids.end(), bot.id) !=
         message.mentioned_ids.end();
@@ -361,11 +359,9 @@ std::string GroupContextService::digestRecords(const BotIdentity &bot,
     }
 
     // 无摘要器或摘要失败：退化为截断原文（保底有内容，不空手而归）
-    std::string truncated = formatRecords(bot, records, replies, records.back().timestamp);
-    if (truncated.size() > kDirectInjectChars * 2)
-        truncated.resize(kDirectInjectChars * 2);
     LOG_WARNING("群上下文摘要层不可用，退化为截断原文注入");
-    return truncated;
+    return utils::truncateToWholeLines(formatRecords(bot, records, replies, records.back().timestamp),
+                                       kDirectInjectChars * 2);
 }
 
 bool GroupContextService::isSuppressed(const std::string &replyText)

@@ -1,6 +1,7 @@
 #include "GroupLineFormat.h"
 
 #include "../utils/LocalDate.h"
+#include "../utils/TextSplit.h"
 #include "../utils/Utils.hpp"
 
 #include <algorithm>
@@ -12,20 +13,6 @@ namespace
 {
 constexpr std::size_t kQuoteCodepoints = 12;     // 引语长度（码点）
 const char *const kImageMarker = "[image asset_id="; // 图片占位符开头（Asset/ImagePlaceholder.h）
-
-// UTF-8 首字节对应的字节数；续字节或非法字节按 1 处理（原样搬运，不制造新的非法序列）
-std::size_t utf8Length(unsigned char lead)
-{
-    if ((lead & 0x80) == 0)
-        return 1;
-    if ((lead & 0xE0) == 0xC0)
-        return 2;
-    if ((lead & 0xF0) == 0xE0)
-        return 3;
-    if ((lead & 0xF8) == 0xF0)
-        return 4;
-    return 1;
-}
 
 bool startsWith(const std::string &text, const std::string &prefix)
 {
@@ -45,9 +32,9 @@ const char *labelWord(const std::string &label)
     if (startsWith(label, kImageMarker))
         return isStickerPlaceholder(label) ? "一张表情包" : "一张图片";
     static const std::pair<const char *, const char *> kWords[] = {
-        {"[图片]", "一张图片"},       {"[表情", "一个表情"},      {"[语音]", "一段语音"},
-        {"[视频]", "一段视频"},       {"[音乐]", "一首歌"},       {"[文件", "一个文件"},
-        {"[卡片", "一张卡片"},        {"[合并转发]", "一条合并转发"},
+        {"[图片", "一张图片"},        {"[表情包", "一张表情包"},  {"[表情", "一个表情"},
+        {"[语音]", "一段语音"},       {"[视频]", "一段视频"},     {"[音乐]", "一首歌"},
+        {"[文件", "一个文件"},        {"[卡片", "一张卡片"},      {"[合并转发]", "一条合并转发"},
         {"[非文本消息]", "一条非文字消息"},
     };
     for (const auto &[prefix, word] : kWords)
@@ -119,8 +106,7 @@ std::string replyQuoteOf(const std::string &text)
     {
         for (std::size_t at = 0; at < piece.size() && codepoints.size() <= kQuoteCodepoints;)
         {
-            const std::size_t length =
-                std::min(utf8Length(static_cast<unsigned char>(piece[at])), piece.size() - at);
+            const std::size_t length = utils::utf8CharLength(piece, at);
             codepoints.push_back(piece.substr(at, length));
             at += length;
         }
@@ -148,7 +134,7 @@ std::string replyQuoteOf(const std::string &text)
             ++pos;
             continue;
         }
-        const std::size_t length = std::min(utf8Length(byte), trimmed.size() - pos);
+        const std::size_t length = utils::utf8CharLength(trimmed, pos);
         codepoints.push_back(trimmed.substr(pos, length));
         pos += length;
     }

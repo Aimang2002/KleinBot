@@ -21,6 +21,7 @@ add_executable(kleinbot_tests
     DeliveryReceiptTests.cpp
     EngagementTests.cpp
     EngagementTurnTests.cpp
+    EncodingTests.cpp
     EventRoutingTests.cpp
     FactIdentityTests.cpp
     FactsCardTests.cpp
@@ -38,6 +39,7 @@ add_executable(kleinbot_tests
     ImageGenerationTests.cpp
     ImagePlaceholderTests.cpp
     InboundCoalescerTests.cpp
+    InboundDescriptionTests.cpp
     JsonReadTests.cpp
     KnowledgeLedgerTests.cpp
     KnowledgeRecallTests.cpp
@@ -74,6 +76,7 @@ add_executable(kleinbot_tests
     ReminderCourierTests.cpp
     ReminderTests.cpp
     ReplyCheckTests.cpp
+    RequestBodyTests.cpp
     ReplyClockTests.cpp
     ReplyConstraintsTests.cpp
     ReplyContextRoutingTests.cpp

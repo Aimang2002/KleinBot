@@ -1,4 +1,5 @@
 #include "Voice.h"
+#include "../RequestBody.h"
 #include "../../Library/nlohmann/json.hpp"
 #include "../../utils/CurlRequestControl.h"
 #include <cstddef>
@@ -80,7 +81,7 @@ std::string Voice::toAudio(const std::string &text)
         {"prompt_text", options->referenceText},
         {"prompt_lang", "zh"},
         {"streaming_mode", false}};
-    std::string postData = doc.dump();
+    std::string postData = request_body::serialize(doc);
 
     // 初始化CURL
     curl = curl_easy_init();

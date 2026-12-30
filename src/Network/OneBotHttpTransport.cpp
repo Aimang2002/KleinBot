@@ -301,14 +301,15 @@ void EventServer::answer(EventConnection &connection)
 
     try
     {
-        const nlohmann::json payload = nlohmann::json::parse(request.body());
+        const std::string body = utils::toValidUtf8(request.body());
+        const nlohmann::json payload = nlohmann::json::parse(body);
         if (!payload.is_object() || !payload.contains("post_type"))
         {
             sendHttpResponse(stream, request.version(), beast::http::status::bad_request);
             return;
         }
 
-        if (auto event = eventDecoder.decode(request.body()))
+        if (auto event = eventDecoder.decode(body))
         {
             inboundQueue.push(std::move(*event));
         }
@@ -432,7 +433,7 @@ void OneBotHttpTransport::runApiSender(
 
             if (!responseBody.empty())
             {
-                const nlohmann::json response = nlohmann::json::parse(responseBody);
+                const nlohmann::json response = nlohmann::json::parse(utils::toValidUtf8(responseBody));
                 // 默认值等于“成功”的字段，写了却读不出，不能落到默认值上：这里有意用会抛的 value()，
                 // 抛了就由 ReceiptOnce 兜底回 unknown（可能已送达，不能说成 sent 或 failed）
                 const std::string status = response.value("status", "ok");

@@ -1,6 +1,7 @@
 #include "WebSearchAction.h"
 #include "../Port/ToolNames.h"
 #include "../utils/LocalDate.h"
+#include "../utils/TextSplit.h"
 #include <algorithm>
 #include <cctype>
 #include <utility>
@@ -13,16 +14,6 @@ std::string trim(std::string value)
     value.erase(value.begin(), std::find_if(value.begin(), value.end(), notSpace));
     value.erase(std::find_if(value.rbegin(), value.rend(), notSpace).base(), value.end());
     return value;
-}
-
-std::string truncateUtf8(const std::string &value, std::size_t limit)
-{
-    if (value.size() <= limit)
-        return value;
-    std::size_t end = limit;
-    while (end > 0 && (static_cast<unsigned char>(value[end]) & 0xC0U) == 0x80U)
-        --end;
-    return value.substr(0, end) + "…";
 }
 }
 
@@ -140,7 +131,7 @@ ActionResult WebSearchAction::execute(const nlohmann::json &arguments,
             {"source_id", sourceId++},
             {"title", result.title},
             {"url", result.url},
-            {"content", truncateUtf8(result.content, current->maxContentChars)}};
+            {"content", utils::truncateUtf8(result.content, current->maxContentChars)}};
         if (result.publishedAt.has_value())
             item["published_at"] = *result.publishedAt;
         if (result.score.has_value())

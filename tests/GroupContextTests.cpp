@@ -477,6 +477,50 @@ TEST(GroupContextServiceTest, LargeMaterialGoesThroughSummarizer)
     EXPECT_NE(note.find("群友在讨论原神"), std::string::npos);
 }
 
+// 摘要失败退回原文：按整行截，不留半行，也不切断字
+TEST(GroupContextServiceTest, FallbackTextIsCutAtLineEnds)
+{
+    TemporaryDirectory temporaryDirectory;
+    ASSERT_FALSE(temporaryDirectory.path().empty());
+    GroupContextStore store(temporaryDirectory.path() + "/conversation.db");
+    auto state = observingState(temporaryDirectory.path() + "/conversation.db");
+    GroupContextService service(state.get(), liveTestBot(), &store);
+    service.setSummarizer([](const std::string &, const std::string &, std::uint64_t) { return std::string(); });
+
+    std::string filler;
+    for (int index = 0; index < 200; ++index)
+        filler += "字";
+    for (int index = 0; index < 12; ++index)
+        service.observe(chat(10, "甲", "原神话题" + filler + "完", 1000 + index));
+
+    const std::string note = service.assemble(8823, "原神话题聊到哪了");
+    ASSERT_GE(note.size(), 3U);
+    EXPECT_LE(note.size(), 5000U);
+    EXPECT_GT(note.size(), 4000U) << "只少掉放不下的那一行";
+    EXPECT_EQ(note.substr(note.size() - 3), "完");
+}
+
+// 一条消息自己就超过上限：没有整行可留，按字切
+TEST(GroupContextServiceTest, FallbackKeepsPartOfASingleHugeLine)
+{
+    for (const char *lead : {"", "a", "ab"}) // 三种错位，总有切在字中间的
+    {
+        TemporaryDirectory temporaryDirectory;
+        ASSERT_FALSE(temporaryDirectory.path().empty());
+        GroupContextStore store(temporaryDirectory.path() + "/conversation.db");
+        auto state = observingState(temporaryDirectory.path() + "/conversation.db");
+        GroupContextService service(state.get(), liveTestBot(), &store);
+
+        std::string text = std::string("原神话题") + lead;
+        for (int index = 0; index < 3000; ++index)
+            text += "字";
+        service.observe(chat(10, "甲", text, 1000));
+        const std::string note = service.assemble(8823, "原神话题聊到哪了");
+        EXPECT_GT(note.size(), 4900U);
+        EXPECT_NO_THROW(nlohmann::json(note).dump());
+    }
+}
+
 // 收敛契约与抑制判据
 TEST(GroupContextServiceTest, SuppressionMarkerAndContract)
 {

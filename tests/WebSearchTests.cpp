@@ -387,3 +387,49 @@ TEST(TavilySearchProviderIntegrationTest, SearchesRealApiWhenEnvironmentIsConfig
     EXPECT_FALSE(response.results.front().title.empty());
     EXPECT_FALSE(response.results.front().url.empty());
 }
+
+// 网关的错误页不是 JSON，也可能是 GBK：给模型的是读得懂的原因，不是编码异常
+TEST(TavilySearchProviderTest, NonUtf8ErrorPageBecomesAReadableError)
+{
+    const std::string page = "\xCB\xD1\xCB\xF7\xCA\xA7\xB0\xDC";
+    const std::vector<std::pair<TavilyHttpResponse, std::string>> cases{
+        {{502, page}, "搜索失败：服务暂时出错"},
+        {{200, page}, "搜索失败：服务返回的内容不是有效的 JSON"},
+    };
+    for (const auto &[response, expected] : cases)
+    {
+        SCOPED_TRACE(expected);
+        Live<WebSearchOptions> options{WebSearchOptions{}};
+        TavilySearchProvider provider(options, nullptr,
+                                      [&response = response](const std::string &, const std::string &, const std::string &)
+                                      { return response; });
+        WebSearchAction action(provider, options);
+        std::string told;
+        try
+        {
+            told = action.execute({{"query", "x"}}, {}).content;
+        }
+        catch (const ToolFailure &error)
+        {
+            told = error.what();
+        }
+        EXPECT_EQ(told, expected);
+    }
+}
+
+// 某条结果里有坏字节：整批结果照常交给模型
+TEST(TavilySearchProviderTest, BrokenBytesInAResultDoNotLoseTheRest)
+{
+    Live<WebSearchOptions> options{WebSearchOptions{}};
+    TavilySearchProvider provider(
+        options, nullptr,
+        [](const std::string &, const std::string &, const std::string &)
+        {
+            return TavilyHttpResponse{
+                200, "{\"results\":[{\"title\":\"半\xE5\x86\",\"url\":\"https://example.com/a\",\"content\":\"正文\"}]}"};
+        });
+    WebSearchAction action(provider, options);
+    const nlohmann::json document = nlohmann::json::parse(action.execute({{"query", "x"}}, {}).content);
+    ASSERT_EQ(document.value("result_count", 0), 1) << document;
+    EXPECT_EQ(document["results"][0]["title"], "半\xEF\xBF\xBD");
+}

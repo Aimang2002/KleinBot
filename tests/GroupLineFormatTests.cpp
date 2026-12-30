@@ -117,6 +117,8 @@ TEST(GroupLineFormatTest, PlaceholderQuoteUsesShortWordWithoutAssetId)
     EXPECT_EQ(replyQuoteOf(sticker), "一张表情包");
     EXPECT_EQ(replyQuoteOf(formatImagePlaceholder("gimg_x", "generated")), "一张图片");
     EXPECT_EQ(replyQuoteOf("[图片]"), "一张图片");
+    EXPECT_EQ(replyQuoteOf("[图片，没取到内容]"), "一张图片");
+    EXPECT_EQ(replyQuoteOf("[表情包，没取到内容]"), "一张表情包");
     EXPECT_EQ(replyQuoteOf("[表情 狗头]"), "一个表情");
     EXPECT_EQ(replyQuoteOf("[语音]"), "一段语音");
     EXPECT_EQ(replyQuoteOf(image + " " + sticker), "一张图片等");

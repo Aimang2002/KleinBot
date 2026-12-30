@@ -1,4 +1,5 @@
 #include "InboundCoalescer.h"
+#include "InboundDescription.h"
 
 #include <algorithm>
 #include <chrono>
@@ -30,7 +31,7 @@ std::int64_t InboundCoalescer::nowMs() const
 bool InboundCoalescer::coalescable(const InboundMessage &message)
 {
     return message.post_type == "message" && message.message_type == "private" &&
-           !message.plain_text.empty() && message.message_data_url.empty() &&
+           !message.plain_text.empty() && !carriesImage(message) &&
            message.attachment_labels.empty() && message.face_summaries.empty() &&
            !startsWithCommandMark(message.plain_text);
 }

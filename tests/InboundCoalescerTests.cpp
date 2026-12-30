@@ -1263,3 +1263,12 @@ TEST(MessageKnowledgeTest, GroupAtReplyAppendsTheGroupCardToTailNote)
               a.history.back().content + "\n[系统注] [本群]（关于这个群的事实，你自己记下的；同一项以最新的为准）\n常玩的游戏：原神");
     EXPECT_EQ(legacy.captured[1].history.back().content, withCard.captured[1].history.back().content) << "私聊不带";
 }
+
+// 协议端没给地址的图也是图：不和文字并成一轮，否则合并后就没人知道有过这张图
+TEST(InboundCoalescerTest, MessageWithAnImageThatHasNoAddressIsNotMerged)
+{
+    InboundMessage message = privateText(7, "看这个");
+    EXPECT_TRUE(InboundCoalescer::coalescable(message));
+    message.image_url_missing = true;
+    EXPECT_FALSE(InboundCoalescer::coalescable(message));
+}

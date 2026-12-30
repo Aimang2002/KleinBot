@@ -1,6 +1,7 @@
 #include "HealthAggregator.h"
 
 #include "../Log/Log.h"
+#include "../utils/TextSplit.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -53,21 +54,6 @@ std::size_t alnumCount(const std::string &token)
         if (isAsciiAlphaNum(c))
             ++count;
     return count;
-}
-
-// 返回 UTF-8 字符串前 maxChars 个码点占用的字节数，不切坏多字节字符。
-std::size_t utf8PrefixBytes(const std::string &text, std::size_t maxChars)
-{
-    std::size_t bytes = 0;
-    std::size_t chars = 0;
-    while (bytes < text.size() && chars < maxChars)
-    {
-        ++bytes;
-        ++chars;
-        while (bytes < text.size() && (static_cast<unsigned char>(text[bytes]) & 0xC0) == 0x80)
-            ++bytes;
-    }
-    return bytes;
 }
 
 std::string humanDuration(std::int64_t seconds)
@@ -358,13 +344,7 @@ std::string HealthAggregator::sanitizeDetail(std::string detail)
 {
     // 只扫描有界的前缀：任何超出 kMaxDetailChars 的内容都会在最后被截掉，
     // 因此不处理整段输入也不会漏掉可能显示出来的密钥。
-    if (detail.size() > kMaxDetailScanBytes)
-    {
-        std::size_t cut = kMaxDetailScanBytes;
-        while (cut > 0 && (static_cast<unsigned char>(detail[cut]) & 0xC0) == 0x80)
-            --cut;
-        detail.resize(cut);
-    }
+    detail.resize(utils::utf8PrefixByBytes(detail, kMaxDetailScanBytes));
 
     std::string sanitized;
     sanitized.reserve(detail.size());
@@ -396,9 +376,7 @@ std::string HealthAggregator::sanitizeDetail(std::string detail)
         afterBearer = !looksLikeSecret && equalsIgnoreCase(token, "Bearer");
     }
 
-    const std::size_t keep = utf8PrefixBytes(sanitized, kMaxDetailChars);
-    if (keep < sanitized.size())
-        sanitized.resize(keep);
+    sanitized.resize(utils::utf8PrefixByChars(sanitized, kMaxDetailChars));
     return sanitized;
 }
 

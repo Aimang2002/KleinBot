@@ -790,6 +790,23 @@ TEST(UserSessionWindowTest, PersonaPersistsAcrossRestartAndResetRestoresSoulFile
     }
 }
 
+// 人格文件不是用 UTF-8 存的：坏字节换掉，认得的部分照用
+TEST(UserSessionWindowTest, SoulFileWithBrokenBytesIsRepaired)
+{
+    TemporaryDirectory temporaryDirectory;
+    ConversationStore store(temporaryDirectory.path() + "/conversation.db");
+    ModelRegistry registry(writeModelRegistryFile(temporaryDirectory.path()));
+    ChatOptions options;
+    options.defaultModel = "test-model";
+    Live<BotIdentity> bot{BotIdentity{}};
+    Live<ChatOptions> liveChat(options);
+    const std::string soulPath = temporaryDirectory.path() + "/soul.md";
+    std::ofstream(soulPath) << "人格\xC4\xFF正文";
+
+    UserSessionService session(registry, store, bot, liveChat, soulPath);
+    EXPECT_EQ(session.getUserConfig(10).system_prompt, "人格\xEF\xBF\xBD\xEF\xBF\xBD正文");
+}
+
 TEST(UserSessionWindowTest, MissingSoulFileFallsBackToBuiltinDefault)
 {
     TemporaryDirectory temporaryDirectory;

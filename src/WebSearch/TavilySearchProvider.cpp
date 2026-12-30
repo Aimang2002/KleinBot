@@ -2,6 +2,7 @@
 #include "../Health/ServiceFailure.h"
 #include "../Port/ToolFailure.h"
 #include "../utils/CurlRequestControl.h"
+#include "../utils/Encoding.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
 #include <curl/curl.h>
@@ -113,7 +114,7 @@ SearchResponse TavilySearchProvider::search(const SearchRequest &request)
         ? httpPost(current->endpoint, current->apiKey, payload.dump())
         : performPost(*current, current->endpoint, current->apiKey, payload.dump());
 
-    const nlohmann::json document = nlohmann::json::parse(response.body, nullptr, false);
+    const nlohmann::json document = nlohmann::json::parse(utils::toValidUtf8(response.body), nullptr, false);
     const int status = static_cast<int>(response.statusCode);
     if (status < 200 || status >= 300)
         throw ToolFailure("搜索失败：" + service_failure::reasonFor(status),

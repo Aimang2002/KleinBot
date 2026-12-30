@@ -1,6 +1,7 @@
 #include "OneBotEventDecoder.h"
 
 #include "../../Log/Log.h"
+#include "../../utils/Encoding.h"
 #include "../../utils/JsonRead.h"
 #include "../../utils/Utils.hpp"
 #include "../../../Library/nlohmann/json.hpp"
@@ -68,7 +69,7 @@ std::int64_t int64Field(const nlohmann::json &document, const char *key, std::in
 
 std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payload) const
 {
-    const nlohmann::json document = nlohmann::json::parse(payload);
+    const nlohmann::json document = nlohmann::json::parse(utils::toValidUtf8(payload));
     if (!document.is_object() || !document.contains("post_type"))
     {
         return std::nullopt;
@@ -131,10 +132,11 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
             else if (type == "image")
             {
                 message.message_data_url = json_read::valueOr(segment["data"], "url", "");
-                if (message.message_data_url.empty())
+                message.image_url_missing = message.message_data_url.empty();
+                if (message.image_url_missing)
                 {
-                    // 真机观察 2026-10-29：部分图片段不带 url，整条只能退化成 "[图片]"，
-                    // 既入不了群库也瞥视不了。把该段有哪些字段名记下来，便于补解析
+                    // 真机观察 2026-10-29：部分图片段不带 url，既入不了群库也瞥视不了，只能写明没取到
+                    //（Application/InboundDescription）。把该段有哪些字段名记下来，便于补解析
                     std::string keys;
                     for (auto it = segment["data"].begin(); it != segment["data"].end(); ++it)
                         keys += (keys.empty() ? "" : ",") + it.key();
@@ -300,7 +302,7 @@ std::optional<InboundMessage> OneBotEventDecoder::decode(const std::string &payl
 
 std::optional<OneBotApiResult> OneBotEventDecoder::decodeResponse(const std::string &payload) const
 {
-    const nlohmann::json document = nlohmann::json::parse(payload);
+    const nlohmann::json document = nlohmann::json::parse(utils::toValidUtf8(payload));
     if (!document.is_object() || document.contains("post_type") || !document.contains("echo"))
     {
         return std::nullopt;

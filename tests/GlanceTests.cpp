@@ -474,10 +474,10 @@ TEST(GlanceServiceTest, SanitizeProducesSingleLineBoundedValidUtf8)
     EXPECT_EQ(codePointCount(mixedCut), GlanceService::kMaxCaptionCodePoints);
     EXPECT_TRUE(isValidUtf8(mixedCut));
 
-    // 输入尾部本身残缺（半个汉字）：去掉残片
+    // 输入尾部本身残缺（半个汉字）：换成替换符，写回的仍是合法 UTF-8
     const std::string broken = std::string("照片：猫") + std::string("猫").substr(0, 2);
     EXPECT_TRUE(isValidUtf8(GlanceService::sanitizeCaption(broken)));
-    EXPECT_EQ(GlanceService::sanitizeCaption(broken), "照片：猫");
+    EXPECT_EQ(GlanceService::sanitizeCaption(broken), "照片：猫\xEF\xBF\xBD");
 
     // 只有空白/分隔符 → 空（不写回）
     EXPECT_TRUE(GlanceService::sanitizeCaption(" \n | ] ").empty());

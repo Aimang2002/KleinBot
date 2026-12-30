@@ -744,9 +744,11 @@ InboundMessage
 解析 `message` 数组时：
 
 - `type=text` 追加到 `plain_text`；
-- `type=image` 记录 `message_data_url`；
+- `type=image` 记录 `message_data_url`；协议端没给地址时记 `image_url_missing`；
 - `type=at` 记入 `mentioned_ids`（数字与字符串两种 ID 形态都接受；`"all"` 是广播不记录）；
 - 其他消息段不参与纯文本拼接；业务队列不保留完整协议 JSON，只保留规范化字段和 payload 大小。
+
+**外部文字进入程序时就转成合法 UTF-8，内部只流通合法文本（#23）**。JSON 库遇到不合法的 UTF-8 会抛异常：解析时整条消息作废，序列化时整次请求作废。所以 OneBot 事件与响应、模型与搜索服务的返回、工具结果、命令行输入、人格文件与部署者事实在入口经 `utils::toValidUtf8`，网页按声明的编码经 `utils::charsetToUtf8` 转码（都在 `utils/Encoding`）；坏字节换成 U+FFFD，不丢整条。配置文件例外：不合法就报错，不替人改。截断文字统一用 `utils/TextSplit` 里的函数，切口落在字符边界上。
 
 过滤分为两层：
 
@@ -762,7 +764,9 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 分类规则按顺序执行：
 
 1. `post_type != message`：系统事件；
-2. 其余消息：普通聊天；如果包含图片 URL，先由 `ImageAssetStore` 下载并登记资源，再将占位符追加到本轮文本。
+2. 其余消息：普通聊天；如果包含图片 URL，先由 `ImageAssetStore` 下载并登记资源，再将占位符追加到本轮文本。没取到时写明“[图片，没取到内容]”，不当成对方什么都没发。
+
+一条消息怎么写给模型只有一份规则：`Application/InboundDescription`（#29）。对话路径（`describeForReply`）与群缓冲（`describeForGroupBuffer`）共用；没有文字时，群里写“对方@了你”，私聊写“对方没有发文字，发来的是……”。
 
 文本消息会先经过命令注册表。命令匹配成功后不再进入模型聊天。
 
@@ -989,7 +993,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 - **group_messages 内容短时缓冲（T7b，D7 修订）**：白名单群消息原文（含她的出站，占位符标记图片/语音）存 `GroupContextStore`——内存 deque 镜像为读路径（零 SQL），write-through 落 `group_messages` 表供重启重建；双上限**每群 300 条 / 24 小时 TTL**（项目规则）；TTL 以磁盘上的时间为准，先删磁盘再动镜像，没删成就都留着、下一轮再试，与观察通道开没开无关（#48）。行含原始 QQ、昵称快照、`mentions_bot`/`is_self` 标记、原始 message_id 与被引用 id（回复链解析）。
 - **topic_heat（纯内存）**：每群 2 小时/500 条滑窗 n-gram 热度（`utils/TextTokenize` 共享工具，停用词过滤），`hotTopics` 供检索，重启丢失可接受。
-- **话题注入（消费端分层）**：被 @ 时 `GroupContextService::assemble` 以触发句为查询复用长期记忆的 `buildRecallQueryPlan`/`scoreRecallText` 对群消息打分 ×新近衰减取 top24，必选集=水位线 5 条+信箱 3 条（@她/提名字）+她的近期出站 2 条+回复链一跳——并行话题与他人反驳由此天然入选，无预分割；材料 ≤2500 字直灌原文块，超出走 `buildOnce` 摘要（不可信数据契约），失败退截断原文。每行经 `Perception/GroupLineFormat`（与会话轮材料同一个格式化点，ADR-026），引用回复时画出回复的是谁的哪句（`[15:51] 阿青（回复 你：「…」）: 也是`），回复索引按全部缓冲构建，被回复的那条没入选也照样画出。注记只附在**请求副本**的当前用户消息尾部（数据注记不进 system，管理员前缀缓存逐字稳定；2026-10-25 起不写会话历史/数据库，不参与自动召回与长期记忆提取）；内容层空选时退回关键词热点注记。
+- **话题注入（消费端分层）**：被 @ 时 `GroupContextService::assemble` 以触发句为查询复用长期记忆的 `buildRecallQueryPlan`/`scoreRecallText` 对群消息打分 ×新近衰减取 top24，必选集=水位线 5 条+信箱 3 条（@她/提名字）+她的近期出站 2 条+回复链一跳——并行话题与他人反驳由此天然入选，无预分割；材料 ≤2500 字直灌原文块，超出走 `buildOnce` 摘要（不可信数据契约），失败退回原文、按整行截断。每行经 `Perception/GroupLineFormat`（与会话轮材料同一个格式化点，ADR-026），引用回复时画出回复的是谁的哪句（`[15:51] 阿青（回复 你：「…」）: 也是`），回复索引按全部缓冲构建，被回复的那条没入选也照样画出。注记只附在**请求副本**的当前用户消息尾部（数据注记不进 system，管理员前缀缓存逐字稳定；2026-10-25 起不写会话历史/数据库，不参与自动召回与长期记忆提取）；内容层空选时退回关键词热点注记。
 - **affinity（SQLite 计数）**：`(user_id, group_id) → {observed, interaction, last_seen}`（user_id 为原始 QQ） 批量 UPSERT（30s 间隔或 delta≥100，锁外写库）。只回答"谁发了多少条、互动多少次、最后活跃何时"；"这个人是谁"式注入属 v2.4.2 心境系统。
 
 **话题会话（EngagementService，意志层 v2，2026-09-16 起）**：每群**至多一个存活会话**（项目规则），一次话题跟进的完整生命周期为"激活 → 轮次循环 → 结束保留 2 小时 → 清扫/被新会话覆盖"。激活两条路：**@ 是硬激活**（回答仍走既有回复路径，`GroupContextService::onAtActivated` 只开会话；会话存活期间再次 @ 并入会话，不重置轮次计数）；**提名字无 @ 直入入场轮**（2026-10-31 起）——无存活会话时，过提名字激活预算（资源护栏：每群 60 秒最小间隔 + 每小时 6 次上限）即清旧建新（旧上下文让位）并提交**入场轮**；是不是在叫她**由她本人（人格主模型）读现场判断**：入场轮 ask 说明"有人提到你的名字但没有 @ 你"，并附上"提到你的那句是：「…」"，叫她就 `group_say` 自然回应，只是聊起她或顺嘴用到这个词就 `leave_topic`（她自己选沉默是正当结果，入场轮决策照常记 `engagement_turn`）。此前由 `models.worker` 杂务模型判定器先判 `YES`/`NO` 再开会话，10-31 真机上模型回"介入输出 YES"被前缀判断误读成 NO，别名点名"克莱茵在吗"无人应答；产品定规：点名是否在叫她不得由独立分类器加字符串判断决定，判定器随之退役。
@@ -1327,7 +1331,7 @@ Dock 统一暴露 `RequestChat`、`RequestVision` 和 `RequestDraw`。不支持�
 - assistant 工具调用编码为 `tool_calls`；
 - tool 结果编码为 `tool_call_id/content`。
 
-请求使用 libcurl POST。连接阶段和单次请求均最多等待 300 秒，并观察组合根传入的停止状态；程序退出时活动请求会被 progress callback 取消并作为明确的 cancelled 状态向上返回。请求由 `ModelApiCaller/ModelHttp` 统一发出，两个适配器只各自给出鉴权头。只有请求还没送到对方的失败（解析不了域名、连不上、TLS 或 SOCKS 握手没完成）才重试，最多 5 次、间隔 1 秒；发送或接收途中断开、只收到半截、对方什么都没回时，对方可能已经处理并计费，不重试，直接算失败交给上层。请求超时视为本次调用终止，不重试；libcurl 超时映射为 `504` 和“模型请求超时，请稍后重试”，其他传输失败映射为 `503` 和可读连接错误。适配器会构造统一 JSON error envelope，不把空响应交给协议解析器。HTTP 200 但整份不是 JSON 对象、或合法的 JSON 里没有回复（没有 `choices` / `content`）时，返回码换成本地的 `502` 和固定的一句说明，不往正文里填占位文字。模型写在回复开头的 `<think>…</think>` 由两个适配器共用的 `ThinkingText` 去掉，前面多了空白也认得。若首次返回 HTTP 400，适配器会删除三个超参数后重试一次，以兼容不支持这些字段的服务。响应解析为 `ChatResponse`，保留 HTTP code、文本、finish reason、token 统计、工具调用和错误信息。
+请求使用 libcurl POST。连接阶段和单次请求均最多等待 300 秒，并观察组合根传入的停止状态；程序退出时活动请求会被 progress callback 取消并作为明确的 cancelled 状态向上返回。请求由 `ModelApiCaller/ModelHttp` 统一发出，两个适配器只各自给出鉴权头。只有请求还没送到对方的失败（解析不了域名、连不上、TLS 或 SOCKS 握手没完成）才重试，最多 5 次、间隔 1 秒；发送或接收途中断开、只收到半截、对方什么都没回时，对方可能已经处理并计费，不重试，直接算失败交给上层。请求超时视为本次调用终止，不重试；libcurl 超时映射为 `504` 和“模型请求超时，请稍后重试”，其他传输失败映射为 `503` 和可读连接错误。适配器会构造统一 JSON error envelope，不把空响应交给协议解析器。请求体由 `ModelApiCaller/RequestBody` 序列化：遇到不合法的 UTF-8 换成替换符照常发出，并记一条 WARNING（哪类内容、几处，不写原文）。HTTP 200 但整份不是 JSON 对象、或合法的 JSON 里没有回复（没有 `choices` / `content`）时，返回码换成本地的 `502` 和固定的一句说明，不往正文里填占位文字。模型写在回复开头的 `<think>…</think>` 由两个适配器共用的 `ThinkingText` 去掉，前面多了空白也认得。若首次返回 HTTP 400，适配器会删除三个超参数后重试一次，以兼容不支持这些字段的服务。响应解析为 `ChatResponse`，保留 HTTP code、文本、finish reason、token 统计、工具调用和错误信息。
 
 `ChatRequest` 的单条消息可以携带仅存在于当前调用中的结构化图片内容。OpenAI 适配器编码为 `image_url` data URL，Anthropic 适配器编码为 base64 image source；日志只记录消息数和图片数，不输出 Base64。独立的看图请求（`request_vision`）按图片数据的文件头标明格式（PNG、GIF、WebP，其余按 JPEG）。图片内容不写入聊天历史或 SQLite，持久化层只保存资源占位符。
 
@@ -1576,7 +1580,7 @@ KleinBot/
 
 `Log` 采用单例 + 队列 + 专用线程（pimpl：`Log.h` 只暴露接口，文件、队列、锁与后台线程藏在 `Log.cpp` 的 `Log::Impl` 里）。`warning`、`error`、`fatal` 进入文件队列，`info` 和 DEBUG 主要输出终端；DEBUG 日志只在 `DEBUG` 宏下编译。
 
-日志文件位于当前工作目录的 `logs/`，按日期命名。消息超过最大长度时做粗略截断。
+日志文件位于当前工作目录的 `logs/`，按日期命名。消息超过最大长度时在字符边界上截断。
 
 **聊天原文、模型输出、令牌不进标准输出与日志（#46）**：INFO 及以上只写能定位问题的派生信息——会话种类与号码、消息编号、字数（UTF-8 码点）、原因。INFO 虽然不进日志文件，但标准输出常被重定向到文件，所以同样受限。
 

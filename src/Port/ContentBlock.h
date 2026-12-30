@@ -12,7 +12,7 @@ struct TextBlock
 
 struct ImageBlock
 {
-    std::string url;      // 下载入口
+    std::string url;      // 下载入口，平台没给时为空
     bool sticker = false; // 按表情包形态发的图
     std::string summary;  // 平台给的一句摘要，可空
 };

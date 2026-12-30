@@ -2,11 +2,14 @@
 #include "../Port/ToolFailure.h"
 #include "../Port/ToolNames.h"
 #include "../utils/CurlRequestControl.h"
+#include "../utils/Encoding.h"
+#include "../utils/TextSplit.h"
 #include "../WebFetch/HtmlTextExtractor.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <curl/curl.h>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -21,16 +24,6 @@ std::string trim(std::string value)
     value.erase(value.begin(), std::find_if(value.begin(), value.end(), notSpace));
     value.erase(std::find_if(value.rbegin(), value.rend(), notSpace).base(), value.end());
     return value;
-}
-
-std::string truncateUtf8(const std::string &value, std::size_t limit)
-{
-    if (value.size() <= limit)
-        return value;
-    std::size_t end = limit;
-    while (end > 0 && (static_cast<unsigned char>(value[end]) & 0xC0U) == 0x80U)
-        --end;
-    return value.substr(0, end) + "…";
 }
 
 bool endsWith(const std::string &value, const std::string &suffix)
@@ -72,12 +65,23 @@ std::string charsetFromContentType(const std::string &contentType)
     std::string charset;
     while (cursor < lowered.size() &&
            (std::isalnum(static_cast<unsigned char>(lowered[cursor])) ||
-            lowered[cursor] == '-'))
+            lowered[cursor] == '-' || lowered[cursor] == '_'))
     {
         charset += lowered[cursor];
         ++cursor;
     }
     return charset;
+}
+
+// 正文转成 UTF-8。charset 是页面声明的编码，转好后清空；留着的说明没认出来、坏字节已换成替换符
+std::string decodeBody(const std::string &body, std::string &charset)
+{
+    // 先看字节本身：声明 GBK、实际是 UTF-8 的页面，照声明去转反而成乱码
+    std::optional<std::string> decoded =
+        utils::isValidUtf8(body) ? body : utils::charsetToUtf8(body, charset);
+    if (decoded || charset == "utf-8" || charset == "utf8")
+        charset.clear();
+    return decoded ? std::move(*decoded) : utils::toValidUtf8(body);
 }
 
 bool isPrivateIpv4(const std::string &host)
@@ -287,7 +291,7 @@ void WebFetchAction::storeCache(const WebFetchOptions &current, const std::strin
     }
     CacheEntry entry;
     entry.page = page;
-    entry.page.text = truncateUtf8(page.text, kMaxCachedTextChars);
+    entry.page.text = utils::truncateUtf8(page.text, kMaxCachedTextChars);
     entry.expires = now + std::chrono::seconds(current.cacheTtlSeconds);
     entry.lastAccess = now;
     cache[key] = std::move(entry);
@@ -305,21 +309,21 @@ void WebFetchAction::loadPage(const WebFetchOptions &current, const std::string 
         throw ToolFailure(finalUrlError + "（重定向目标被拒绝）");
 
     page.statusCode = response.statusCode;
-    page.effectiveUrl = finalUrl;
+    page.effectiveUrl = utils::toValidUtf8(finalUrl);
     page.bodyBytes = response.body.size();
     page.downloadTruncated = response.exceededSizeLimit;
-    page.contentType = contentTypeMime(response.contentType);
+    page.contentType = utils::toValidUtf8(contentTypeMime(response.contentType));
+    page.charset = charsetFromContentType(response.contentType);
 
-    const std::string headerCharset = charsetFromContentType(response.contentType);
     const bool html = page.contentType == "text/html" ||
                       page.contentType == "application/xhtml+xml";
     if (html)
     {
-        const HtmlTextExtraction extraction = extractHtmlText(response.body);
+        if (page.charset.empty())
+            page.charset = detectHtmlCharset(response.body);
+        const HtmlTextExtraction extraction = extractHtmlText(decodeBody(response.body, page.charset));
         page.title = extraction.title;
         page.text = extraction.text;
-        page.charset = headerCharset.empty() ? detectHtmlCharset(response.body)
-                                             : headerCharset;
     }
     else
     {
@@ -333,11 +337,8 @@ void WebFetchAction::loadPage(const WebFetchOptions &current, const std::string 
                 throw ToolFailure("网页返回了不支持的类型 " + page.contentType + "，无法提取文本");
             }
         }
-        page.text = response.body;
-        page.charset = headerCharset;
+        page.text = decodeBody(response.body, page.charset);
     }
-    if (!page.charset.empty() && (page.charset == "utf-8" || page.charset == "utf8"))
-        page.charset.clear();
 
     if (response.statusCode < 200 || response.statusCode >= 400)
         throw ToolFailure("网页返回状态码 " + std::to_string(response.statusCode));
@@ -438,19 +439,19 @@ ActionResult WebFetchAction::execute(const nlohmann::json &arguments,
         if (distiller)
         {
             const std::string distilled = trim(distiller(buildDistillPrompt(
-                question, truncateUtf8(page.text, kMaxDistillInputChars)),
+                question, utils::truncateUtf8(page.text, kMaxDistillInputChars)),
                 context.conversation_id));
             if (!distilled.empty())
             {
                 method = "distilled";
-                content = truncateUtf8(distilled, current->maxContentChars);
+                content = utils::truncateUtf8(distilled, current->maxContentChars);
             }
         }
         if (method == "direct")
         {
             method = "truncated";
             truncated = true;
-            content = truncateUtf8(page.text, current->maxContentChars);
+            content = utils::truncateUtf8(page.text, current->maxContentChars);
         }
     }
 

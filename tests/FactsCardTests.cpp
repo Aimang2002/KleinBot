@@ -159,6 +159,16 @@ TEST(FactsCardTest, OversizedFileIsTruncatedOnUtf8Boundary)
     EXPECT_EQ(facts.read(), std::string(4096, 'y'));
 }
 
+// 文件不是 UTF-8 存的：坏字节换掉，不带进请求
+TEST(FactsCardTest, NonUtf8FileIsRepaired)
+{
+    FactsDirectory directory;
+    ASSERT_FALSE(directory.path().empty());
+    const std::string path = directory.path() + "/facts.md";
+    writeFile(path, "a\xD6\xD0");
+    EXPECT_EQ(affect::DeployerFacts(path).read(), "a\xEF\xBF\xBD\xEF\xBF\xBD");
+}
+
 // 读取上限可给（经历层 E1：判定器读 soul.md 用 16 KiB），截断规则相同
 TEST(FactsCardTest, MaxBytesIsConfigurablePerFile)
 {

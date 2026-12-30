@@ -991,6 +991,7 @@ public:
     UnansweredPort &operator=(const UnansweredPort &) = delete;
 
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+    unsigned short number() const { return static_cast<unsigned short>(port); }
 
 private:
     const int descriptor;
@@ -1023,4 +1024,50 @@ TEST(OneBotHttpReceiptTest, RefusedConnectionIsFailedButMissingReplyIsUnknown)
     EXPECT_EQ(receiptStatusFrom(closed.url(), 2000), "failed");
     const UnansweredPort silent(true);
     EXPECT_EQ(receiptStatusFrom(silent.url(), 300), "unknown");
+}
+
+// 群名里有坏字节：整份响应照常可用
+TEST(OneBotHttpApiParseTest, BrokenBytesDoNotLoseTheResponse)
+{
+    FixedReplyServer server(200, "{\"status\":\"ok\",\"retcode\":0,\"data\":[{\"group_name\":\"群\xE5\x86\"}]}");
+    HttpApiChannel channel(server.url(), "", 2000, 2000);
+    const OneBotApiResult result =
+        channel.call("get_group_list", nlohmann::json::object(), std::chrono::milliseconds(2000));
+    ASSERT_FALSE(result.networkError);
+    EXPECT_EQ(result.data[0]["group_name"], "群\xEF\xBF\xBD");
+}
+
+// 协议端推来的事件里有坏字节：照常收下，不回 400
+TEST(OneBotHttpEventTest, BrokenBytesDoNotRejectTheEvent)
+{
+    TransportConfig config;
+    config.http.apiBaseUrl = "http://127.0.0.1:9";
+    config.http.eventBindPort = UnansweredPort(false).number();
+    InboundMessageQueue inbound;
+    OutboundMessageQueue outbound;
+    const OneBotEventDecoder decoder;
+    const OneBotMessageEncoder encoder;
+    std::atomic<bool> running{true};
+    std::thread transport([&]
+                          { OneBotHttpTransport::run(config, inbound, outbound, decoder, encoder, nullptr, running); });
+
+    const std::string event = "{\"post_type\":\"message\",\"message_type\":\"private\",\"user_id\":10001,"
+                              "\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"你好\xE5\x86\"}}]}";
+    httplib::Client client("127.0.0.1", config.http.eventBindPort);
+    int status = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (status == 0 && std::chrono::steady_clock::now() < deadline) // 等它开始监听
+    {
+        if (const auto response = client.Post(config.http.eventPath, event, "application/json"))
+            status = response->status;
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    running.store(false);
+    transport.join();
+
+    EXPECT_EQ(status, 204);
+    const std::optional<InboundMessage> message = inbound.tryPop();
+    ASSERT_TRUE(message.has_value());
+    EXPECT_EQ(message->plain_text, "你好\xEF\xBF\xBD");
 }

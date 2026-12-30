@@ -42,3 +42,29 @@ TEST(TextSplitTest, WholeEmptyYieldsNothing)
 {
     EXPECT_TRUE(splitTextWhole("", 5000).empty());
 }
+
+TEST(TextSplitTest, PrefixesNeverCutACharacter)
+{
+    const std::string text = "a中😀b"; // 1 + 3 + 4 + 1 字节
+    const std::size_t byBytes[] = {0, 1, 1, 1, 4, 4, 4, 4, 8, 9, 9};
+    for (std::size_t limit = 0; limit <= 10; ++limit)
+        EXPECT_EQ(utils::utf8PrefixByBytes(text, limit), byBytes[limit]) << limit;
+    const std::size_t byChars[] = {0, 1, 4, 8, 9, 9};
+    for (std::size_t limit = 0; limit <= 5; ++limit)
+        EXPECT_EQ(utils::utf8PrefixByChars(text, limit), byChars[limit]) << limit;
+}
+
+TEST(TextSplitTest, TruncateMarksOnlyWhatWasCut)
+{
+    EXPECT_EQ(utils::truncateUtf8("中文", 6), "中文");
+    EXPECT_EQ(utils::truncateUtf8("中文", 5), "中…");
+}
+
+TEST(TextSplitTest, WholeLinesStopAtALineEnd)
+{
+    EXPECT_EQ(utils::truncateToWholeLines("第一行\n第二行", 100), "第一行\n第二行");
+    EXPECT_EQ(utils::truncateToWholeLines("第一行\n第二行", 15), "第一行");
+    EXPECT_EQ(utils::truncateToWholeLines("第一行\n第二行", 9), "第一行") << "正好停在行尾";
+    EXPECT_EQ(utils::truncateToWholeLines("头\n很长很长很长的一行", 20), "头\n很长很长很")
+        << "整行截会丢掉一大半时按字切";
+}

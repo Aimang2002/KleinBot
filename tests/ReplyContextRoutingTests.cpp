@@ -378,3 +378,35 @@ TEST(OneBotEventDecoderStickerTest, ParsesStickerImageMfaceAndFaceSegments)
     EXPECT_TRUE(privateText->face_summaries.empty());
     EXPECT_EQ(privateText->message_id, 7804);
 }
+
+// 图片段没给下载地址：记下有这么一张图，不能当成什么都没发
+TEST(OneBotEventDecoderStickerTest, ImageWithoutUrlIsRemembered)
+{
+    OneBotEventDecoder decoder;
+    const auto message = decoder.decode(
+        R"({"post_type":"message","message_type":"private","user_id":7,"message_id":1,)"
+        R"("message":[{"type":"image","data":{"file":"a.png"}}]})");
+    ASSERT_TRUE(message.has_value());
+    EXPECT_TRUE(message->image_url_missing);
+
+    const auto fetched = decoder.decode(
+        R"({"post_type":"message","message_type":"private","user_id":7,"message_id":1,)"
+        R"("message":[{"type":"image","data":{"url":"http://img/a.png"}}]})");
+    ASSERT_TRUE(fetched.has_value());
+    EXPECT_FALSE(fetched->image_url_missing);
+}
+
+// 协议端发来坏字节：换掉坏的部分，整条消息不丢
+TEST(OneBotEventDecoderTest, BrokenBytesDoNotDropTheEvent)
+{
+    OneBotEventDecoder decoder;
+    const auto message = decoder.decode(
+        "{\"post_type\":\"message\",\"message_type\":\"private\",\"user_id\":7,\"message_id\":1,"
+        "\"message\":[{\"type\":\"text\",\"data\":{\"text\":\"在吗\xE4\xBD\"}}]}");
+    ASSERT_TRUE(message.has_value());
+    EXPECT_EQ(message->plain_text, "在吗\xEF\xBF\xBD");
+
+    const auto response = decoder.decodeResponse("{\"status\":\"ok\xE4\",\"retcode\":0,\"echo\":7}");
+    ASSERT_TRUE(response.has_value());
+    EXPECT_EQ(response->echo, 7);
+}

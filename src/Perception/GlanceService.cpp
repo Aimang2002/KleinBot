@@ -3,7 +3,9 @@
 #include "../Asset/ImageAssetStore.h"
 #include "../Asset/ImagePlaceholder.h"
 #include "../Log/Log.h"
+#include "../utils/Encoding.h"
 #include "../utils/StepGuard.h"
+#include "../utils/TextSplit.h"
 #include "../utils/Utils.hpp"
 
 #include <fstream>
@@ -281,7 +283,7 @@ std::string GlanceService::visionPrompt(const std::string &hint)
 
 std::string GlanceService::sanitizeCaption(const std::string &raw)
 {
-    std::string text = raw;
+    std::string text = utils::toValidUtf8(raw);
     // 单行化 + 去掉会破坏占位符结构的字符（ASCII 字节不会出现在 UTF-8 多字节序列内部）
     for (char &character : text)
     {
@@ -291,37 +293,7 @@ std::string GlanceService::sanitizeCaption(const std::string &raw)
     }
     text = utils::trim(text);
 
-    // 按码点截断：在第 kMaxCaptionCodePoints+1 个码点的首字节处切
-    std::size_t codePoints = 0;
-    for (std::size_t index = 0; index < text.size(); ++index)
-    {
-        const unsigned char byte = static_cast<unsigned char>(text[index]);
-        if ((byte & 0xC0) == 0x80)
-            continue; // 续字节
-        if (codePoints == kMaxCaptionCodePoints)
-        {
-            text.resize(index);
-            break;
-        }
-        ++codePoints;
-    }
-    // 输入本身尾部残缺（不完整多字节序列）时去掉残片，保证写回的是合法 UTF-8
-    std::size_t lead = text.size();
-    while (lead > 0 && (static_cast<unsigned char>(text[lead - 1]) & 0xC0) == 0x80)
-        --lead;
-    if (lead > 0)
-    {
-        const unsigned char byte = static_cast<unsigned char>(text[lead - 1]);
-        std::size_t expected = 1;
-        if ((byte & 0xE0) == 0xC0)
-            expected = 2;
-        else if ((byte & 0xF0) == 0xE0)
-            expected = 3;
-        else if ((byte & 0xF8) == 0xF0)
-            expected = 4;
-        if (text.size() - (lead - 1) < expected)
-            text.resize(lead - 1);
-    }
+    text.resize(utils::utf8PrefixByChars(text, kMaxCaptionCodePoints));
     return utils::trim(text);
 }
 

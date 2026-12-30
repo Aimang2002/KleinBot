@@ -336,22 +336,91 @@ TEST(WebFetchActionTest, PassesNonHtmlTextThroughAsEvidence)
     EXPECT_EQ(document.at("content"), fetch.body);
 }
 
-TEST(WebFetchActionTest, FlagsNonUtf8CharsetForTheModel)
+namespace
+{
+// GBK 字节：标题“页”，正文“内容”
+const std::string kGbkPage = "<html><head><meta charset=\"gb2312\"><title>\xD2\xB3</title></head>"
+                             "<body><p>\xC4\xDA\xC8\xDD</p></body></html>";
+
+nlohmann::json fetched(StaticPageFetch &fetch, const WebFetchOptions &initial = {})
+{
+    Live<WebFetchOptions> options{initial};
+    WebFetchAction action(options, nullptr, fetch.handler());
+    return nlohmann::json::parse(action.execute({{"url", "https://example.com/cn"}}, {}).content);
+}
+}
+
+TEST(WebFetchActionTest, ConvertsGbkPagesToUtf8)
 {
     StaticPageFetch fetch;
     fetch.contentType = "text/html";
-    fetch.body = "<html><head><meta charset=\"gbk\"><title>页</title></head>"
-                 "<body><p>内容</p></body></html>";
-    Live<WebFetchOptions> options{WebFetchOptions{}};
-    WebFetchAction action(options, nullptr, fetch.handler());
+    fetch.body = kGbkPage;
+    const nlohmann::json document = fetched(fetch);
 
-    const ActionResult result = action.execute(
-        {{"url", "https://example.com/cn"}}, {});
-    const nlohmann::json document = nlohmann::json::parse(result.content);
+    EXPECT_EQ(document.value("title", ""), "页") << document;
+    EXPECT_EQ(document.value("content", ""), "内容");
+    EXPECT_FALSE(document.contains("charset")) << "已经转好，不用再提原来的编码";
+}
 
-    EXPECT_EQ(document.at("charset"), "gbk");
-    EXPECT_NE(document.at("content").get<std::string>().find("内容"),
-              std::string::npos);
+TEST(WebFetchActionTest, HeaderCharsetWithUnderscoreIsRecognized)
+{
+    StaticPageFetch fetch;
+    fetch.contentType = "text/plain; charset=Shift_JIS";
+    fetch.body = "\x93\xFA\x96\x7B"; // 日本
+    EXPECT_EQ(fetched(fetch).value("content", ""), "日本");
+}
+
+TEST(WebFetchActionTest, BrokenBytesDoNotLoseThePage)
+{
+    StaticPageFetch fetch;
+    fetch.contentType = "text/html; charset=gbk";
+    fetch.body = "<p>\xC4\xDA\xFF\xC8\xDD</p>";
+    EXPECT_EQ(fetched(fetch).value("content", ""), "内\xEF\xBF\xBD容");
+
+    // 声明 UTF-8、其实不是
+    fetch.contentType = "text/html; charset=utf-8";
+    fetch.body = "<p>ok \xC4\xDA</p>";
+    EXPECT_EQ(fetched(fetch).value("content", ""), "ok \xEF\xBF\xBD\xEF\xBF\xBD");
+}
+
+// 声明 GBK、正文其实是 UTF-8：照 UTF-8 读，不能转成乱码
+TEST(WebFetchActionTest, Utf8PageThatClaimsGbkStaysReadable)
+{
+    StaticPageFetch fetch;
+    fetch.contentType = "text/html; charset=gbk";
+    fetch.body = "<p>内容</p>";
+    EXPECT_EQ(fetched(fetch).value("content", ""), "内容");
+}
+
+TEST(WebFetchActionTest, UnknownCharsetIsReportedToTheModel)
+{
+    StaticPageFetch fetch;
+    fetch.contentType = "text/html; charset=no-such-charset";
+    fetch.body = "<p>ok \xFF</p>";
+    const nlohmann::json document = fetched(fetch);
+    EXPECT_EQ(document.value("charset", ""), "no-such-charset");
+    EXPECT_EQ(document.value("content", ""), "ok \xEF\xBF\xBD");
+}
+
+// 先转码再截断：上限按转好的正文算，切口落在字的边上
+TEST(WebFetchActionTest, TruncatesAfterConverting)
+{
+    StaticPageFetch fetch;
+    fetch.contentType = "text/plain; charset=gbk";
+    fetch.body.clear();
+    for (int index = 0; index < 100; ++index)
+        fetch.body += "\xC4\xDA";
+    WebFetchOptions options;
+    options.maxContentChars = 100;
+    std::string expected;
+    for (int index = 0; index < 33; ++index)
+        expected += "内";
+    EXPECT_EQ(fetched(fetch, options).value("content", ""), expected + "…");
+}
+
+TEST(HtmlTextExtractorTest, SurrogateEntityBecomesReplacementCharacter)
+{
+    EXPECT_EQ(extractHtmlText("<p>a&#xD800;b</p>").text, "a\xEF\xBF\xBD" "b");
 }
 
 TEST(WebFetchConfigTest, MapsWebFetchSettingsIntoRuntimeOptions)

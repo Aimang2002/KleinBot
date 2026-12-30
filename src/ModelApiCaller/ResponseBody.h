@@ -11,6 +11,7 @@
  * 调用方会当成一次成功的回复，不换模型，还把占位文字当成她的话发出去。
  */
 #include "../Log/Log.h"
+#include "../utils/Encoding.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <stdexcept>
@@ -25,7 +26,7 @@ inline constexpr const char *kMissingReplyMessage = "模型服务的返回里没
 // 不是合法 JSON、或顶层不是对象时抛异常，由解析函数的 catch 换成 malformed
 inline nlohmann::json parseObject(const std::string &body)
 {
-    nlohmann::json document = nlohmann::json::parse(body);
+    nlohmann::json document = nlohmann::json::parse(utils::toValidUtf8(body));
     if (!document.is_object())
         throw std::invalid_argument(std::string("顶层不是对象，而是 ") + document.type_name());
     return document;

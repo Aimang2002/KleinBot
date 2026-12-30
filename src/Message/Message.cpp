@@ -26,7 +26,7 @@
 #include "ConversationReach.h"
 #include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
-#include "../Application/NonTextLabels.h"
+#include "../Application/InboundDescription.h"
 #include "../Port/RecallTrace.h"
 #include <algorithm>
 #include <thread>
@@ -197,7 +197,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 	// 未命中命令 → LLM 对话 / 图像识别
 	try
 	{
-		std::string conversationText = current_data.plain_text;
+		std::string imagePlaceholder; // 没有图、或图没取到时为空
 		std::string inboundAssetId;
 		std::optional<ChatImageContent> currentImage;
 		const bool isGroup = current_data.message_type == "group";
@@ -225,9 +225,7 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			}
 			if (asset)
 			{
-				if (!conversationText.empty())
-					conversationText += "\n";
-				conversationText += formatImagePlaceholder(asset->asset_id, "inbound");
+				imagePlaceholder = formatImagePlaceholder(asset->asset_id, "inbound");
 				const std::string base64 = this->imageAssetStore.readBase64(*asset);
 				currentImage = ChatImageContent{
 					asset->asset_id,
@@ -236,22 +234,9 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			}
 		}
 
-		// 群聊纯@（无文字无图片）：空 user 消息会让模型答非所问
-		// （"没有收到你的消息内容"之类），换成明确的情境占位，
-		// 让人格自然接住这次点名
-		// 带了视频/文件/卡片等无正文段：把标签给模型，而不是谎称"没有附带任何文字"
-		// （渲染与群缓冲共用 Application/NonTextLabels.h；@ 路径历来不读表情摘要）
-		const std::vector<std::string> labels = nonTextLabels(current_data, /*includeFaces=*/false);
-		if (conversationText.empty())
-		{
-			conversationText = labels.empty()
-				? "（对方只是@了你，没有附带任何文字）"
-				: "（对方@了你，没有文字，附带了：" + joinLabels(labels) + "）";
-		}
-		else
-		{
-			appendLabels(conversationText, labels);
-		}
+		// 空 user 消息会让模型答非所问（"没有收到你的消息内容"之类），图片没取到也不能当成没发：
+		// 整条消息如实写成一句，与群缓冲同一份规则
+		const std::string conversationText = describeForReply(current_data, imagePlaceholder);
 
 		// 群上下文注入（T7b）：内容层优先——按触发句相关性选择的原文块/摘要
 		// （并行话题、他人反驳由此天然入选）；空选时退回关键词热点注记（T7）。

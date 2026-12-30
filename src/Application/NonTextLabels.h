@@ -2,11 +2,10 @@
 #define NON_TEXT_LABELS_H
 
 /*
- * 入站消息里非文字段的文字描述（ADR-022 机制复用）：群缓冲（GroupContextService）与
- * @ 聊天路径（Message）共用同一份渲染，平台无关的内容块（ContentBlock）也用这套写法，
- * 新增段类型只改这里。
+ * 入站消息里非文字段的文字标签（ADR-022 机制复用）：整条消息怎么写见 InboundDescription.h，
+ * 平台无关的内容块（ContentBlock）也用这套写法，新增段类型只改这里。
  *   - 表情：mface 的 summary（常自带方括号 "[狗头]"，去掉外层）与 face 的 "face:<id>"
- *     统一包成 "[表情 …]"；只有群缓冲需要（私聊/@ 路径历来不读表情摘要）
+ *     统一包成 "[表情 …]"
  *   - 附件：解码器给出的 attachment_labels（"[视频]"、"[文件 名]"、"[卡片 …]" …）原样
  * 图片不在这里：图片要入库拿 asset_id，占位符见 Asset/ImagePlaceholder.h。
  */

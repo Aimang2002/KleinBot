@@ -3,6 +3,7 @@
 #include "../Persistence/ConversationStore.h"
 #include "../Memory/MemoryService.h"
 #include "../Asset/ImageAssetStore.h"
+#include "../utils/Encoding.h"
 #include "../utils/TextTokenize.h"
 #include "../utils/Utils.hpp"
 
@@ -83,7 +84,10 @@ std::string UserSessionService::loadSoulFallback(const BotIdentity &bot) const
     }
     std::ostringstream buffer;
     buffer << input.rdbuf();
-    const std::string soul = utils::trim(buffer.str());
+    const std::string content = buffer.str();
+    if (!utils::isValidUtf8(content))
+        LOG_WARNING("默认人格文件不是 UTF-8，不合法的字节已换成替换符，请另存为 UTF-8：" + this->soul_file);
+    const std::string soul = utils::trim(utils::toValidUtf8(content));
     if (soul.empty())
     {
         LOG_WARNING("默认人格文件为空：" + this->soul_file + "，使用内置默认人格");

@@ -2,6 +2,7 @@
 #include "../ChatPayloadBuilder.h"
 #include "../ImageMimeType.h"
 #include "../ModelHttp.h"
+#include "../RequestBody.h"
 #include "../ResponseBody.h"
 #include "../ThinkingText.h"
 #include "../TokenUsage.h"
@@ -47,7 +48,7 @@ ChatResponse OpenAIStandard::request_chat(const ChatModel &model, const std::str
 
     nlohmann::json payload_json = ChatPayloadBuilder::openAI(model_name, request);
     const bool multimodalRequest = ChatPayloadBuilder::imageCount(request) > 0;
-    std::string payload = payload_json.dump();
+    std::string payload = request_body::serialize(payload_json);
     LOG_DEBUG("发送模型请求：消息数 " + std::to_string(request.history.size()) +
               "，图片数 " + std::to_string(ChatPayloadBuilder::imageCount(request)));
 
@@ -74,7 +75,7 @@ ChatResponse OpenAIStandard::request_chat(const ChatModel &model, const std::str
         payload_json.erase("temperature");
         payload_json.erase("frequency_penalty");
         payload_json.erase("presence_penalty");
-        payload = payload_json.dump();
+        payload = request_body::serialize(payload_json);
         reply = model_http::postJson(model, authHeaders, payload, networkOptions->proxy,
                                      running, request.timeout_ms);
         if (CurlRequestControl::cancellationRequested(running))
@@ -112,7 +113,7 @@ VisionResponse OpenAIStandard::request_vision(const ChatModel &model, const std:
     nlohmann::json payload_json;
     payload_json["model"] = model_name;
     payload_json["messages"] = messages;
-    std::string payload = payload_json.dump();
+    std::string payload = request_body::serialize(payload_json);
 
     // 发送请求
     const model_http::Reply reply =
@@ -147,7 +148,7 @@ ImageResponse OpenAIStandard::request_image(const ChatModel &model, const std::s
     // 真机 2026-10-30：中转站默认只回 url，不回 b64_json，生图一直"接口未返回具体原因"。
     // 明确要 base64；不理会的网关由 draw_json_parse 记下 url，工具侧再下载兜底
     payload_json["response_format"] = "b64_json";
-    std::string payload = payload_json.dump();
+    std::string payload = request_body::serialize(payload_json);
 
     // 发送请求
     const model_http::Reply reply =

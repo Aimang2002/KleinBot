@@ -26,6 +26,7 @@
 #include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
 #include "../Tool/ToolRegistry.h"
+#include "../utils/TextSplit.h"
 #include "../utils/TextTokenize.h"
 #include "../utils/UniqueId.h"
 #include "../utils/Utils.hpp"
@@ -227,16 +228,7 @@ std::string truncateColloquial(const std::string &text, std::size_t maxChars)
     std::size_t lastStop = 0; // 最近一个句读之后的位置（限后半段，防开头一个逗号就断）
     while (pos < text.size() && chars < maxChars)
     {
-        const unsigned char lead = static_cast<unsigned char>(text[pos]);
-        std::size_t len = 1;
-        if ((lead & 0xF8) == 0xF0)
-            len = 4;
-        else if ((lead & 0xF0) == 0xE0)
-            len = 3;
-        else if ((lead & 0xE0) == 0xC0)
-            len = 2;
-        if (pos + len > text.size())
-            break;
+        const std::size_t len = utils::utf8CharLength(text, pos);
         chars += 1;
         const std::string ch = text.substr(pos, len);
         if (chars >= maxChars / 2 &&
