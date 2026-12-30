@@ -10,6 +10,7 @@
 #include "Tool/SendImageTool.h"
 #include "UserSession/UserSessionService.h"
 #include "utils/TextTokenize.h"
+#include "../Library/httplib/httplib.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -21,6 +22,7 @@
 #include <regex>
 #include <sqlite3.h>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -899,6 +901,107 @@ TEST(ImageAssetStoreIntegrationTest, DecodesLongBase64ByteForByte)
     ASSERT_TRUE(file.is_open());
     const std::string saved((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     EXPECT_EQ(saved, expected);
+}
+
+namespace
+{
+// 各种图片开头的几个字节，后面接的内容不影响认格式
+const std::string kPngBytes("\x89PNG\r\n\x1A\n\0\0\0\rIHDR", 16);
+const std::string kGifBytes("GIF89a\x01\0\x01\0", 10);
+
+std::string extensionOf(const ImageAsset &asset)
+{
+    return std::filesystem::path(asset.local_path).extension().string();
+}
+}
+
+// Issue #42：下载的图片以文件头为准；认不出时看响应头（头名不分大小写），响应头说的也不是图片就按 JPEG
+TEST(ImageAssetStoreIntegrationTest, LabelsDownloadsByTheirOwnHeader)
+{
+    struct Download
+    {
+        std::string bytes;
+        std::string contentType;
+        std::string expectedMimeType;
+        std::string expectedExtension;
+    };
+    const std::vector<Download> downloads = {
+        {kPngBytes, "image/png", "image/png", ".png"},
+        {kPngBytes, "image/jpeg", "image/png", ".png"},
+        {kGifBytes, "application/octet-stream", "image/gif", ".gif"},
+        {"unknown", "Image/BMP; charset=binary", "image/bmp", ".jpg"},
+        {"unknown", "text/html", "image/jpeg", ".jpg"},
+    };
+    httplib::Server server;
+    server.Get(R"(/(\d+))", [&downloads](const httplib::Request &request, httplib::Response &response)
+               {
+                   const Download &download = downloads.at(std::stoul(request.matches[1].str()));
+                   response.body = download.bytes;
+                   // HTTP/2 的头名是小写，这里照它写
+                   response.set_header("content-type", download.contentType);
+               });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    std::thread serving([&server] { server.listen_after_bind(); });
+    server.wait_until_ready();
+
+    TemporaryDirectory temporaryDirectory;
+    ImageAssetStore store(temporaryDirectory.path() + "/assets.db", temporaryDirectory.path() + "/images");
+    for (std::size_t index = 0; index < downloads.size(); ++index)
+    {
+        const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/" + std::to_string(index);
+        const auto asset = store.importFromUrl(10, url, 1);
+        EXPECT_TRUE(asset.has_value()) << index;
+        if (!asset)
+            continue;
+        EXPECT_EQ(asset->mime_type, downloads[index].expectedMimeType) << index;
+        EXPECT_EQ(extensionOf(*asset), downloads[index].expectedExtension) << index;
+    }
+    server.stop();
+    serving.join();
+}
+
+// Issue #42：生成的图以前一律记成 PNG
+TEST(ImageAssetStoreIntegrationTest, LabelsGeneratedImagesByTheirOwnHeader)
+{
+    TemporaryDirectory temporaryDirectory;
+    ImageAssetStore store(temporaryDirectory.path() + "/assets.db", temporaryDirectory.path() + "/images");
+    const auto jpeg = store.saveBase64(10, "/9j/4AAQSkZJRgABAQ==", "generated", "", 1);
+    ASSERT_TRUE(jpeg.has_value());
+    EXPECT_EQ(jpeg->mime_type, "image/jpeg");
+    EXPECT_EQ(extensionOf(*jpeg), ".jpg");
+    const auto webp = store.saveBase64(10, "UklGRiQAAABXRUJQVlA4IA==", "generated", "", 2);
+    ASSERT_TRUE(webp.has_value());
+    EXPECT_EQ(webp->mime_type, "image/webp");
+    EXPECT_EQ(extensionOf(*webp), ".webp");
+}
+
+// Issue #42：以前记错格式的图片，读出来用时按文件头改正；库里的记录不动
+TEST(ImageAssetStoreIntegrationTest, CorrectsOldMislabelledRecordsOnRead)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/assets.db";
+    ImageAssetStore store(dbPath, temporaryDirectory.path() + "/images");
+    const auto saved = store.saveBase64(10, "iVBORw0KGgoAAAANSUhEUg==", "inbound", "", 7);
+    ASSERT_TRUE(saved.has_value());
+
+    sqlite3 *database = nullptr;
+    ASSERT_EQ(sqlite3_open(dbPath.c_str(), &database), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(database, "UPDATE image_assets SET mime_type='image/jpeg';", nullptr, nullptr, nullptr),
+              SQLITE_OK);
+
+    EXPECT_EQ(store.find(10, saved->asset_id)->mime_type, "image/png");
+    EXPECT_EQ(store.findLatest(10)->mime_type, "image/png");
+    EXPECT_EQ(store.findBySourceMessage(10, 7)->mime_type, "image/png");
+    EXPECT_EQ(store.findByLocalPath(10, saved->local_path)->mime_type, "image/png");
+
+    sqlite3_stmt *statement = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM image_assets WHERE mime_type='image/jpeg';", -1,
+                                 &statement, nullptr),
+              SQLITE_OK);
+    ASSERT_EQ(sqlite3_step(statement), SQLITE_ROW);
+    EXPECT_EQ(sqlite3_column_int(statement, 0), 1);
+    sqlite3_finalize(statement);
+    sqlite3_close(database);
 }
 
 TEST(ImageAssetStoreIntegrationTest, RemovesOnlyAssetsAfterConversationBoundary)

@@ -931,7 +931,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 ### 10.6 图片资源存储
 
-默认图片目录为 `source/image_assets`，可由 `IMAGE_ASSET_PATH` 覆盖。目录保存用户上传图片和图片生成结果；SQLite 的 `image_assets` 表保存资源 ID、用户 ID、来源、绝对本地路径、MIME 类型、提示词、来源对话消息 ID 和创建时间。新资源使用 `img_` 加 128 位随机十六进制值作为不透明资源 ID 和文件名，不包含用户 ID 或生成时间；旧格式资源仍可按数据库记录正常读取和清理。保存前同时检查数据库主键和目标文件是否存在，极端碰撞时重新生成。
+默认图片目录为 `source/image_assets`，可由 `IMAGE_ASSET_PATH` 覆盖。目录保存用户上传图片和图片生成结果；SQLite 的 `image_assets` 表保存资源 ID、用户 ID、来源、绝对本地路径、MIME 类型、提示词、来源对话消息 ID 和创建时间。MIME 类型以图片的文件头为准（规则在 `ModelApiCaller/ImageMimeType.h`，与两个模型适配器共用），认不出时才参考下载的响应头，再认不出按 `image/jpeg`；查询时按文件头重新认一次，旧库里记错的读出来就是对的，库里的记录不改（#42）。新资源使用 `img_` 加 128 位随机十六进制值作为不透明资源 ID 和文件名，不包含用户 ID 或生成时间；旧格式资源仍可按数据库记录正常读取和清理。保存前同时检查数据库主键和目标文件是否存在，极端碰撞时重新生成。
 
 图片不会以 Base64 写入对话历史。历史只保存 `[image asset_id=...]` 占位符，模型需要视觉信息时由 `inspect_image` 根据资源 ID 读取文件并调用视觉模型；需要重新发送时由 `send_image` 产生 `ImageMessage`。`generate_image` 保存生成结果、写入上下文占位符并产生图片出站消息。
 
@@ -1841,7 +1841,7 @@ Memory worker 的重要规则：
 | 配置叶子键扁平化 | 不同分类同名键会覆盖 | 已以 Schema v1、Schema DTO、Bootstrap 映射和模块 Options 根治 | 不恢复字符串键、全局配置或向核心传递 `RuntimeSettings` |
 | 运行时刷新无锁 | map/vector 数据竞争 | 当前未根治 | 修复前不扩大 refresh；目标是不可变快照原子交换 |
 | `std::map<timestamp,...>` 存提醒 | 同一秒多提醒 insert 失败 | 当前未根治 | 迁移为唯一事件 ID 或 `multimap` |
-| 图片下载不设上限 | SSRF、内存耗尽、超时 | 时限 30 秒、大小 20MB 已限（#41），SSRF 未根治 | 上线外部 URL 能力前必须补安全限制 |
+| 图片下载不设上限 | SSRF、内存耗尽、超时 | 时限 30 秒、大小 20MB 已限（#41），格式按文件头认（#42），SSRF 未根治 | 上线外部 URL 能力前必须补安全限制 |
 | 会话轮把无工具调用的非空 content 当成发言（"宽容规则"，2026-09-16 起） | 她写给自己的旁白被发进群（截至 2026-11-14，主动轮 459 条里 5 条） | 会话轮只认工具调用里的话，判定唯一实现 `Application/EngagementTurn`（L3 护栏，2026-11-14） | 会话轮发言只取 `group_say` 的 text 与离场的 final_text，不得恢复"content 非空即说话"；`EngagementTurnTests` 与 `EngagementTests` 的裸文本用例守住 |
 | 配置重载发布语义校验失败的候选：`ConfigSnapshotStore::reload()` 先把诊断移进结果再调 `canStart()`，后者只剩“config 非空”一个条件（该函数 2026-07-26 引入时就是这个写法，2026-11-15 发现） | 手改 `.config.json` 出错（如缺 `bot.id`、档案 `path` 不以 `/` 开头）后 `#刷新配置文件` 仍发布坏快照、返回 success=true、反馈“已刷新”，只有 JSON 解析失败或文件打不开才被拒绝；面板保存有 `ConfigWriter` 严格校验在前，不受影响 | 先判 `canStart()` 再移动诊断（L0.d）；失败时诊断完整带回、旧快照不变、差异为空 | `ConfigSnapshotStoreTest.KeepsCurrentSnapshotWhenParsedCandidateHas{Fatal,Error}` 用能解析但不合格的候选（不能只用解析失败的候选测“不发布”）；`ConfigReloaderFixture.ParsedButInvalidCandidateAppliesNothing` 钉住这类候选不触发应用 |
 
@@ -2022,7 +2022,7 @@ Memory worker 的重要规则：
 6. 用户模型和语音设置不持久化（人格已通过 `user_persona` 表持久化）；
 7. 消息队列没有容量上限和背压；
 8. 客户端模式 WebSocket 没有多连接管理；
-9. 视觉输入没有实际 MIME 检测和严格下载限制；
+9. 视觉输入按文件头认格式，下载有 30 秒与 20MB 的限制，但没有 SSRF 校验；
 10. 图片放大能力（原 Realesrgan 适配器，本就是未实现桩）已于 2026-08 移除，当前无内置路径；
 11. 已接入 GoogleTest/CTest 并覆盖 Action、Command 适配、WebSocket 鉴权、协议无关出站队列、OneBot 编码和存储层，但尚缺少 ChatService、网络传输契约、模型协议和完整多模态链路测试；
 12. 配置已建立 Schema v1、统一诊断和不可变候选快照；未来 Schema 升级仍需增加显式迁移器；

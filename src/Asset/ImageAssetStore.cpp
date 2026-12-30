@@ -1,9 +1,12 @@
 #include "ImageAssetStore.h"
 #include "../Log/Log.h"
+#include "../ModelApiCaller/ImageMimeType.h"
 #include "../utils/CurlRequestControl.h"
 #include "../utils/FsUtil.h"
+#include "../utils/Utils.hpp"
 #include <curl/curl.h>
 #include <sqlite3.h>
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <ctime>
@@ -44,6 +47,54 @@ std::string base64Decode(std::string input)
         }
     }
     return output;
+}
+
+std::string base64Encode(const std::string &bytes)
+{
+    const std::string alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string result;
+    unsigned int value = 0;
+    int bits = -6;
+    for (unsigned char character : bytes)
+    {
+        value = (value << 8) + character;
+        bits += 8;
+        while (bits >= 0)
+        {
+            result.push_back(alphabet[(value >> bits) & 0x3F]);
+            bits -= 6;
+        }
+    }
+    if (bits > -6)
+        result.push_back(alphabet[((value << 8) >> (bits + 8)) & 0x3F]);
+    while (result.size() % 4 != 0)
+        result.push_back('=');
+    return result;
+}
+
+// 以文件头为准；文件头认不出时才看别处的说法 claimed（响应头，或库里的旧记录），
+// 它说的也不是图片就按 JPEG
+std::string mimeTypeOf(const std::string &bytes, const std::string &claimed)
+{
+    const std::string recognized =
+        image_mime::recognize(base64Encode(bytes.substr(0, image_mime::kHeadBytes)));
+    if (!recognized.empty())
+        return recognized;
+    // 响应头可能带参数（"image/bmp; charset=…"），大小写也不固定
+    std::string type = utils::trim(claimed.substr(0, claimed.find(';')));
+    std::transform(type.begin(), type.end(), type.begin(),
+                   [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+    return type.rfind("image/", 0) == 0 ? type : "image/jpeg";
+}
+
+std::string readFileHead(const std::string &path)
+{
+    std::ifstream file(path, std::ios::binary);
+    std::string head(image_mime::kHeadBytes, '\0');
+    file.read(&head[0], static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(file.gcount()));
+    return head;
 }
 
 std::string extensionForMime(const std::string &mime)
@@ -97,6 +148,14 @@ ImageAsset readAsset(sqlite3_stmt *statement)
     asset.prompt = columnText(statement, 5);
     asset.source_message_id = sqlite3_column_int64(statement, 6);
     asset.created_at = sqlite3_column_int64(statement, 7);
+    return asset;
+}
+
+// 读出来要用的图片：以前下载的可能记错了格式，这里按文件头改正，库里的记录不动
+ImageAsset readAssetForUse(sqlite3_stmt *statement)
+{
+    ImageAsset asset = readAsset(statement);
+    asset.mime_type = mimeTypeOf(readFileHead(asset.local_path), asset.mime_type);
     return asset;
 }
 }
@@ -164,30 +223,17 @@ std::optional<ImageAsset> ImageAssetStore::importFromUrl(uint64_t user_id, const
         return std::nullopt;
 
     CurlRequestControl::LimitedBody image(kMaxImageBytes);
-    std::string contentType;
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     CurlRequestControl::configure(curl, nullptr, kDownloadTimeoutMs, kDownloadTimeoutMs);
     CurlRequestControl::receiveInto(curl, image);
-    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION,
-                     +[](char *buffer, size_t size, size_t count, void *userdata) -> size_t {
-                         auto *type = static_cast<std::string *>(userdata);
-                         std::string line(buffer, size * count);
-                         const std::string prefix = "Content-Type:";
-                         if (line.rfind(prefix, 0) == 0)
-                         {
-                             *type = line.substr(prefix.size());
-                             while (!type->empty() && std::isspace(type->front()))
-                                 type->erase(type->begin());
-                             while (!type->empty() && std::isspace(type->back()))
-                                 type->pop_back();
-                         }
-                         return size * count;
-                     });
-    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &contentType);
     const CURLcode result = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    // 由 libcurl 找这个响应头：头名不分大小写（HTTP/2 里是小写）
+    char *contentTypeHeader = nullptr;
+    curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &contentTypeHeader);
+    const std::string contentType = contentTypeHeader != nullptr ? contentTypeHeader : "";
     curl_easy_cleanup(curl);
     if (image.exceeded)
     {
@@ -199,8 +245,7 @@ std::optional<ImageAsset> ImageAssetStore::importFromUrl(uint64_t user_id, const
         LOG_ERROR("图片下载失败：" + std::string(curl_easy_strerror(result)));
         return std::nullopt;
     }
-    return saveBytes(user_id, image.content, contentType.empty() ? "image/jpeg" : contentType,
-                     source, prompt, source_message_id);
+    return saveBytes(user_id, image.content, contentType, source, prompt, source_message_id);
 }
 
 std::optional<ImageAsset> ImageAssetStore::saveBase64(uint64_t user_id, const std::string &base64,
@@ -210,11 +255,11 @@ std::optional<ImageAsset> ImageAssetStore::saveBase64(uint64_t user_id, const st
 {
     if (base64.empty())
         return std::nullopt;
-    return saveBytes(user_id, base64Decode(base64), "image/png", source, prompt, source_message_id);
+    return saveBytes(user_id, base64Decode(base64), "", source, prompt, source_message_id);
 }
 
 std::optional<ImageAsset> ImageAssetStore::saveBytes(uint64_t user_id, const std::string &bytes,
-                                                    const std::string &mime_type,
+                                                    const std::string &claimed_mime_type,
                                                     const std::string &source,
                                                     const std::string &prompt,
                                                     int64_t source_message_id)
@@ -233,7 +278,7 @@ std::optional<ImageAsset> ImageAssetStore::saveBytes(uint64_t user_id, const std
     ImageAsset asset;
     asset.user_id = user_id;
     asset.source = source;
-    asset.mime_type = mime_type;
+    asset.mime_type = mimeTypeOf(bytes, claimed_mime_type);
     asset.prompt = prompt;
     asset.source_message_id = source_message_id;
     asset.created_at = static_cast<int64_t>(std::time(nullptr));
@@ -244,7 +289,7 @@ std::optional<ImageAsset> ImageAssetStore::saveBytes(uint64_t user_id, const std
         asset.asset_id = makeAssetId(idPrefix);
         asset.local_path = std::filesystem::absolute(
                                std::filesystem::path(assetDirectory) /
-                               (asset.asset_id + extensionForMime(mime_type)))
+                               (asset.asset_id + extensionForMime(asset.mime_type)))
                                .string();
         if (!assetIdExists(db, table, asset.asset_id) && !std::filesystem::exists(asset.local_path))
             break;
@@ -319,7 +364,7 @@ std::vector<ImageAsset> ImageAssetStore::query(const std::string &sql, uint64_t 
     if (sql.find("LIMIT ?") != std::string::npos)
         sqlite3_bind_int(statement, index, limit);
     while (sqlite3_step(statement) == SQLITE_ROW)
-        result.push_back(readAsset(statement));
+        result.push_back(readAssetForUse(statement));
     sqlite3_finalize(statement);
     return result;
 }
@@ -363,7 +408,7 @@ std::optional<ImageAsset> ImageAssetStore::findBySourceMessage(uint64_t user_id,
     sqlite3_bind_int64(statement, 2, source_message_id);
     std::optional<ImageAsset> result;
     if (sqlite3_step(statement) == SQLITE_ROW)
-        result = readAsset(statement);
+        result = readAssetForUse(statement);
     sqlite3_finalize(statement);
     return result;
 }
@@ -384,7 +429,7 @@ std::optional<ImageAsset> ImageAssetStore::findByLocalPath(uint64_t user_id,
     sqlite3_bind_text(statement, 2, local_path.c_str(), -1, SQLITE_TRANSIENT);
     std::optional<ImageAsset> result;
     if (sqlite3_step(statement) == SQLITE_ROW)
-        result = readAsset(statement);
+        result = readAssetForUse(statement);
     sqlite3_finalize(statement);
     return result;
 }
@@ -440,26 +485,7 @@ std::string ImageAssetStore::readBase64(const ImageAsset &asset) const
     if (!file.is_open())
         return {};
     std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    const std::string alphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string result;
-    unsigned int value = 0;
-    int bits = -6;
-    for (unsigned char character : bytes)
-    {
-        value = (value << 8) + character;
-        bits += 8;
-        while (bits >= 0)
-        {
-            result.push_back(alphabet[(value >> bits) & 0x3F]);
-            bits -= 6;
-        }
-    }
-    if (bits > -6)
-        result.push_back(alphabet[((value << 8) >> (bits + 8)) & 0x3F]);
-    while (result.size() % 4 != 0)
-        result.push_back('=');
-    return result;
+    return base64Encode(bytes);
 }
 
 void ImageAssetStore::attachToConversation(uint64_t user_id, const std::string &asset_id,

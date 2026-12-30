@@ -56,8 +56,9 @@ public:
     const std::string &tableName() const { return table; }
 
 private:
+    // claimed_mime_type：来源自称的格式，只在文件头认不出时参考；没有就传空串
     std::optional<ImageAsset> saveBytes(uint64_t user_id, const std::string &bytes,
-                                        const std::string &mime_type, const std::string &source,
+                                        const std::string &claimed_mime_type, const std::string &source,
                                         const std::string &prompt, int64_t source_message_id);
     std::optional<ImageAsset> insertAsset(const ImageAsset &asset);
     std::vector<ImageAsset> query(const std::string &sql, uint64_t user_id,
