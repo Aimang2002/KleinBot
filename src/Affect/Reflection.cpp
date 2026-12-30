@@ -87,15 +87,6 @@ std::vector<std::string> codepointsOf(const std::string &text)
     return units;
 }
 
-std::string jsonPayload(const std::string &content)
-{
-    const std::size_t start = content.find('{');
-    const std::size_t end = content.rfind('}');
-    if (start == std::string::npos || end == std::string::npos || end < start)
-        return {};
-    return content.substr(start, end - start + 1);
-}
-
 std::uint64_t unsignedOf(const nlohmann::json &object, const char *field)
 {
     const auto it = object.find(field);
@@ -270,7 +261,7 @@ std::optional<ReflectionOutput> parseReflection(const std::string &raw, std::str
     nlohmann::json root;
     try
     {
-        root = nlohmann::json::parse(jsonPayload(raw));
+        root = nlohmann::json::parse(json_read::objectText(raw));
     }
     catch (const std::exception &exception)
     {

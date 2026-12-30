@@ -13,6 +13,7 @@
  * - 父节点可以是任何形态，先下标再取值也适用：valueOr(doc["data"][0], "url", "")。
  *   下标会不会越界仍由调用方先查。
  * - 要报错的严格校验、要认“数字字符串”的字段，用 member 拿到原值自己判断。
+ * - 模型的回答常在 JSON 外面裹着代码围栏或说明，先用 objectText 取出对象那一段。
  */
 #include "../../Library/nlohmann/json.hpp"
 
@@ -21,6 +22,16 @@
 
 namespace json_read
 {
+// 第一个 { 到最后一个 }；没有这样一段时为空串
+inline std::string objectText(const std::string &text)
+{
+    const std::size_t start = text.find('{');
+    const std::size_t end = text.rfind('}');
+    if (start == std::string::npos || end == std::string::npos || end < start)
+        return {};
+    return text.substr(start, end - start + 1);
+}
+
 // 成员指针：父节点不是对象、键不存在、值是 null 时为空指针。指向 node 内部，node 须活得比它久
 inline const nlohmann::json *member(const nlohmann::json &node, const char *key)
 {

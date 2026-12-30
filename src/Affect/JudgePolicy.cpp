@@ -5,6 +5,7 @@
 #include "PlanTask.h"
 #include "../Log/Log.h"
 #include "../Log/LogText.h"
+#include "../utils/JsonRead.h"
 #include "../utils/Utils.hpp"
 #include "../../Library/nlohmann/json.hpp"
 
@@ -238,16 +239,13 @@ std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const Sit
                                                const std::vector<ReplyCandidate> &candidates)
 {
     error.clear();
-    // 只认 JSON：取第一个 { 到最后一个 }（顺带去掉代码围栏与前后多余文字）
-    const std::size_t first = raw.find('{');
-    const std::size_t last = raw.rfind('}');
-    if (first == std::string::npos || last == std::string::npos || last < first)
+    const std::string payload = json_read::objectText(raw);
+    if (payload.empty())
     {
         error = "judge_invalid:没有 JSON 对象";
         return std::nullopt;
     }
-    nlohmann::json value = nlohmann::json::parse(raw.substr(first, last - first + 1),
-                                                 nullptr, false);
+    nlohmann::json value = nlohmann::json::parse(payload, nullptr, false);
     if (value.is_discarded() || !value.is_object())
     {
         error = "judge_invalid:JSON 解析失败";

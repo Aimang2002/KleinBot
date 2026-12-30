@@ -98,3 +98,11 @@ TEST(JsonReadTest, MemberPointsIntoTheNodeAndTreatsNullAsAbsent)
     EXPECT_EQ(json_read::member(kScalars, "null"), nullptr);
     EXPECT_EQ(json_read::member(kScalars, "missing"), nullptr);
 }
+
+TEST(JsonReadTest, ObjectTextTakesTheOutermostBraces)
+{
+    EXPECT_EQ(json_read::objectText("```json\n{\"a\":{\"b\":1}}\n```"), R"({"a":{"b":1}})");
+    EXPECT_EQ(json_read::objectText("{\"a\":1} 说明 {\"b\":2}"), "{\"a\":1} 说明 {\"b\":2}") << "不挑哪一个对象";
+    for (const char *text : {"", "没有对象", "{ 没写完", "} 反了 {"})
+        EXPECT_EQ(json_read::objectText(text), "") << text;
+}

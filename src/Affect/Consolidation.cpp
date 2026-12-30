@@ -36,15 +36,6 @@ const char *const kSystemPrompt =
     "“部署者教的”几条不参与整理，只供对照：不要把它们写进 from 或 retires，也不要写出和它们相反的做法。\n"
     "被并掉和放下的条目不会删，记录都留着。";
 
-std::string jsonPayload(const std::string &content)
-{
-    const std::size_t start = content.find('{');
-    const std::size_t end = content.rfind('}');
-    if (start == std::string::npos || end == std::string::npos || end < start)
-        return {};
-    return content.substr(start, end - start + 1);
-}
-
 // 编号：正整数，或只含数字的字符串；别的算 0
 std::int64_t idOf(const nlohmann::json &value)
 {
@@ -127,7 +118,7 @@ std::optional<ConsolidationOutput> parseConsolidation(const std::string &raw, st
     nlohmann::json root;
     try
     {
-        root = nlohmann::json::parse(jsonPayload(raw));
+        root = nlohmann::json::parse(json_read::objectText(raw));
     }
     catch (const std::exception &exception)
     {

@@ -278,7 +278,7 @@ python3 scripts/affect_eval/reflect_probe.py --out ~/klein-eval/replay.sqlite \
 
 线上模型出口先做两步预处理：`OpenAIStandard` 只在 `content` 开头正好是 `<think>` 且能
 找到 `</think>` 时，剥掉开头到 `</think>` 的内容并去掉前导换行；`ChatService` 随后 trim
-前后空白。`Reflection.cpp` 的 `jsonPayload()` 再取第一个 `{` 到最后一个 `}`，按 JSON 解析。
+前后空白。`json_read::objectText()` 再取第一个 `{` 到最后一个 `}`，按 JSON 解析。
 探针 `parse_reflection()` 照这一顺序处理，但 `raw` 仍保存模型原文。`content` 为空时不会
 退回去读 `tool_calls` 的参数（线上没有这一步）。
 

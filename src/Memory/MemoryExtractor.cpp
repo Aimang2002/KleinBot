@@ -15,15 +15,6 @@ double clampScore(double value)
 {
     return std::max(0.0, std::min(1.0, value));
 }
-
-std::string jsonPayload(const std::string &content)
-{
-    const std::size_t start = content.find('{');
-    const std::size_t end = content.rfind('}');
-    if (start == std::string::npos || end == std::string::npos || end < start)
-        return {};
-    return content.substr(start, end - start + 1);
-}
 }
 
 std::string commonOrigin(const std::vector<MemoryTurn> &turns)
@@ -161,7 +152,7 @@ std::vector<MemoryMutation> MemoryExtractor::readAnswer(uint64_t user_id, const 
     std::vector<MemoryMutation> mutations;
     try
     {
-        nlohmann::json root = nlohmann::json::parse(jsonPayload(answer));
+        nlohmann::json root = nlohmann::json::parse(json_read::objectText(answer));
         if (!root.contains("memories") || !root["memories"].is_array())
             return mutations;
 
