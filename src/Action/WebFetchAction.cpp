@@ -1,4 +1,5 @@
 #include "WebFetchAction.h"
+#include "../Port/ToolFailure.h"
 #include "../Port/ToolNames.h"
 #include "../utils/CurlRequestControl.h"
 #include "../WebFetch/HtmlTextExtractor.h"
@@ -6,7 +7,6 @@
 #include <array>
 #include <cctype>
 #include <curl/curl.h>
-#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -302,7 +302,7 @@ void WebFetchAction::loadPage(const WebFetchOptions &current, const std::string 
     const std::string finalUrl = response.effectiveUrl.empty() ? url : response.effectiveUrl;
     const std::string finalUrlError = validatePublicHttpUrl(finalUrl);
     if (!finalUrlError.empty())
-        throw std::runtime_error(finalUrlError + "（重定向目标被拒绝）");
+        throw ToolFailure(finalUrlError + "（重定向目标被拒绝）");
 
     page.statusCode = response.statusCode;
     page.effectiveUrl = finalUrl;
@@ -330,8 +330,7 @@ void WebFetchAction::loadPage(const WebFetchOptions &current, const std::string 
         {
             if (page.contentType.rfind(prefix, 0) == 0)
             {
-                throw std::runtime_error("网页返回了不支持的类型 " + page.contentType +
-                                         "，无法提取文本");
+                throw ToolFailure("网页返回了不支持的类型 " + page.contentType + "，无法提取文本");
             }
         }
         page.text = response.body;
@@ -341,14 +340,14 @@ void WebFetchAction::loadPage(const WebFetchOptions &current, const std::string 
         page.charset.clear();
 
     if (response.statusCode < 200 || response.statusCode >= 400)
-        throw std::runtime_error("网页返回状态码 " + std::to_string(response.statusCode));
+        throw ToolFailure("网页返回状态码 " + std::to_string(response.statusCode));
 }
 
 PageHttpResponse WebFetchAction::performGet(const WebFetchOptions &current, const std::string &url)
 {
     CURL *curl = curl_easy_init();
     if (curl == nullptr)
-        throw std::runtime_error("无法初始化网页抓取请求");
+        throw ToolFailure("没能发起网页抓取");
 
     FetchBuffer buffer;
     buffer.limit = current.maxResponseBytes;
@@ -389,9 +388,9 @@ PageHttpResponse WebFetchAction::performGet(const WebFetchOptions &current, cons
     if (buffer.exceeded)
         return response;
     if (CurlRequestControl::wasCancelled(result, running))
-        throw std::runtime_error("网页抓取已取消");
+        throw ToolFailure("网页抓取已取消");
     if (result != CURLE_OK)
-        throw std::runtime_error(CurlRequestControl::failureMessage(result));
+        throw ToolFailure(result == CURLE_OPERATION_TIMEDOUT ? "网页打开超时" : "网页连不上");
     return response;
 }
 
@@ -427,14 +426,7 @@ ActionResult WebFetchAction::execute(const nlohmann::json &arguments,
     const bool fromCache = lookupCache(*current, cacheKey, page);
     if (!fromCache)
     {
-        try
-        {
-            loadPage(*current, url, page);
-        }
-        catch (const std::exception &error)
-        {
-            return {nlohmann::json{{"error", error.what()}}.dump(), {}, {}, false};
-        }
+        loadPage(*current, url, page);
         storeCache(*current, cacheKey, page);
     }
 

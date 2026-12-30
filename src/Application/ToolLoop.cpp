@@ -1,8 +1,11 @@
 #include "ToolLoop.h"
+#include "../Health/HealthAggregator.h"
 #include "../Log/Log.h"
 #include "../Log/LogText.h"
+#include "../Port/ToolFailure.h"
 #include "../Tool/ToolArgumentParser.h"
 #include "../Tool/ToolRegistry.h"
+#include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -56,11 +59,11 @@ enum class CallPath
     Unregistered, // 开放但注册表里找不到
     Denied,       // 权限不足
     Executed,     // 注册表工具正常返回
-    Threw,        // 注册表工具抛异常
+    Threw,        // 注册表工具抛异常（执行前先记成它，正常返回再改成 Executed）
 };
 
-ToolResult executeCall(const ResponseToolCall &call, const ToolRegistry *tools,
-                       const ToolContext &context, const ToolLoopHooks &hooks, CallPath &path)
+ToolResult runCall(const ResponseToolCall &call, const ToolRegistry *tools,
+                   const ToolContext &context, const ToolLoopHooks &hooks, CallPath &path)
 {
     ToolResult result;
     if (isLocalTool(hooks, call.name))
@@ -93,24 +96,55 @@ ToolResult executeCall(const ResponseToolCall &call, const ToolRegistry *tools,
         return {"权限不足：该操作仅限管理员。", {}, {}, true};
     }
 
+    path = CallPath::Threw;
+    result = tool->execute(hooks.normalizeExecutionArguments
+                               ? normalizeToolArguments(call.arguments)
+                               : call.arguments,
+                           context);
+    path = CallPath::Executed;
+    if (hooks.log.doneLog == ToolDoneLog::OnSuccess)
+        logDone(hooks.log, call.name, result);
+    return result;
+}
+
+// 直接读参数时类型不符（302、304、305）或缺了键（403）。外部数据一律走 json_read、不抛，
+// 所以工具里抛出这几种的只会是读参数的代码；编号见 nlohmann::json 的异常说明
+bool isWrongArgument(const std::exception &error)
+{
+    const auto *jsonError = dynamic_cast<const nlohmann::json::exception *>(&error);
+    return jsonError != nullptr &&
+           (jsonError->id == 302 || jsonError->id == 304 || jsonError->id == 305 || jsonError->id == 403);
+}
+
+ToolResult failedResult(const std::string &reason)
+{
+    ToolResult result;
+    result.model_content = "错误：" + reason + "。";
+    return result;
+}
+
+// 工具出错只在这里接：错误交给模型，循环继续，它可以改了参数再试（受轮数上限约束）
+ToolResult executeCall(const ResponseToolCall &call, const ToolRegistry *tools,
+                       const ToolContext &context, const ToolLoopHooks &hooks, CallPath &path)
+{
     try
     {
-        result = tool->execute(hooks.normalizeExecutionArguments
-                                   ? normalizeToolArguments(call.arguments)
-                                   : call.arguments,
-                               context);
-        path = CallPath::Executed;
-        if (hooks.log.doneLog == ToolDoneLog::OnSuccess)
-            logDone(hooks.log, call.name, result);
+        return runCall(call, tools, context, hooks, path);
     }
-    catch (const std::exception &e)
+    catch (const ToolFailure &failure)
     {
-        path = CallPath::Threw;
-        result = ToolResult{};
-        result.model_content = "错误：工具执行失败 " + std::string(e.what());
-        LOG_ERROR(hooks.log.toolLabel + call.name + " 执行异常：" + log_text::reasonOf(e));
+        const std::string detail = failure.detailForLog().empty()
+                                       ? std::string()
+                                       : "；" + HealthAggregator::sanitizeDetail(failure.detailForLog());
+        LOG_WARNING(hooks.log.toolLabel + call.name + " 没办成：" + log_text::reasonOf(failure) + detail);
+        return failedResult(failure.what());
     }
-    return result;
+    catch (const std::exception &error)
+    {
+        LOG_ERROR(hooks.log.toolLabel + call.name + " 执行异常：" +
+                  HealthAggregator::sanitizeDetail(log_text::reasonOf(error)));
+        return failedResult(isWrongArgument(error) ? "参数缺失或类型不对，工具没有完成" : "工具执行时出错");
+    }
 }
 
 bool logsDoneAfterCall(CallPath path, const ToolLoopLogText &log)

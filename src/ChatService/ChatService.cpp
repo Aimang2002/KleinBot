@@ -6,7 +6,7 @@
 #include "../Application/ToolGuidance.h"
 #include "../Application/ToolLoop.h"
 #include "../Application/ToolPolicyFilter.h"
-#include "../Health/HealthAggregator.h"
+#include "../Health/ServiceFailure.h"
 #include "../utils/LocalDate.h"
 #include "../Memory/MemoryService.h"
 #include "../Tool/ToolContext.h"
@@ -28,13 +28,6 @@ ChatReply failedReply(ChatReply reply, ReplyFailure failure)
 std::string scopeLabel(const ConversationScope &scope)
 {
     return "用户 " + std::to_string(scope.speaker) + (scope.id.empty() ? "" : "，会话 " + scope.id);
-}
-
-// 供应商写的原因只进日志。它可能带着密钥，用自检报警的同一个函数抹掉（同时压成一行、截到 200 字）
-std::string failureForLog(const ChatResponse &response)
-{
-    const std::string reason = HealthAggregator::sanitizeDetail(response.error_message);
-    return "状态码 " + std::to_string(response.code) + "，原因：" + (reason.empty() ? "（未提供）" : reason);
 }
 } // namespace
 
@@ -242,7 +235,7 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
     // 5. 错误处理
     if (response.code != 200 && !terminalToolResult)
     {
-        LOG_ERROR("模型服务报错：" + failureForLog(response));
+        LOG_ERROR("模型服务报错：" + service_failure::forLog(response.code, response.error_message));
         return failedReply(std::move(resultReply), ReplyFailure::ModelServiceError);
     }
 
@@ -250,7 +243,7 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
     if (LLM_content.empty())
     {
         // HTTP 200 的返回里也可能带着错误对象（见 Port/LLMPort.h）
-        LOG_WARNING("模型没给内容：" + failureForLog(response));
+        LOG_WARNING("模型没给内容：" + service_failure::forLog(response.code, response.error_message));
         resultReply.status = ReplyStatus::NoContent;
         return resultReply;
     }

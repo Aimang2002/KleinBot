@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "Port/ToolFailure.h"
+
 #include "Action/WebSearchAction.h"
 #include "Tool/ActionTool.h"
 #include "Port/ToolNames.h"
@@ -274,7 +276,39 @@ TEST(TavilySearchProviderTest, ConvertsApiErrorIntoException)
     SearchRequest request;
     request.query = "query";
     request.maxResults = 5;
-    EXPECT_THROW(provider.search(request), std::runtime_error);
+    EXPECT_THROW(provider.search(request), ToolFailure);
+}
+
+// 服务返回的原文不给模型（#61）：它可能带账户信息。原文只放在给日志用的那一份里
+TEST(TavilySearchProviderTest, FailureReasonDoesNotCarryTheOriginalText)
+{
+    const std::vector<std::pair<TavilyHttpResponse, std::string>> cases{
+        {{401, R"({"detail":{"error":"Account test-org has no credit"}})"},
+         "搜索失败：服务没配好或账户不可用，需要管理员处理"},
+        {{429, R"({"detail":"Account test-org is too fast"})"}, "搜索失败：服务正忙，请求太多"},
+        {{502, "<html>test-org gateway</html>"}, "搜索失败：服务暂时出错"},
+        {{200, "<html>test-org gateway</html>"}, "搜索失败：服务返回的内容不是有效的 JSON"},
+        {{200, R"({"message":"test-org"})"}, "搜索失败：服务返回的内容里没有结果列表"},
+    };
+    for (const auto &[response, expected] : cases)
+    {
+        SCOPED_TRACE(expected);
+        Live<WebSearchOptions> options{WebSearchOptions{}};
+        TavilySearchProvider provider(options, nullptr,
+                                      [&response = response](const std::string &, const std::string &, const std::string &)
+                                      { return response; });
+        WebSearchAction action(provider, options);
+        std::string told;
+        try
+        {
+            told = action.execute({{"query", "薄荷"}}, {}).content;
+        }
+        catch (const std::exception &error)
+        {
+            told = error.what();
+        }
+        EXPECT_EQ(told, expected);
+    }
 }
 
 TEST(WebSearchConfigTest, DisablesFeatureWhenKeyIsMissing)

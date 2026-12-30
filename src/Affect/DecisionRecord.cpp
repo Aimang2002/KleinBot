@@ -5,6 +5,11 @@
 
 namespace affect
 {
+bool hasDeviationMark(const ExecutionRecord &execution, const std::string &mark)
+{
+    return (";" + execution.deviationReason + ";").find(";" + mark + ";") != std::string::npos;
+}
+
 DecisionRecord makeBaselineDecision(const std::string &source,
                                     std::uint64_t groupId,
                                     std::uint64_t userId,

@@ -45,15 +45,7 @@ public:
 
     ToolResult execute(const std::string &args, const ToolContext &ctx) override
     {
-        std::optional<std::uint64_t> user;
-        try
-        {
-            user = requestedUser(parseToolArguments(args), ctx.user_id);
-        }
-        catch (const std::exception &error)
-        {
-            return {"错误：参数无效：" + std::string(error.what()), {}, {}};
-        }
+        const std::optional<std::uint64_t> user = requestedUser(parseToolArguments(args), ctx.user_id);
         if (!user || !includes(ctx.readable_cards, *user))
             return {"看不到这个人的卡片。", {}, {}};
 

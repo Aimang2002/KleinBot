@@ -1,4 +1,6 @@
 #include "ToolArgumentParser.h"
+#include "../Log/LogText.h"
+#include "../Port/ToolFailure.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <cctype>
 #include <cstddef>
@@ -72,9 +74,8 @@ std::vector<std::string> splitConcatenatedObjects(const std::string &value)
     }
     return objects;
 }
-}
 
-nlohmann::json parseToolArguments(const std::string &arguments)
+nlohmann::json parseObjects(const std::string &arguments)
 {
     try
     {
@@ -95,6 +96,21 @@ nlohmann::json parseToolArguments(const std::string &arguments)
             merged.update(object);
         }
         return merged;
+    }
+}
+}
+
+nlohmann::json parseToolArguments(const std::string &arguments)
+{
+    if (arguments.find_first_not_of(" \t\r\n") == std::string::npos)
+        return nlohmann::json::object();
+    try
+    {
+        return parseObjects(arguments);
+    }
+    catch (const std::exception &error)
+    {
+        throw ToolFailure("参数不是合法的 JSON，工具没有执行", log_text::reasonOf(error));
     }
 }
 

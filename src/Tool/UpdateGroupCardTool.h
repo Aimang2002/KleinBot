@@ -4,6 +4,7 @@
 #include "Tool.h"
 #include "ToolArgumentParser.h"
 #include "../Port/ToolNames.h"
+#include "../utils/JsonRead.h"
 
 #include <cstdint>
 #include <functional>
@@ -66,23 +67,9 @@ public:
             return {"这里是私聊，没有群卡。", {}, {}};
         if (!writeCard)
             return {"错误：群卡暂不可用。", {}, {}};
-        std::string attribute;
-        std::string value;
-        try
-        {
-            const nlohmann::json arguments = parseToolArguments(args);
-            if (arguments.is_object())
-            {
-                if (arguments.contains("attribute") && arguments["attribute"].is_string())
-                    attribute = arguments["attribute"].get<std::string>();
-                if (arguments.contains("value") && arguments["value"].is_string())
-                    value = arguments["value"].get<std::string>();
-            }
-        }
-        catch (const std::exception &error)
-        {
-            return {"错误：参数无效：" + std::string(error.what()), {}, {}};
-        }
+        const nlohmann::json arguments = parseToolArguments(args);
+        const std::string attribute = json_read::valueOr(arguments, "attribute", "");
+        const std::string value = json_read::valueOr(arguments, "value", "");
         const Outcome outcome = writeCard(ctx.shared_scope_id, attribute, value);
         if (!outcome.ok)
             return {"没改：" + outcome.text + "。", {}, {}};

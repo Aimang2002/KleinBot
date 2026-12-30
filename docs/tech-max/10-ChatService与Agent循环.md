@@ -132,7 +132,7 @@ flowchart TD
 
 1. `tools.find(name)` 未注册 → `model_content="错误：未知工具 x"`（回灌让模型知道，不中断）；
 2. `requiresAdmin && user != manager` → 固定"权限不足：该操作仅限管理员。"；
-3. 执行异常 catch → `"错误：工具执行失败 " + what()`；
+3. 执行异常统一在这里接，换成一句固定的话回灌、循环继续，原文只进日志（三种说法见[卷09 §4](09-Action与Tool体系.md)）；
 4. `toolResult.cancelled` → **立即整轮放弃**（退出信号传播）；
 5. `outbound_messages` 收进 `resultReply`；`context_content` 存入 `contextAnnotations`（最终持久化时追加到 assistant 内容后）；
 6. `terminatesToolRound`（terminal 或有出站消息）→ 记录 `terminalToolContent/suppressTerminalTextReply`，**break 整个循环**——不再请求模型。
@@ -166,7 +166,7 @@ suppressTerminalTextReply → status=Silent、text 为空；否则 status=Spoke�
 
 ## 7b. buildOnceWith 与 requestInCharacter（意志层 v2，2026-09-16）
 
-- `buildOnceWith(worker, system, user)`：轻量模型一次性调用（上下文压缩、情绪基调；话题介入判定已于 2026-10-31 退役）。`worker`（`models.worker` 端点，由组合根的 `EndpointProvider` 在每次调用时给出：先取 `models.worker` 的活值快照、再按注册表解析，L1.b 起重载后下一次调用即用新端点）`configured()` 时直连该端点（ChatModel 三件套同 GenerateImageTool 的 drawing 用法），否则回退当前默认模型注册表查找（默认模型在每次调用开头从 chat 活值取，重载后下一次调用即用新默认模型，L1.a）。低温度 0.3、无工具、不落库，失败返回空串。`buildOnce` 已改为 `buildOnceWith(空端点, …)` 的委托（行为不变，仍走默认模型）。
+- `buildOnceWith(worker, system, user)`：轻量模型一次性调用（上下文压缩、情绪基调；话题介入判定已于 2026-10-31 退役）。`worker`（`models.worker` 端点，由组合根的 `EndpointProvider` 在每次调用时给出：先取 `models.worker` 的活值快照、再按注册表解析，L1.b 起重载后下一次调用即用新端点）`configured()` 时直连该端点（ChatModel 三件套同生图、看图的用法），否则回退当前默认模型注册表查找（默认模型在每次调用开头从 chat 活值取，重载后下一次调用即用新默认模型，L1.a）。低温度 0.3、无工具、不落库，失败返回空串。`buildOnce` 已改为 `buildOnceWith(空端点, …)` 的委托（行为不变，仍走默认模型）。
 - `requestInCharacter(personaSourceId, systemNote, history, toolSchemas)`：话题会话轮请求。人格装配与 `replyInCharacter` 同源（管理员会话 buildChatRequest），但 **history 与工具表完全由调用方给定**（不读会话镜像），system 只追加 `systemNote`，单次请求返回原始 `ChatResponse`（工具调用由 EngagementService 自行执行）。不落库、不入记忆。
 
 ## 8. ChatReply 契约

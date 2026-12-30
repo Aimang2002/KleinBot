@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "Port/ToolFailure.h"
+
 #include "Action/WebFetchAction.h"
 #include "Tool/ActionTool.h"
 #include "Bootstrap/RuntimeSettings.h"
@@ -108,6 +110,22 @@ public:
     std::string body = "<html><head><title>文章</title></head><body>"
                        "<h1>大标题</h1><p>正文第一段。</p></body></html>";
 };
+}
+
+namespace
+{
+// 没抓成时告诉模型的原因
+std::string failureOf(WebFetchAction &action, const std::string &url)
+{
+    try
+    {
+        return "没有失败：" + action.execute({{"url", url}}, {}).content;
+    }
+    catch (const ToolFailure &failure)
+    {
+        return failure.what();
+    }
+}
 }
 
 TEST(WebFetchActionTest, ReturnsDirectContentWithMetadata)
@@ -279,12 +297,7 @@ TEST(WebFetchActionTest, ReportsHttpAndContentTypeErrors)
         fetch.statusCode = 404;
         Live<WebFetchOptions> options{WebFetchOptions{}};
         WebFetchAction action(options, nullptr, fetch.handler());
-        const ActionResult result = action.execute(
-            {{"url", "https://example.com/missing"}}, {});
-        const nlohmann::json document = nlohmann::json::parse(result.content);
-        EXPECT_TRUE(document.contains("error"));
-        EXPECT_NE(document.at("error").get<std::string>().find("404"),
-                  std::string::npos);
+        EXPECT_NE(failureOf(action, "https://example.com/missing").find("404"), std::string::npos);
     }
     {
         StaticPageFetch fetch;
@@ -292,12 +305,7 @@ TEST(WebFetchActionTest, ReportsHttpAndContentTypeErrors)
         fetch.body = "\x89PNG...";
         Live<WebFetchOptions> options{WebFetchOptions{}};
         WebFetchAction action(options, nullptr, fetch.handler());
-        const ActionResult result = action.execute(
-            {{"url", "https://example.com/pic.png"}}, {});
-        const nlohmann::json document = nlohmann::json::parse(result.content);
-        EXPECT_TRUE(document.contains("error"));
-        EXPECT_NE(document.at("error").get<std::string>().find("不支持"),
-                  std::string::npos);
+        EXPECT_NE(failureOf(action, "https://example.com/pic.png").find("不支持"), std::string::npos);
     }
 }
 
@@ -308,13 +316,7 @@ TEST(WebFetchActionTest, RejectsRedirectsToInternalAddresses)
     Live<WebFetchOptions> options{WebFetchOptions{}};
     WebFetchAction action(options, nullptr, fetch.handler());
 
-    const ActionResult result = action.execute(
-        {{"url", "https://public.example.com/redirect"}}, {});
-    const nlohmann::json document = nlohmann::json::parse(result.content);
-
-    EXPECT_TRUE(document.contains("error"));
-    EXPECT_NE(document.at("error").get<std::string>().find("重定向"),
-              std::string::npos);
+    EXPECT_NE(failureOf(action, "https://public.example.com/redirect").find("重定向"), std::string::npos);
 }
 
 TEST(WebFetchActionTest, PassesNonHtmlTextThroughAsEvidence)

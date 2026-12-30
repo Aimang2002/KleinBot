@@ -36,7 +36,9 @@ inline std::string recordShadowAroundDelivery(affect::DecisionRecorder &recorder
     }
     const std::string decisionId = affect::DecisionRecorder::newDecisionId();
     execution.decisionId = decisionId;
-    execution.deviationReason = "shadow";
+    execution.deviationReason = execution.deviationReason.empty()
+                                    ? affect::kShadowMark
+                                    : affect::kShadowMark + (";" + execution.deviationReason);
     recorder.recordExecution(std::move(execution));
 
     std::exception_ptr failure;

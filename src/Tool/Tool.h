@@ -60,6 +60,8 @@ public:
     virtual std::string usageGuidance(GuidanceScene, const GuidanceContext &) const { return {}; }
 
     // 执行工具。文本回灌模型，出站消息交给消息适配器发送。
+    // 没办成时不用自己接异常：工具循环统一接（Application/ToolLoop），告诉模型后让它继续。
+    // 有话要对模型说就抛 ToolFailure（Port/ToolFailure.h），或照常返回一段说明，terminal 留 false
     virtual ToolResult execute(const std::string &args, const ToolContext &ctx) = 0;
 };
 

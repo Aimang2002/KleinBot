@@ -129,6 +129,17 @@ TEST(ShadowDecisionTest, ExecutionBeforeDeliveryAndDecideAfterWithSameDecisionId
     EXPECT_EQ(fixture.store.findExecution(executionId)->decisionId, decisionId);
 }
 
+// 影子期的标记不盖掉程序出错的标记：回想要靠它跳过
+TEST(ShadowDecisionTest, KeepsTheProgramErrorMark)
+{
+    ShadowFixture fixture;
+    std::vector<std::string> events;
+    OrderedPolicy policy(events);
+    fixture.execution.deviationReason = "program_error";
+    recordShadowAroundDelivery(fixture.recorder, policy, fixture.card, "m", "msg-5", fixture.execution, [] {});
+    EXPECT_EQ(fixture.store.findExecution(fixture.execution.executionId)->deviationReason, "shadow;program_error");
+}
+
 // judge 失败：按回退写决策（基线计划 + fallback_reason），不留孤儿执行行
 TEST(ShadowDecisionTest, JudgeFailureStillWritesFallbackDecision)
 {

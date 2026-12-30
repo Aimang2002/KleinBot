@@ -86,16 +86,14 @@ TEST(ActionToolTest, ForwardsDescriptorArgumentsContextAndResult)
     EXPECT_TRUE(result.terminal);
 }
 
-TEST(ActionToolTest, ConvertsInvalidJsonIntoTerminalError)
+// 参数坏了抛给工具循环统一处理（ToolLoopTests），动作不执行
+TEST(ActionToolTest, InvalidJsonIsLeftToTheToolLoop)
 {
     RecordingAction action;
     ActionTool tool(action);
 
-    const auto result = tool.execute("not-json", {42, 88});
-
-    EXPECT_NE(result.model_content.find("错误：操作参数无效"), std::string::npos);
-    EXPECT_TRUE(result.outbound_messages.empty());
-    EXPECT_TRUE(result.terminal);
+    EXPECT_THROW(tool.execute("not-json", {42, 88}), std::exception);
+    EXPECT_TRUE(action.lastArguments.is_null());
 }
 
 TEST(ToolArgumentParserTest, AcceptsStandardJsonObject)
@@ -117,6 +115,15 @@ TEST(ToolArgumentParserTest, MergesConcatenatedGatewayObjects)
 TEST(ToolArgumentParserTest, RejectsTrailingNonJsonContent)
 {
     EXPECT_THROW(parseToolArguments(R"({"enabled":true}garbage)"), std::exception);
+}
+
+TEST(ToolArgumentParserTest, EmptyTextIsAnEmptyObject)
+{
+    for (const char *arguments : {"", " ", "\r\n\t"})
+    {
+        EXPECT_EQ(parseToolArguments(arguments), nlohmann::json::object());
+        EXPECT_EQ(normalizeToolArguments(arguments), "{}");
+    }
 }
 
 TEST(ToolArgumentParserTest, NormalizesGatewayArgumentsForEchoBack)
@@ -158,6 +165,10 @@ TEST(AdminControlActionTest, WrongTypedActionCountsAsUnknownOperation)
     AdminControlAction action(computerStatus, globalVoice, [] { return std::string("不该刷新"); });
     ActionTool tool(action);
     for (const char *arguments : {R"({"action":null})", R"({"action":1})", "[]"})
-        EXPECT_EQ(tool.execute(arguments, ToolContext{}).model_content, "错误：未知的管理员操作。") << arguments;
+    {
+        const ToolResult result = tool.execute(arguments, ToolContext{});
+        EXPECT_EQ(result.model_content, "错误：未知的管理员操作。") << arguments;
+        EXPECT_FALSE(result.terminal) << "出错不结束这一轮";
+    }
     EXPECT_TRUE(*globalVoice.get());
 }

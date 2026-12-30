@@ -186,7 +186,7 @@ public:
         registry.registerTool(std::make_unique<GuidanceStubTool>(
             "recall_conversation",
             [](GuidanceScene scene) { return RecallConversationTool::guidanceText(scene); }));
-        registry.registerTool(std::make_unique<GenerateImageTool>(dock, assets, ModelEndpointOptions{}));
+        registry.registerTool(std::make_unique<GenerateImageTool>(images));
         registry.registerTool(std::make_unique<InspectImageTool>(dock, assets, ModelEndpointOptions{}));
         registry.registerTool(std::make_unique<SendImageTool>(assets));
         registry.registerTool(std::make_unique<GuidanceStubTool>(
@@ -217,6 +217,7 @@ public:
     Live<DockOptions> network{DockOptions{}};
     Dock dock;
     ImageAssetStore assets;
+    ImageGeneration images{dock, assets, fixedEndpoint(ModelEndpointOptions{})};
     ReminderStore reminderStore;
     ReminderService reminderService;
     ComputerStatus computerStatus;

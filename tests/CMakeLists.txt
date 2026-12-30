@@ -35,6 +35,7 @@ add_executable(kleinbot_tests
     GroupListTests.cpp
     HealthAlertPumpTests.cpp
     HealthTests.cpp
+    ImageGenerationTests.cpp
     ImagePlaceholderTests.cpp
     InboundCoalescerTests.cpp
     JsonReadTests.cpp

@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include "Application/ToolLoop.h"
+#include "Port/ToolFailure.h"
+#include "Tool/ActionTool.h"
 #include "Tool/ToolArgumentParser.h"
 #include "Tool/ToolRegistry.h"
 
@@ -230,7 +232,7 @@ TEST_F(ToolLoopTest, ToolExceptionBecomesErrorTextAndLoopContinues)
 
     EXPECT_EQ(result.stop, ToolLoopStop::Completed);
     ASSERT_EQ(history.size(), 3u);
-    EXPECT_EQ(history[2].content, "错误：工具执行失败 炸了");
+    EXPECT_EQ(history[2].content, "错误：工具执行时出错。") << "异常原文只进日志";
     EXPECT_EQ(model.calls(), 1u);
 }
 
@@ -656,4 +658,158 @@ TEST_F(ToolLoopTest, FailedModelResponseIsReturnedForCallerToInterpret)
     EXPECT_EQ(result.stop, ToolLoopStop::Completed);
     EXPECT_EQ(result.response.code, 500);
     EXPECT_EQ(history.size(), 1u);
+}
+
+// ===== 工具出错（#26）：错误交给模型，循环继续；异常原文只进日志 =====
+namespace
+{
+class SwitchAction final : public Action
+{
+public:
+    const ActionDescriptor &descriptor() const override
+    {
+        static const ActionDescriptor value{"switch_it", "fake", {{"type", "object"}}, true, false};
+        return value;
+    }
+    ActionResult execute(const nlohmann::json &arguments, const ActionContext &) override
+    {
+        received.push_back(arguments);
+        if (arguments.empty())
+            return {"没有参数也行", {}, {}, true};
+        return {arguments.at("enabled").get<bool>() ? "开了" : "关了", {}, {}, true};
+    }
+    std::vector<nlohmann::json> received;
+};
+
+std::string outputOf(const std::function<void()> &action)
+{
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    action();
+    const std::string output = testing::internal::GetCapturedStdout();
+    return output + testing::internal::GetCapturedStderr();
+}
+
+bool has(const std::string &text, const std::string &part)
+{
+    return text.find(part) != std::string::npos;
+}
+} // namespace
+
+TEST_F(ToolLoopTest, WrongArgumentsGoBackToTheModelWhichCanTryAgain)
+{
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {R"({"enabled":tru)", "错误：参数不是合法的 JSON，工具没有执行。"},
+        {R"({"enabled":true}garbage)", "错误：参数不是合法的 JSON，工具没有执行。"},
+        {R"({"enabled":"是"})", "错误：参数缺失或类型不对，工具没有完成。"},
+        {R"({"other":1})", "错误：参数缺失或类型不对，工具没有完成。"},
+        {R"([1])", "错误：参数缺失或类型不对，工具没有完成。"},
+    };
+    SwitchAction action;
+    registry.registerTool(std::make_unique<ActionTool>(action));
+    for (const auto &[arguments, told] : cases)
+    {
+        SCOPED_TRACE(arguments);
+        ScriptedModel model({toolResponse({call("2", "switch_it", R"({"enabled":true})")})});
+        ToolLoopHooks hooks;
+        hooks.request = model.fn();
+        std::vector<ChatMessage> history = freshHistory();
+        const ToolLoopResult result =
+            runToolLoop(history, toolResponse({call("1", "switch_it", arguments)}), &registry, context, hooks);
+
+        ASSERT_EQ(history.size(), 5u) << "第一次出错没有结束这一轮";
+        EXPECT_EQ(history[2].content, told);
+        EXPECT_EQ(history[4].content, "开了");
+        EXPECT_EQ(result.stop, ToolLoopStop::Terminal) << "成功的终态结果照旧结束循环";
+        EXPECT_EQ(result.terminal_content, "开了");
+    }
+}
+
+// 一直写错也只能错到轮数上限为止
+TEST_F(ToolLoopTest, RepeatedWrongArgumentsStopAtTheRoundLimit)
+{
+    SwitchAction action;
+    registry.registerTool(std::make_unique<ActionTool>(action));
+    const ChatResponse wrong = toolResponse({call("1", "switch_it", "not-json")});
+    ScriptedModel model(std::vector<ChatResponse>(10, wrong));
+    ToolLoopHooks hooks;
+    hooks.maxRounds = 3;
+    hooks.request = model.fn();
+    std::vector<ChatMessage> history = freshHistory();
+    const ToolLoopResult result = runToolLoop(history, wrong, &registry, context, hooks);
+
+    EXPECT_EQ(result.stop, ToolLoopStop::RoundLimit);
+    EXPECT_EQ(result.rounds, 3);
+    EXPECT_TRUE(action.received.empty());
+}
+
+// 有的网关把无参数工具的参数传成空串：照常执行，回灌给网关的也是合法 JSON
+TEST_F(ToolLoopTest, EmptyArgumentsCountAsAnEmptyObject)
+{
+    SwitchAction action;
+    registry.registerTool(std::make_unique<ActionTool>(action));
+    for (const bool normalize : {false, true})
+        for (const char *arguments : {"", " \n"})
+        {
+            ScriptedModel model(std::vector<ChatResponse>{});
+            ToolLoopHooks hooks;
+            hooks.request = model.fn();
+            hooks.normalizeExecutionArguments = normalize;
+            std::vector<ChatMessage> history = freshHistory();
+            const ToolLoopResult result =
+                runToolLoop(history, toolResponse({call("1", "switch_it", arguments)}), &registry, context, hooks);
+            EXPECT_EQ(result.terminal_content, "没有参数也行");
+            EXPECT_EQ(history[1].tool_calls[0].arguments, "{}");
+        }
+}
+
+TEST_F(ToolLoopTest, ExceptionTextGoesOnlyToTheLogWithSecretsHidden)
+{
+    addTool("boom", [](const std::string &, const ToolContext &) -> ToolResult
+            { throw std::runtime_error("account overdue, key sk-test0123456789abcdef"); });
+    ScriptedModel model({textResponse("好")});
+    ToolLoopHooks hooks;
+    hooks.request = model.fn();
+    std::vector<ChatMessage> history = freshHistory();
+    const std::string log = outputOf(
+        [&] { runToolLoop(history, toolResponse({call("1", "boom")}), &registry, context, hooks); });
+
+    EXPECT_EQ(history[2].content, "错误：工具执行时出错。");
+    EXPECT_TRUE(has(log, "boom 执行异常：account overdue")) << log;
+    EXPECT_FALSE(has(log, "sk-test")) << log;
+}
+
+// 本地工具（会话轮的 recall_context）也一样：参数坏了不让整轮中断
+TEST_F(ToolLoopTest, LocalToolFailureIsHandledTheSameWay)
+{
+    ScriptedModel model({textResponse("好")});
+    ToolLoopHooks hooks;
+    hooks.request = model.fn();
+    hooks.localToolNames = {"local"};
+    hooks.runLocalTool = [](const ResponseToolCall &localCall)
+    { return textResult(parseToolArguments(localCall.arguments).dump()); };
+    std::vector<ChatMessage> history = freshHistory();
+    const ToolLoopResult result =
+        runToolLoop(history, toolResponse({call("1", "local", "not-json")}), nullptr, context, hooks);
+
+    EXPECT_EQ(result.stop, ToolLoopStop::Completed);
+    ASSERT_EQ(history.size(), 3u);
+    EXPECT_EQ(history[2].content, "错误：参数不是合法的 JSON，工具没有执行。");
+}
+
+// 工具自己写好的原因原样告诉模型，细节只进日志
+TEST_F(ToolLoopTest, ReasonWrittenByTheToolReachesTheModel)
+{
+    addTool("search", [](const std::string &, const ToolContext &) -> ToolResult
+            { throw ToolFailure("搜索失败：服务响应超时", "upstream said sk-test0123456789abcdef no"); });
+    ScriptedModel model({textResponse("好")});
+    ToolLoopHooks hooks;
+    hooks.request = model.fn();
+    std::vector<ChatMessage> history = freshHistory();
+    const std::string log = outputOf(
+        [&] { runToolLoop(history, toolResponse({call("1", "search")}), &registry, context, hooks); });
+
+    EXPECT_EQ(history[2].content, "错误：搜索失败：服务响应超时。");
+    EXPECT_TRUE(has(log, "upstream said")) << log;
+    EXPECT_FALSE(has(log, "sk-test")) << log;
 }

@@ -80,18 +80,22 @@ inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.e
 
 **工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`tidy_guidance`、`update_person_card`、`update_group_card` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
 
-## 4. ActionTool 适配器（ActionTool.h，全文 40 行）
+## 4. ActionTool 适配器（ActionTool.h）
 
 ```cpp
 ToolResult ActionTool::execute(args, ctx) {
-    try {
-        auto result = action.execute(parseToolArguments(args), {ctx.user_id, ctx.user_message_id, ctx.user_text});
-        return {result.content, result.outbound_messages, result.context_content, result.terminal, false, false};
-    } catch (const std::exception &e) {
-        return {"错误：操作参数无效：" + e.what(), {}, {}, true};   // 参数错误→terminal文本
-    }
+    auto result = action.execute(parseToolArguments(args), {ctx.user_id, ctx.user_message_id, ctx.user_text, …});
+    return {result.content, result.outbound_messages, result.context_content, result.terminal, false, false};
 }
 ```
+
+**工具里不接异常（#26）**：参数坏了、执行失败都让异常抛出去，由 `Application/ToolLoop` 的 `executeCall` 一处接住，把一句固定的话作为工具结果交给模型（非 terminal，循环继续）：
+
+- `ToolFailure`（`src/Port/ToolFailure.h`）：原因是程序自己写的一句中文，原样给模型，写成“错误：<原因>。”；构造时另给的细节只进日志；
+- JSON 库的“类型不符”“缺了键”：“错误：参数缺失或类型不对，工具没有完成。”；
+- 其他异常：“错误：工具执行时出错。”。
+
+异常原文只进日志。想告诉模型缺了哪个参数，就在工具里检查并返回说明，或抛 `ToolFailure`。`leave_topic` 自己接参数错误：参数坏了也照常离场。
 
 ## 5. ToolArgumentParser：畸形参数归一化（本卷核心算法之一）
 
@@ -100,6 +104,7 @@ ToolResult ActionTool::execute(args, ctx) {
 ### 5.1 parseToolArguments（执行前解析）
 
 ```
+空串或只有空白 → {}
 先按标准 json::parse
 失败 → splitConcatenatedObjects(value)：
   状态机逐字节扫：跳过空白；期待 '{'（否则抛"非对象内容"）；
@@ -107,7 +112,7 @@ ToolResult ActionTool::execute(args, ctx) {
   每个平衡的 {...} 作为一个对象收集；depth<0 或结尾不闭合 → 抛异常
   收集 ≥2 个对象才走合并路径（<2 说明不是拼接问题，重抛原始解析异常）
   merged = {}，逐个 json::parse 后 update() 合并（后出现覆盖先出现）
-任何一步失败 → 异常由 ActionTool 转为工具错误文本
+任何一步失败 → 抛 ToolFailure("参数不是合法的 JSON，工具没有执行")，解析器的原话只进日志
 ```
 
 ### 5.2 normalizeToolArguments（回灌前归一化）
@@ -155,21 +160,21 @@ ToolResult ActionTool::execute(args, ctx) {
 参数校验顺序（每步失败都返回 JSON 错误文本、terminal=false）：
 1. 必须对象；`query` 非空字符串（trim 后）；
 2. `topic` ∈ {general,news}（默认 general）；`time_range` ∈ {day,week,month,year}；`days` ∈ [1,30] 整数；`max_results` ≥1 且被 `min(options.maxResults)` 封顶（options 是活值，每次执行开头取一份快照，L1.e）；
-3. `provider.search(request)`（Tavily，[卷17](17-联网能力.md)）异常 → `{"error":...}`。
+3. `provider.search(request)`（Tavily，[卷17](17-联网能力.md)）失败 → 抛 `ToolFailure`，由工具循环告诉模型（§4）。
 
 成功输出 JSON：`{query, requested_at(本地ISO日期), result_count, answer?, results:[{source_id++, title, url, content(截断 max_content_chars), published_at?, score?}]}`。描述里明确要求"用户没指定年份不得自行添加年份""只引用时间上可信的结果"。
 
 ### 6.6 WebFetchAction `klein_web_fetch`
 
-参数 `{url 必填, question 可选}`。question 空时取 `context.user_text`（用户当前这句话）再兜底"这个页面的主要内容是什么"。核心流程（细节[卷17](17-联网能力.md)）：URL 公网校验（SSRF 防护）→ 缓存/下载 → HTML 提取 → 超长蒸馏（Distiller 回调，默认模型原文摘录）→ 截断兜底 → 结构化 JSON 输出 `{url,status,content_type,fetched_bytes,extracted_chars,method(direct/distilled/truncated),truncated,cached,content,title?,charset?,download_truncated?}`。
+参数 `{url 必填, question 可选}`；参数不合要求返回 JSON 错误文本，抓取失败抛 `ToolFailure`（§4）。question 空时取 `context.user_text`（用户当前这句话）再兜底"这个页面的主要内容是什么"。核心流程（细节[卷17](17-联网能力.md)）：URL 公网校验（SSRF 防护）→ 缓存/下载 → HTML 提取 → 超长蒸馏（Distiller 回调，默认模型原文摘录）→ 截断兜底 → 结构化 JSON 输出 `{url,status,content_type,fetched_bytes,extracted_chars,method(direct/distilled/truncated),truncated,cached,content,title?,charset?,download_truncated?}`。
 
 ### 6.7 RecallConversationTool `recall_conversation`
 
-参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。解析失败/queries 空 → 错误文本；其余参数为 null 或类型不对当作没传（图片工具与 `admin_control` 同样处理，走各自的缺参数提示）。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回memoryservicecpp99219)），返回的事实、记忆与原始对话编号同时放进 `ToolResult::recalled`（ADR-039）。够得着哪些来源、怎么称呼它们取 `ToolContext::recall_reach`（ADR-049），由调用方给，参数里没有、模型改不了。
+参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。queries 空 → 错误文本；其余参数为 null 或类型不对当作没传（图片工具与 `admin_control` 同样处理，走各自的缺参数提示）。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回memoryservicecpp99219)），返回的事实、记忆与原始对话编号同时放进 `ToolResult::recalled`（ADR-039）。够得着哪些来源、怎么称呼它们取 `ToolContext::recall_reach`（ADR-049），由调用方给，参数里没有、模型改不了。
 
 ### 6.8 GenerateImageTool `generate_image`
 
-`{prompt}` required。流程：prompt 空 → 错误；构造 ChatModel（drawing 端点）→ `dock.RequestDraw` → cancelled 透传；`code>=400 || base64 空` → "错误：图片生成失败。"；`assetStore.saveBase64(user, b64, "generated", prompt, ctx.user_message_id)`（存资产）→ 失败 →"图片已生成，但保存失败。"；成功返回：
+`{prompt}` required。流程：prompt 空 → 错误；其余交给 `ImageGeneration::generate`（`src/Action/`，`#生成图片` 命令共用）：检查 drawing 端点是否就绪 → `dock.RequestDraw` → 已取消就停 → `code>=400` 或内容与链接都空算失败 → 入库（`shared_scope_id≠0` 存群资产库，否则个人库；只有链接时先下载）。工具只把结果说成话：没配好 → 就绪说明；失败 → "错误：图片生成失败：<固定原因>。"或"错误：图片已生成，但保存失败。"，供应商原文只进日志；cancelled 透传；成功返回：
 
 ```
 ToolResult{
@@ -181,7 +186,7 @@ ToolResult{
 
 ### 6.9 InspectImageTool `inspect_image`
 
-`{question required, asset_id?, source?}`。`resolveImageAsset`（ImageToolHelpers.h，2026-10-30 改为三级兜底）：① 有 asset_id → `find(user, id)`；② 有 source → `findLatest(user, source)`；③ `findLatest(user)` 不分来源最近一张。上一级没命中就落下一级（旧逻辑 id 没命中直接失败、无参数默认找"最近生成图"，群里常常空手而归——真机缺陷 2026-10-29）；给了 id 却兜底到别的图时 `note` 写明"指定的 asset_id 未找到，已改用最近一张（id）"，工具把它作为"注意："前缀回灌给模型。读 base64 → 空 →"图片文件不可读。"；`dock.RequestVision(vision 端点, question, base64)` → 失败"错误：视觉模型调用失败。"；成功 `"图片视觉分析结果：\n" + content`（非 terminal——结果回灌主模型综合）。
+`{question required, asset_id?, source?}`。`resolveImageAsset`（ImageToolHelpers.h，2026-10-30 改为三级兜底）：① 有 asset_id → `find(user, id)`；② 有 source → `findLatest(user, source)`；③ `findLatest(user)` 不分来源最近一张。上一级没命中就落下一级（旧逻辑 id 没命中直接失败、无参数默认找"最近生成图"，群里常常空手而归——真机缺陷 2026-10-29）；给了 id 却兜底到别的图时 `note` 写明"指定的 asset_id 未找到，已改用最近一张（id）"，工具把它作为"注意："前缀回灌给模型。读 base64 → 空 →"图片文件不可读。"；`dock.RequestVision(vision 端点, question, base64)` → 失败"错误：看图失败：<固定原因>。"（`service_failure::reasonFor`，供应商原文只进日志）；成功 `"图片视觉分析结果：\n" + content`（非 terminal——结果回灌主模型综合）。
 
 ### 6.10 SendImageTool `send_image`
 
@@ -329,5 +334,8 @@ ToolResult{
 | `src/Application/ContextDigest.h/.cpp` | mergeDigest 滚动摘要合并（非工具；Application 层与 ToolLoop 同属编排小件，见[卷12 §4](12-用户会话与上下文.md#4-buildchatrequesttoken-水位裁切与滚动摘要)） |
 | `src/Tool/ActionTool.h` | Action→Tool 通用适配 |
 | `src/Tool/ToolArgumentParser.h/.cpp` | 拼接对象解析 + 归一化 |
+| `src/Port/ToolFailure.h` | 工具没办成时抛的异常：一句给模型的原因 + 只进日志的细节 |
+| `src/Health/ServiceFailure.h/.cpp` | 外面的服务报错时对人怎么说（`reasonFor`）、日志里怎么记（`forLog`） |
+| `src/Action/ImageGeneration.h/.cpp` | 生成一张图并入库，命令与工具共用 |
 | `src/Tool/GetTimeTool.h` / `RecallConversationTool.h` | 两个直接工具 |
 | `src/Tool/GenerateImageTool.h` / `InspectImageTool.h` / `SendImageTool.h` + `ImageToolHelpers.h` | 图片三件套 |

@@ -6,6 +6,8 @@
 #include "ImageToolGuidance.h"
 #include "ImageToolHelpers.h"
 #include "ToolArgumentParser.h"
+#include "../Health/ServiceFailure.h"
+#include "../Log/Log.h"
 #include "../ModelApiCaller/ModelEndpointOptions.h"
 #include "../ModelApiCaller/Dock.hpp"
 #include "../utils/JsonRead.h"
@@ -43,43 +45,36 @@ public:
 
     ToolResult execute(const std::string &args, const ToolContext &ctx) override
     {
-        try
+        // 就绪检查跑在解析后的端点上：注册表形态（只填 model）不会被误报"未配置"
+        const ModelEndpointOptions endpoint = currentEndpoint(model);
+        const std::string readiness = modelEndpointReadinessText(endpoint, "视觉", "models.vision");
+        if (!readiness.empty())
+            return {readiness, {}, {}};
+
+        const auto arguments = parseToolArguments(args);
+        const std::string question = json_read::valueOr(arguments, "question", "请详细分析这张图片");
+        std::string resolveNote;
+        const auto asset = resolveImageAsset(assetStore, sharedAssets, ctx, arguments, &resolveNote);
+        if (!asset)
+            return {"错误：没有找到可查看的历史图片。", {}, {}};
+
+        const std::string base64 = assetStore.readBase64(*asset);
+        if (base64.empty())
+            return {"错误：图片文件不可读。", {}, {}};
+
+        const VisionResponse response = dock.RequestVision(endpoint, question, base64, "看图", ctx.conversation_id);
+        if (response.cancelled)
+            return {{}, {}, {}, false, true};
+        if (response.code != 200 || response.content.empty())
         {
-            // 就绪检查跑在解析后的端点上：注册表形态（只填 model）不会被误报"未配置"
-            const ModelEndpointOptions endpoint = currentEndpoint(model);
-            const std::string readiness = modelEndpointReadinessText(endpoint, "视觉", "models.vision");
-            if (!readiness.empty())
-                return {readiness, {}, {}};
-
-            const auto arguments = parseToolArguments(args);
-            const std::string question = json_read::valueOr(arguments, "question", "请详细分析这张图片");
-            std::string resolveNote;
-            const auto asset = resolveImageAsset(assetStore, sharedAssets, ctx, arguments, &resolveNote);
-            if (!asset)
-                return {"错误：没有找到可查看的历史图片。", {}, {}};
-
-            const std::string base64 = assetStore.readBase64(*asset);
-            if (base64.empty())
-                return {"错误：图片文件不可读。", {}, {}};
-
-            const VisionResponse response = dock.RequestVision(endpoint, question, base64, "看图", ctx.conversation_id);
-            if (response.cancelled)
-                return {{}, {}, {}, false, true};
-            if (response.code != 200)
-            {
-                const std::string reason = response.error_message.empty()
-                                               ? std::string("接口未返回具体原因")
-                                               : response.error_message;
-                return {"错误：视觉模型调用失败：" + reason + "。", {}, {}};
-            }
-
-            return {(resolveNote.empty() ? std::string() : "注意：" + resolveNote + "\n") +
-                        "图片视觉分析结果：\n" + response.content, {}, {}};
+            LOG_WARNING("看图失败：" + service_failure::forLog(response.code, response.error_message));
+            const std::string reason = response.refusal.empty() ? service_failure::reasonFor(response.code)
+                                                                : std::string("模型拒绝了这次请求");
+            return {"错误：看图失败：" + reason + "。", {}, {}};
         }
-        catch (const std::exception &error)
-        {
-            return {"错误：图片查看失败：" + std::string(error.what()), {}, {}};
-        }
+
+        return {(resolveNote.empty() ? std::string() : "注意：" + resolveNote + "\n") +
+                    "图片视觉分析结果：\n" + response.content, {}, {}};
     }
 
 private:

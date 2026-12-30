@@ -699,7 +699,8 @@ TEST(ModelUsageConversationTest, ImageToolReportsTheConversationItRunsIn)
     endpoint.endpoint = "https://example.test/draw";
     endpoint.apiKey = "k";
     endpoint.apiStandard = "Fake";
-    GenerateImageTool tool(fixture.dock, fixture.assets, endpoint);
+    ImageGeneration images(fixture.dock, fixture.assets, fixedEndpoint(endpoint));
+    GenerateImageTool tool(images);
 
     tool.execute(R"({"prompt":"一只猫"})", ToolContext{7, 0, std::string(), 0, "会话甲"});
 

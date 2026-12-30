@@ -18,6 +18,7 @@ class SearchProvider
 {
 public:
     virtual ~SearchProvider() = default;
+    // 没搜成时抛 ToolFailure（Port/ToolFailure.h）；服务返回的原文只放在它的 detailForLog 里
     virtual SearchResponse search(const SearchRequest &request) = 0;
 };
 

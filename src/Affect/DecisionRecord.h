@@ -26,6 +26,11 @@ struct DecisionRecord
     std::string fallbackReason;
 };
 
+// deviation_reason 里的标记。一行可以有几个，用 ; 隔开
+inline constexpr const char *kShadowMark = "shadow"; // 影子期：计划没有生效
+// 程序出错或模型没给内容，她没有机会开口：不是她选择了沉默，也不是与计划不符
+inline constexpr const char *kProgramErrorMark = "program_error";
+
 // 执行记录只描述 Klein 自己的输出与投递状态；status 允许
 // queued / sent / failed / skipped / unknown / deviated。
 struct ExecutionRecord
@@ -41,6 +46,8 @@ struct ExecutionRecord
     // 什么也没拿到、或没请求表达模型时为 "{}"
     std::string recallJson = "{}";
 };
+
+bool hasDeviationMark(const ExecutionRecord &execution, const std::string &mark);
 
 // 反馈记录在 M3 生成；M1 先落合同与表。status 允许 known / unknown / pending。
 struct FeedbackRecord

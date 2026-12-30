@@ -76,7 +76,8 @@ TEST(GenerateImageToolReadinessTest, ExplainsWhenDrawingModelUnconfigured)
     ImageAssetStore store(temporaryDirectory.path() + "/assets.db",
                           temporaryDirectory.path() + "/images");
 
-    GenerateImageTool tool(dock, store, ModelEndpointOptions{});
+    ImageGeneration images(dock, store, fixedEndpoint(ModelEndpointOptions{}));
+    GenerateImageTool tool(images);
     const ToolResult result = tool.execute(R"({"prompt":"一只猫"})", ToolContext{});
 
     EXPECT_NE(result.model_content.find("生图"), std::string::npos);
@@ -96,7 +97,8 @@ TEST(GenerateImageToolReadinessTest, ExplainsWhenDrawingApiKeyMissing)
 
     ModelEndpointOptions endpoint = readyEndpoint();
     endpoint.apiKey.clear();
-    GenerateImageTool tool(dock, store, endpoint);
+    ImageGeneration images(dock, store, fixedEndpoint(endpoint));
+    GenerateImageTool tool(images);
     const ToolResult result = tool.execute(R"({"prompt":"一只猫"})", ToolContext{});
 
     EXPECT_NE(result.model_content.find("API Key"), std::string::npos);
@@ -132,7 +134,8 @@ TEST(ImageToolArgumentTest, WrongTypedArgumentsCountAsMissing)
     ImageAssetStore store(temporaryDirectory.path() + "/assets.db",
                           temporaryDirectory.path() + "/images");
 
-    GenerateImageTool generate(dock, store, readyEndpoint());
+    ImageGeneration images(dock, store, fixedEndpoint(readyEndpoint()));
+    GenerateImageTool generate(images);
     for (const char *arguments : {R"({"prompt":null})", R"({"prompt":["一只猫"]})", "null", "[]"})
         EXPECT_EQ(generate.execute(arguments, ToolContext{}).model_content, "错误：图片提示词不能为空。") << arguments;
 

@@ -3,7 +3,6 @@
 #include "../utils/LocalDate.h"
 #include <algorithm>
 #include <cctype>
-#include <stdexcept>
 #include <utility>
 
 namespace
@@ -125,35 +124,28 @@ ActionResult WebSearchAction::execute(const nlohmann::json &arguments,
     }
     request.maxResults = maxResults;
 
-    try
+    const SearchResponse searchResponse = provider.search(request);
+    const std::string requestedAt = currentLocalDateIso();
+    nlohmann::json output{
+        {"query", query},
+        {"requested_at", requestedAt},
+        {"result_count", searchResponse.results.size()},
+        {"results", nlohmann::json::array()}};
+    if (!searchResponse.answer.empty())
+        output["answer"] = searchResponse.answer;
+    std::size_t sourceId = 1;
+    for (const SearchResult &result : searchResponse.results)
     {
-        const SearchResponse searchResponse = provider.search(request);
-        const std::string requestedAt = currentLocalDateIso();
-        nlohmann::json output{
-            {"query", query},
-            {"requested_at", requestedAt},
-            {"result_count", searchResponse.results.size()},
-            {"results", nlohmann::json::array()}};
-        if (!searchResponse.answer.empty())
-            output["answer"] = searchResponse.answer;
-        std::size_t sourceId = 1;
-        for (const SearchResult &result : searchResponse.results)
-        {
-            nlohmann::json item{
-                {"source_id", sourceId++},
-                {"title", result.title},
-                {"url", result.url},
-                {"content", truncateUtf8(result.content, current->maxContentChars)}};
-            if (result.publishedAt.has_value())
-                item["published_at"] = *result.publishedAt;
-            if (result.score.has_value())
-                item["score"] = *result.score;
-            output["results"].push_back(std::move(item));
-        }
-        return {output.dump(), {}, {}, false};
+        nlohmann::json item{
+            {"source_id", sourceId++},
+            {"title", result.title},
+            {"url", result.url},
+            {"content", truncateUtf8(result.content, current->maxContentChars)}};
+        if (result.publishedAt.has_value())
+            item["published_at"] = *result.publishedAt;
+        if (result.score.has_value())
+            item["score"] = *result.score;
+        output["results"].push_back(std::move(item));
     }
-    catch (const std::exception &error)
-    {
-        return {nlohmann::json{{"error", error.what()}}.dump(), {}, {}, false};
-    }
+    return {output.dump(), {}, {}, false};
 }

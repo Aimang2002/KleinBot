@@ -56,43 +56,36 @@ public:
         std::vector<std::string> queries;
         std::vector<StructuredFactQuery> factQueries;
         std::size_t limit = 8;
-        try
+        auto j = parseToolArguments(args);
+        if (j.contains("queries") && j["queries"].is_array())
         {
-            auto j = parseToolArguments(args);
-            if (j.contains("queries") && j["queries"].is_array())
+            for (const auto &query : j["queries"])
             {
-                for (const auto &query : j["queries"])
-                {
-                    if (query.is_string() && !query.get<std::string>().empty())
-                        queries.push_back(query.get<std::string>());
-                    if (queries.size() >= 5)
-                        break;
-                }
+                if (query.is_string() && !query.get<std::string>().empty())
+                    queries.push_back(query.get<std::string>());
+                if (queries.size() >= 5)
+                    break;
             }
-            if (j.contains("fact_queries") && j["fact_queries"].is_array())
-            {
-                for (const auto &fact : j["fact_queries"])
-                {
-                    if (!fact.is_object())
-                        continue;
-                    StructuredFactQuery query;
-                    query.subject = json_read::valueOr(fact, "subject", "");
-                    query.predicate = json_read::valueOr(fact, "predicate", "");
-                    query.temporal = json_read::valueOr(fact, "temporal", "current");
-                    if (!query.subject.empty() && !query.predicate.empty())
-                        factQueries.push_back(std::move(query));
-                    if (factQueries.size() >= 5)
-                        break;
-                }
-            }
-            const int requestedLimit = json_read::valueOr(j, "limit", 8);
-            if (requestedLimit > 0)
-                limit = static_cast<std::size_t>(requestedLimit);
         }
-        catch (const std::exception &)
+        if (j.contains("fact_queries") && j["fact_queries"].is_array())
         {
-            return {"错误：参数解析失败，请提供 queries 数组。", {}, {}};
+            for (const auto &fact : j["fact_queries"])
+            {
+                if (!fact.is_object())
+                    continue;
+                StructuredFactQuery query;
+                query.subject = json_read::valueOr(fact, "subject", "");
+                query.predicate = json_read::valueOr(fact, "predicate", "");
+                query.temporal = json_read::valueOr(fact, "temporal", "current");
+                if (!query.subject.empty() && !query.predicate.empty())
+                    factQueries.push_back(std::move(query));
+                if (factQueries.size() >= 5)
+                    break;
+            }
         }
+        const int requestedLimit = json_read::valueOr(j, "limit", 8);
+        if (requestedLimit > 0)
+            limit = static_cast<std::size_t>(requestedLimit);
         if (queries.empty())
             return {"错误：queries 不能为空。", {}, {}};
         ToolResult result;

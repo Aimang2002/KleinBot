@@ -467,15 +467,15 @@ flowchart TB
 | `CommandRegistry` | 文本、`CommandContext` | `optional<CommandResult>` | 无 | 未匹配返回 nullopt；权限失败返回文本结果 |
 | `Command` | 调用上下文和注入依赖 | 语义化消息 | 仅通过注入服务修改领域状态 | 业务失败应返回明确消息，不伪装未匹配 |
 | `Action` | JSON 参数、`ActionContext` | `ActionResult` | 由具体 Action 修改对应业务状态 | 参数非法或业务失败返回明确结果 |
-| `ActionTool` | 模型参数、`ToolContext` | `ToolResult` | 只委托 Action | JSON 解析失败转换为工具错误文本 |
+| `ActionTool` | 模型参数、`ToolContext` | `ToolResult` | 只委托 Action | 不接异常，由工具循环统一处理（§12“工具出错”） |
 | `ChatService` | user ID、文本、是否使用上下文 | `ChatReply`（状态 + 她的话 + 图片等出站消息） | 通过 USS 写 history；通过 MemoryService 入队 | 出错时 `text` 为空，状态与种类单独带出，由 `Message` 换成固定句 |
 | `UserSessionService` | 用户操作 | 快照、请求 bundle 或结果 | 用户 map、history、会话设置 | 模型未注册返回 nullopt；Store 失败由 Store 降级 |
 | `ModelRegistry` | 模型 JSON | `ChatModel` 查找结果（按值） | 模型注册 vector（互斥锁保护） | 文件或 JSON 错误记录日志且保留旧表；某一项的文本字段为 null 或类型不符时按空处理并记 ERROR 指明哪一项的哪个字段（不写值）；reload 在锁外构建新 vector、锁内整体交换，不产生半解析对象 |
 | `Dock` | 统一 request + `ChatModel` | 统一 response | 适配器注册表只在构造时建立 | 未知 standard 返回 code=-1 |
 | `LLMPort` 适配器 | 统一 DTO | 统一 DTO | 无用户状态 | 网络/供应商错误保留 code 和 error_message；响应里单个字段缺失、为 null 或类型不符按默认值；整份不是 JSON 对象时 `error_message` 写明原因，HTTP 200 也换成本地的 502 |
 | `ToolRegistry` | 工具名/schema | Tool 指针或 schema 集合 | 注册期工具集合；对外的工具名与 schema 只给当前可用的（`available()`，2026-11-15 L2.a） | 未知工具与注册了但当前不可用的工具，由工具循环转换为“未知工具”错误文本 |
-| 联网搜索 | query、结果上限、Tavily 配置 | 带 source_id、URL、正文片段和可选时间/分数的 JSON | 无持久化副作用 | HTTP、鉴权、响应结构或大小异常转换为工具错误 JSON |
-| 图片工具 | JSON 参数、`ToolContext`、`ImageAssetStore` | `ToolResult`（模型文本、出站消息、上下文占位符） | 图片文件和图片元数据 | 找不到资源或视觉/生图失败时返回工具错误文本 |
+| 联网搜索 | query、结果上限、Tavily 配置 | 带 source_id、URL、正文片段和可选时间/分数的 JSON | 无持久化副作用 | 参数不合要求返回错误 JSON；HTTP、鉴权、响应结构或大小异常抛 `ToolFailure`，服务返回的原文只进日志 |
+| 图片工具 | JSON 参数、`ToolContext`、`ImageAssetStore` | `ToolResult`（模型文本、出站消息、上下文占位符） | 图片文件和图片元数据 | 找不到资源或视觉/生图失败时返回固定的错误文本，供应商原文只进日志 |
 | `ConversationStore` | 用户、消息、关键词 | ID、消息列表 | conversations 表 | DB 不可用时 no-op/空结果 |
 | `ImageAssetStore` | 用户、URL/Base64、来源、对话消息 ID | `ImageAsset` 或图片 Base64 | image_assets 表和本地图片文件 | 下载、解码或文件写入失败返回空结果 |
 | `MemoryService` | 已完成对话轮次、召回请求 | pending job 或召回文本 | pending、正在提取的那一批、memory 表 | 提取失败不影响当前聊天；首选模型没成按顺序换下一个，都没成这次的请求原样存进学习积压、之后重发（ADR-037） |
@@ -855,7 +855,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 - `Failed`：程序出错，种类在 `failure`（模型没注册、工具轮数用完、模型服务报错）。
 - `NoContent`：模型调用成功但没给内容。
 
-后两种不写助手历史、不进长期记忆队列。`Message` 按种类发一句固定的“系统提示”，计划生效与否都一样；这句话走 `sendError`，不记进群缓冲，也不算她应答过。执行记录写 `skipped`、`actual_text` 为空，`deviation_reason` 记 `reply_check:system_text`（影子期照旧只记 `shadow`）。供应商返回的原因只进日志，写之前经 `HealthAggregator::sanitizeDetail` 抹掉疑似密钥并截短。
+后两种不写助手历史、不进长期记忆队列。`Message` 按种类发一句固定的“系统提示”，计划生效与否都一样；这句话走 `sendError`，不记进群缓冲，也不算她应答过。执行记录写 `skipped`、`actual_text` 为空，`deviation_reason` 记 `program_error`（影子期记 `shadow;program_error`），与她的话被说话检查拦下的 `reply_check:system_text` 分开；回想跳过只有这种执行记录的决策。这个标记之前的旧记录分不出来，照旧当经历读。供应商返回的原因只进日志，写之前经 `HealthAggregator::sanitizeDetail` 抹掉疑似密钥并截短。
 
 回答被截断（`length`）或拦下（`content_filter`）时 `status` 仍是 `Spoke`，`notice` 说明是哪一种。`Message` 在她的话发完之后另发一条“系统提示”，同样走 `sendError`，不引用原消息、不记进群缓冲与执行记录。结构核对重说过的，以重说那次的结束原因为准。她没说出话（内容为空、只有空白、`[不回应]`）时不发这条提示。
 
@@ -1269,7 +1269,17 @@ CREATE TABLE memories (
 
 `ChatService` 把全部 schema 放入请求。OpenAI 适配器将 schema 解析为 `tools` 数组；模型返回 `tool_calls` 后，服务按名称查找工具，执行结果以 `role=tool`、`tool_call_id` 与原请求关联，再发起下一轮请求。未知工具和执行异常会被转换为工具结果文本，不直接中断整个请求。
 
-`ActionTool` 在进入 Action 前统一解析模型参数。标准 JSON 对象直接解析；针对部分兼容网关产生的连续对象（例如 `{}{\"query\":\"...\"}`），解析器会依次读取并合并对象，后出现的同名字段覆盖前值。无法完整消费的尾随文本、括号不匹配和普通非法 JSON 仍作为参数错误返回，不能静默截断。
+`ActionTool` 在进入 Action 前统一解析模型参数。标准 JSON 对象直接解析；针对部分兼容网关产生的连续对象（例如 `{}{\"query\":\"...\"}`），解析器会依次读取并合并对象，后出现的同名字段覆盖前值。无法完整消费的尾随文本、括号不匹配和普通非法 JSON 仍作为参数错误返回，不能静默截断。空串或只有空白当作没有参数（`{}`）。
+
+**工具出错（#26、#61）**：出错不等于结束这一轮。`Tool` 与 `Action` 不自己接异常，由 `Application/ToolLoop` 一处接住，把一句固定的话作为工具结果交给模型，`terminal=false`，模型可以改了参数再试，次数只受已有的工具轮数上限约束。给模型的话分三种：
+
+| 抛出的异常 | 给模型的话 |
+| --- | --- |
+| `ToolFailure`（`src/Port/ToolFailure.h`，原因由程序自己写） | “错误：<原因>。”参数不是合法 JSON 也走这一条 |
+| JSON 库的“类型不符”“缺了键” | “错误：参数缺失或类型不对，工具没有完成。” |
+| 其他异常 | “错误：工具执行时出错。” |
+
+异常的原文与外面服务返回的原文只进日志，写之前经 `HealthAggregator::sanitizeDetail`。外面服务报错时该对人怎么说，由 `Health/ServiceFailure` 的 `reasonFor(状态码)` 给出，看图、生图、联网搜索共用。`leave_topic` 是例外：参数坏了也照常离场。
 
 联网时间语义由 Harness 根据原始用户消息生成，而不是交给模型猜测。新闻类“今天/今日”映射为 Tavily `topic=news, days=1`，“近期/最近/最新”映射为 `topic=news, days=7`；非新闻动态查询使用 `time_range=day/week`。搜索证据附带运行时本地日期、实际时间窗口和结果发布日期，综合阶段不得把窗口外历史材料表述为当前新闻。
 
@@ -1323,7 +1333,7 @@ Dock 统一暴露 `RequestChat`、`RequestVision` 和 `RequestDraw`。不支持�
 
 当前图片由能力路由决定：模型声明 `Capabilities.vision=true` 时，图片临时附加到本次请求中最后一条 user 消息，由主模型一次完成视觉理解和最终回答；未声明、图片读取失败或请求中没有可附加的 user 消息时，保持纯文本占位符并继续使用 `inspect_image` 降级路径。路由结果对应的当轮指令（图片已附上可直接查看 / 图片未提供需调 `inspect_image`）通过 `appendContextNote` 追加到该 user 消息尾部而非写入 system——每轮互斥的内容放进 system 会让图片与文本交替的对话反复作废整个前缀缓存。若已声明视觉能力的接口以明确 4xx 错误表示 content type 只允许文本或不支持图片，Adapter 标记 `multimodal_unsupported`，ChatService 清除本次请求中的图片并以尾部"更正"注记重新发起纯文本 Tool 规划；超时、鉴权失败和普通服务异常不得触发该降级。历史图片始终通过 Tool 按需读取，避免每轮重复发送图片。
 
-图片生成请求固定 `n=1`、`quality=high`、`size=1024x1024`。`GenerateImageTool` 将响应 Base64 解码到 `IMAGE_ASSET_PATH`，登记 `asset_id` 后再通过 `ImageMessage::LocalPath` 发送。
+图片生成请求固定 `n=1`、`quality=high`、`size=1024x1024`。`Action/ImageGeneration` 检查端点是否就绪、发请求，再把响应的 Base64（只有链接时先下载）存进 `IMAGE_ASSET_PATH` 并登记 `asset_id`：群里要的存群资产库，私聊的存个人库。`generate_image` 工具与 `#生成图片` 命令共用它，两边都通过 `ImageMessage::LocalPath` 发送，只在结果怎么说上不同。
 
 ### 13.4 Anthropic 和其他外部适配器
 

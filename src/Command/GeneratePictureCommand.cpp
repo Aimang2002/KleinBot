@@ -24,14 +24,26 @@ CommandResult GeneratePictureCommand::execute(const CommandContext &ctx)
         return {TextMessage{"提示词为空！"}};
     }
 
-    const std::string conversationId = ctx.message_type == "group"
-                                           ? conversationIdOf(ConversationKind::Multi, ctx.group_id)
-                                           : conversationIdOf(ConversationKind::Direct, ctx.user_id);
-    auto response = dock.RequestDraw(currentEndpoint(model), prompt, "生图命令", conversationId);
+    const bool isGroup = ctx.message_type == "group";
+    ImageGenerationRequest request;
+    request.prompt = prompt;
+    request.user_id = ctx.user_id;
+    request.shared_scope_id = isGroup ? ctx.group_id : 0;
+    request.conversation_id = isGroup ? conversationIdOf(ConversationKind::Multi, ctx.group_id)
+                                      : conversationIdOf(ConversationKind::Direct, ctx.user_id);
+    request.usage_label = "生图命令";
 
-    if (response.code >= 400)
+    const ImageGenerationResult result = images.generate(request);
+    switch (result.status)
     {
-        return {TextMessage{"网络异常！"}};
+    case ImageGenerationResult::Status::Generated:
+        return {ImageMessage{ImageMessage::Source::LocalPath, result.asset->local_path}};
+    case ImageGenerationResult::Status::NotReady:
+        return {TextMessage{"生图功能还没有配置好，请联系管理员。"}};
+    case ImageGenerationResult::Status::Cancelled:
+        return {TextMessage{"正在停止运行，这张图没有生成。"}};
+    case ImageGenerationResult::Status::Failed:
+        break;
     }
-    return {ImageMessage{ImageMessage::Source::Base64, response.image_base64}};
+    return {TextMessage{result.reason + "。"}};
 }

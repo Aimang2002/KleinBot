@@ -15,6 +15,7 @@
 #include "Application/InboundCoalescer.h"
 #include "ChatService/ChatService.h"
 #include "Perception/GroupContextService.h"
+#include "Tool/ActionTool.h"
 
 #include <chrono>
 #include <ctime>
@@ -634,8 +635,7 @@ TEST(MessagePlanV2Test, NoContentIsToldToTheUserButNotRecordedAsHerWords)
 
     EXPECT_EQ(planned.captured.size(), 1U);
     EXPECT_EQ(planned.sender.texts, std::vector<std::string>{"系统提示：模型无返回内容！"});
-    EXPECT_EQ(lastExecution(plan.dbPath()),
-              (std::vector<std::string>{"skipped", "", "model_override:no_reply;reply_check:system_text"}));
+    EXPECT_EQ(lastExecution(plan.dbPath()), (std::vector<std::string>{"skipped", "", "program_error"}));
 
     // 对照：affect 关着时用户看到的一样
     PrivateMessageFixture legacy;
@@ -819,6 +819,49 @@ TEST(ReplyOutcomeTest, HerWordsAreReportedAsSpoken)
     EXPECT_FALSE(reply.failure.has_value());
 }
 
+namespace
+{
+// 成功就直接作为回复的动作
+class VolumeAction final : public Action
+{
+public:
+    const ActionDescriptor &descriptor() const override
+    {
+        static const ActionDescriptor value{"set_volume", "fake", {{"type", "object"}}, true, false};
+        return value;
+    }
+    ActionResult execute(const nlohmann::json &arguments, const ActionContext &) override
+    {
+        return {"音量改成 " + std::to_string(arguments.at("level").get<int>()), {}, {}, true};
+    }
+};
+
+ChatResponse callingVolume(const std::string &arguments)
+{
+    ChatResponse response;
+    response.code = 200;
+    response.finish_reason = "tool_calls";
+    response.tool_calls.push_back({"call-1", "set_volume", arguments});
+    return response;
+}
+} // namespace
+
+// 工具参数写坏了（#26）：用户看到的是改对之后的结果，看不到报错；会话历史里也没有
+TEST(ReplyOutcomeTest, BrokenToolArgumentsAreRetriedInsteadOfBecomingTheReply)
+{
+    VolumeAction action;
+    PrivateMessageFixture fixture;
+    fixture.tools.registerTool(std::make_unique<ActionTool>(action));
+    fixture.dock.registerStandard("Fake", std::make_unique<ScriptedResponseChatPort>(std::vector<ChatResponse>{
+                                              callingVolume(R"({"level":)"), callingVolume(R"({"level":3})")}));
+    fixture.message.handleMessage(privateText(7, "音量调到 3"));
+
+    EXPECT_EQ(fixture.sender.texts, std::vector<std::string>{"音量改成 3"});
+    const std::vector<TimestampedMessage> history = fixture.store.loadAll(7);
+    ASSERT_EQ(history.size(), 2U);
+    EXPECT_EQ(history[1].content, "音量改成 3");
+}
+
 // 停机取消：没有话也没有出错，什么都不发
 TEST(ReplyOutcomeTest, CancelledRequestSendsNothing)
 {
@@ -846,7 +889,7 @@ TEST(ReplyOutcomeTest, PrivateChatShowsFixedSentenceOnly)
         fixture.message.handleMessage(privateText(7, "在吗"));
 
         EXPECT_EQ(fixture.sender.texts, std::vector<std::string>{item.userSees});
-        EXPECT_EQ(lastExecution(dbPath), (std::vector<std::string>{"skipped", "", "reply_check:system_text"}));
+        EXPECT_EQ(lastExecution(dbPath), (std::vector<std::string>{"skipped", "", "program_error"}));
     }
 }
 
@@ -869,8 +912,7 @@ TEST(ReplyOutcomeTest, GroupAtShowsFixedSentenceAndNeverRecordsItAsHerWords)
             EXPECT_TRUE(group.herWords().empty());
             EXPECT_EQ(lastExecution(plan.dbPath()),
                       (std::vector<std::string>{"skipped", "",
-                                                enforce ? "model_override:no_reply;reply_check:system_text"
-                                                        : "shadow"}));
+                                                enforce ? "program_error" : "shadow;program_error"}));
         }
 }
 

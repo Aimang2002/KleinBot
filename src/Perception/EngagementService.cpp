@@ -1384,7 +1384,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         // 影子期：计划只记录、未约束她，实际动作与计划之差留给导出分析；
         // 生效期：她（L2）与计划不符时记下她实际做了什么
         if (policyDecides && !enforce)
-            execution.deviationReason = "shadow";
+            execution.deviationReason = affect::kShadowMark;
         else if (policyDecides && planned.plan.action != action)
             execution.deviationReason = std::string("model_override:") + action;
         if (!checkDeviation.empty())

@@ -1,9 +1,10 @@
 #include "TavilySearchProvider.h"
+#include "../Health/ServiceFailure.h"
+#include "../Port/ToolFailure.h"
 #include "../utils/CurlRequestControl.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <algorithm>
 #include <curl/curl.h>
-#include <stdexcept>
 #include <utility>
 
 namespace
@@ -42,7 +43,7 @@ std::string apiErrorMessage(const nlohmann::json &document)
                 return error->get<std::string>();
         }
     }
-    return "搜索服务返回错误";
+    return {};
 }
 
 std::vector<SearchResult> parseResults(const nlohmann::json &document,
@@ -50,7 +51,7 @@ std::vector<SearchResult> parseResults(const nlohmann::json &document,
 {
     const auto resultArray = document.find("results");
     if (resultArray == document.end() || !resultArray->is_array())
-        throw std::runtime_error("搜索服务响应缺少 results 数组");
+        throw ToolFailure("搜索失败：服务返回的内容里没有结果列表");
 
     std::vector<SearchResult> results;
     results.reserve(std::min(maxResults, resultArray->size()));
@@ -112,18 +113,13 @@ SearchResponse TavilySearchProvider::search(const SearchRequest &request)
         ? httpPost(current->endpoint, current->apiKey, payload.dump())
         : performPost(*current, current->endpoint, current->apiKey, payload.dump());
 
-    nlohmann::json document;
-    try
-    {
-        document = nlohmann::json::parse(response.body);
-    }
-    catch (const std::exception &error)
-    {
-        throw std::runtime_error("搜索服务返回了无效 JSON：" + std::string(error.what()));
-    }
-
-    if (response.statusCode < 200 || response.statusCode >= 300)
-        throw std::runtime_error(apiErrorMessage(document));
+    const nlohmann::json document = nlohmann::json::parse(response.body, nullptr, false);
+    const int status = static_cast<int>(response.statusCode);
+    if (status < 200 || status >= 300)
+        throw ToolFailure("搜索失败：" + service_failure::reasonFor(status),
+                          service_failure::forLog(status, apiErrorMessage(document)));
+    if (document.is_discarded())
+        throw ToolFailure("搜索失败：服务返回的内容不是有效的 JSON");
 
     SearchResponse output;
     output.results = parseResults(document, request.maxResults);
@@ -140,7 +136,7 @@ TavilyHttpResponse TavilySearchProvider::performPost(const WebSearchOptions &cur
 {
     CURL *curl = curl_easy_init();
     if (curl == nullptr)
-        throw std::runtime_error("无法初始化搜索网络请求");
+        throw ToolFailure("搜索失败：没能发起网络请求");
 
     ResponseBuffer responseBuffer;
     responseBuffer.limit = current.maxResponseBytes;
@@ -169,10 +165,11 @@ TavilyHttpResponse TavilySearchProvider::performPost(const WebSearchOptions &cur
     curl_easy_cleanup(curl);
 
     if (responseBuffer.exceeded)
-        throw std::runtime_error("搜索服务响应超过大小限制");
+        throw ToolFailure("搜索失败：服务返回的内容超过大小限制");
     if (CurlRequestControl::wasCancelled(result, running))
-        throw std::runtime_error("搜索请求已取消");
+        throw ToolFailure("搜索已取消");
     if (result != CURLE_OK)
-        throw std::runtime_error(CurlRequestControl::failureMessage(result));
+        throw ToolFailure("搜索失败：" + service_failure::reasonFor(
+                                               static_cast<int>(CurlRequestControl::failureStatusCode(result))));
     return {statusCode, std::move(responseBuffer.content)};
 }

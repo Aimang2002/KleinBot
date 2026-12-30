@@ -473,10 +473,6 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			isGroup ? kGroupReplyUsageLabel : kPrivateReplyUsageLabel);
 		const std::string &llm_text = chatReply.text;
 		const std::string programError = failureText(chatReply);
-		// 她自己的回复已在 ChatService 里核对过，偏差随回复带回。程序出错时她没开口，沿用
-		// system_text 这一项记下来，免得执行记录看起来像她自己选择了沉默
-		const std::string checkDeviation = programError.empty()
-			? chatReply.checkDeviation : "reply_check:system_text";
 		// 群聊收敛契约（T7b）：模型判定无增量时输出 [不回应] 标记，静默不发
 		const bool textSuppressed = current_data.message_type == "group" &&
 			!llm_text.empty() && GroupContextService::isSuppressed(llm_text);
@@ -502,11 +498,13 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			// 生效期：她没有开口（[不回应] 或空回复）即与 reply 计划不符
 			const char *const actualAction =
 				(textWillSend || !chatReply.outbound_messages.empty()) ? "reply" : "no_reply";
-			if (enforcedPolicy && plannedAction != actualAction)
+			if (!programError.empty())
+				execution.deviationReason = affect::kProgramErrorMark;
+			else if (enforcedPolicy && plannedAction != actualAction)
 				execution.deviationReason = std::string("model_override:") + actualAction;
-			if (!checkDeviation.empty())
+			if (!chatReply.checkDeviation.empty())
 				execution.deviationReason +=
-					(execution.deviationReason.empty() ? "" : ";") + checkDeviation;
+					(execution.deviationReason.empty() ? "" : ";") + chatReply.checkDeviation;
 			if (!shadowPolicy)
 				this->decisionRecorder->recordExecution(execution);
 		}

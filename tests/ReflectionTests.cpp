@@ -1624,6 +1624,56 @@ TEST(ReflectionTest, SilenceAndLeavingAreExperiencesToo)
     EXPECT_NE(harness.users.back().find("她说的：基线说的"), std::string::npos);
 }
 
+namespace
+{
+// 一次没开口的决策，执行记录带着给定的偏差；返回决策 id
+std::string silentTurn(Harness &harness, std::int64_t at, const std::string &deviation)
+{
+    affect::DecisionRecord decision;
+    decision.source = "at_reply";
+    decision.groupId = kGroup;
+    decision.createdAt = at;
+    decision.plan.action = "reply";
+    const std::string id = harness.recorder.recordDecision(decision);
+    affect::ExecutionRecord execution;
+    execution.executionId = affect::DecisionRecorder::newExecutionId();
+    execution.decisionId = id;
+    execution.createdAt = at;
+    execution.status = "skipped";
+    execution.deviationReason = deviation;
+    EXPECT_TRUE(harness.recorder.recordExecution(execution));
+    return id;
+}
+} // namespace
+
+// 程序出错那一次她没有机会开口，不是她选择了沉默（#61）：不当成经历，影子期也一样
+TEST(ReflectionTest, ProgramErrorsAreNotExperiences)
+{
+    Harness harness;
+    silentTurn(harness, harness.now - 3 * kHour, "program_error");
+    silentTurn(harness, harness.now - 2 * kHour, "shadow;program_error");
+    EXPECT_EQ(harness.service.runNow(kGroup, true).skipped, "没有待回想的经历");
+    EXPECT_TRUE(harness.users.empty());
+
+    // 她自己的沉默、模型自己写出系统标记被拦下、旧记录里的写法，照旧是经历
+    silentTurn(harness, harness.now - kHour, "");
+    silentTurn(harness, harness.now - 50 * kMinute, "shadow");
+    const std::string last = silentTurn(harness, harness.now - 40 * kMinute, "reply_check:system_text");
+    harness.reply = okOutput(last);
+    EXPECT_EQ(harness.service.runNow(kGroup, true).experiences, 3u);
+}
+
+// 模型服务坏了一阵子留下很多条出错记录：排在它们后面的经历照样找得到
+TEST(ReflectionTest, ManyProgramErrorsDoNotHideLaterExperiences)
+{
+    Harness harness;
+    for (int index = 0; index < 130; ++index)
+        silentTurn(harness, harness.now - 5 * kHour + index, "program_error");
+    const std::string spoken = harness.speak("那早点睡", harness.now - kHour);
+    harness.reply = okOutput(spoken);
+    EXPECT_EQ(harness.service.runNow(kGroup, true).experiences, 1u);
+}
+
 // 按积压调度（2026-11-29，ADR-033）：攒够一批经历，或最早一次待回想的经历已等满 6 小时，才到期
 TEST(ReflectionTest, AutomaticScheduleWaitsForABatchOrSixHours)
 {

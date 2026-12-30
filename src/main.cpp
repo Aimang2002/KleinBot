@@ -635,8 +635,8 @@ int main(int argc, char **argv)
 	tools.registerTool(std::make_unique<GetTimeTool>());
 	tools.registerTool(std::make_unique<ActionTool>(getCurrentModelAction));
 	tools.registerTool(std::make_unique<RecallConversationTool>(memoryService));
-	tools.registerTool(std::make_unique<GenerateImageTool>(dock, imageAssetStore, drawingEndpoint,
-														   &groupImageAssets));
+	ImageGeneration imageGeneration(dock, imageAssetStore, drawingEndpoint, &groupImageAssets);
+	tools.registerTool(std::make_unique<GenerateImageTool>(imageGeneration));
 	tools.registerTool(std::make_unique<InspectImageTool>(dock, imageAssetStore, visionEndpoint,
 														  &groupImageAssets));
 	tools.registerTool(std::make_unique<SendImageTool>(imageAssetStore, &groupImageAssets));
@@ -835,7 +835,7 @@ int main(int argc, char **argv)
 	commandRegistry.registryCommand(std::make_unique<ModelListCommand>(models));
 	commandRegistry.registryCommand(std::make_unique<SearchSongsCommand>(&running));
 	commandRegistry.registryCommand(std::make_unique<QueryModelCommand>(getCurrentModelAction));
-	commandRegistry.registryCommand(std::make_unique<GeneratePictureCommand>(dock, drawingEndpoint, conversationIdOf));
+	commandRegistry.registryCommand(std::make_unique<GeneratePictureCommand>(imageGeneration, conversationIdOf));
 	commandRegistry.registryCommand(std::make_unique<ResetChatCommand>(userSession));
 	commandRegistry.registryCommand(std::make_unique<ResetContextCommand>(userSession));
 	commandRegistry.registryCommand(std::make_unique<SetSoulCommand>(userSession));

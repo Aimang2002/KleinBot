@@ -5,6 +5,7 @@
 #include "ToolArgumentParser.h"
 #include "../Log/Log.h"
 #include "../Port/ToolNames.h"
+#include "../utils/JsonRead.h"
 #include "../utils/Live.h"
 #include "../utils/Utils.hpp"
 
@@ -72,16 +73,7 @@ public:
 
     ToolResult execute(const std::string &args, const ToolContext &) override
     {
-        std::string text;
-        try
-        {
-            const nlohmann::json arguments = parseToolArguments(args);
-            if (arguments.is_object() && arguments.contains("text") && arguments["text"].is_string())
-                text = utils::trim(arguments["text"].get<std::string>());
-        }
-        catch (const std::exception &)
-        {
-        }
+        const std::string text = utils::trim(json_read::valueOr(parseToolArguments(args), "text", ""));
         if (text.empty())
             return {"错误：text 为空，没有可说的话。", {}, {}};
 

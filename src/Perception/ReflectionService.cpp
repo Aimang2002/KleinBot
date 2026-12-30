@@ -27,7 +27,7 @@ namespace affect
 namespace
 {
 constexpr std::int64_t kPumpIntervalSeconds = 60;
-constexpr std::size_t kScanLimit = 60; // 一次最多扫多少条决策找经历（游标之后）
+constexpr std::size_t kScanLimit = 60; // 找经历时一页取多少条决策（游标之后）
 constexpr std::size_t kExpiredCountLimit = 1000; // 数作废的经历时最多数这么多（日志写“至少”）
 
 std::string metaKey(std::uint64_t groupId)
@@ -63,6 +63,14 @@ CardWrite writeCardItem(GroupCards &cards, std::uint64_t groupId, const Reflecti
 bool spokenExecution(const ExecutionRecord &execution)
 {
     return execution.status != "skipped" && execution.status != "failed" && !execution.actualText.empty();
+}
+
+// 程序出错，她没有机会开口：不是她的经历
+bool onlyProgramError(const std::vector<ExecutionRecord> &executions)
+{
+    return std::none_of(executions.begin(), executions.end(), spokenExecution) &&
+           std::any_of(executions.begin(), executions.end(), [](const ExecutionRecord &execution)
+                       { return hasDeviationMark(execution, kProgramErrorMark); });
 }
 
 // 一次经历当时用着的认识（ADR-040）：判定器读到的（决策记录 state_json.knowledge_ids）加上表达时拿到的
@@ -411,8 +419,11 @@ void ReflectionService::floorCursor(std::uint64_t groupId, ReflectionProgress &p
     const std::int64_t floor = now - ReflectionRules::kLookbackSeconds;
     if (progress.cursor >= floor)
         return;
-    const std::size_t expired =
-        store.decisionsForGroup(groupId, progress.cursor, floor, kExpiredCountLimit, progress.cursorDecision).size();
+    const std::vector<DecisionRecord> decisions =
+        store.decisionsForGroup(groupId, progress.cursor, floor, kExpiredCountLimit, progress.cursorDecision);
+    const auto expired = static_cast<std::size_t>(
+        std::count_if(decisions.begin(), decisions.end(), [this](const DecisionRecord &decision)
+                      { return !onlyProgramError(store.executionsFor(decision.decisionId)); }));
     progress.cursor = floor;
     progress.cursorDecision.clear();
     if (expired == 0)
@@ -434,49 +445,56 @@ std::vector<ReflectionExperience> ReflectionService::pendingExperiences(
     const std::int64_t until = now - ReflectionRules::kAftermathSeconds;
     if (limit == 0 || until < from.cursor || (until == from.cursor && from.cursorDecision.empty()))
         return experiences;
-    for (const DecisionRecord &decision :
-         store.decisionsForGroup(groupId, from.cursor, until, kScanLimit, from.cursorDecision))
+    // 程序出错的记录不算经历，一整页都是它们时接着往后找
+    std::vector<DecisionRecord> page;
+    do
     {
-        scanned.cursor = decision.createdAt;
-        scanned.cursorDecision = decision.decisionId;
-        const std::vector<ExecutionRecord> executions = store.executionsFor(decision.decisionId);
-        // 每个动作都是经历（2026-11-21 部署者定规）：开口、沉默、离场都回想
-        const auto spoken = std::find_if(executions.begin(), executions.end(), spokenExecution);
-        ReflectionExperience experience;
-        experience.decisionId = decision.decisionId;
-        experience.spoke = spoken != executions.end();
-        experience.at = experience.spoke && spoken->createdAt != 0 ? spoken->createdAt : decision.createdAt;
-        experience.action = decision.plan.action;
-        experience.shadow = std::any_of(executions.begin(), executions.end(),
-                                        [](const ExecutionRecord &execution)
-                                        { return execution.deviationReason == "shadow"; });
-        experience.timeText = groupClock(experience.at);
-        experience.source = decision.source;
-        if (decision.plan.isV2())
+        page = store.decisionsForGroup(groupId, scanned.cursor, until, kScanLimit, scanned.cursorDecision);
+        for (const DecisionRecord &decision : page)
         {
-            experience.occasion = decision.plan.occasion;
-            experience.move = decision.plan.move;
-        }
-        if (experience.spoke)
-            experience.spoken = spoken->actualText;
-        experience.knowledgeIds = knowledgeUsed(decision, executions);
-        for (const FeedbackRecord &feedback : store.feedbackFor(decision.decisionId))
-        {
-            try
+            scanned.cursor = decision.createdAt;
+            scanned.cursorDecision = decision.decisionId;
+            const std::vector<ExecutionRecord> executions = store.executionsFor(decision.decisionId);
+            if (onlyProgramError(executions))
+                continue;
+            // 每个动作都是经历（2026-11-21 部署者定规）：开口、沉默、离场都回想
+            const auto spoken = std::find_if(executions.begin(), executions.end(), spokenExecution);
+            ReflectionExperience experience;
+            experience.decisionId = decision.decisionId;
+            experience.spoke = spoken != executions.end();
+            experience.at = experience.spoke && spoken->createdAt != 0 ? spoken->createdAt : decision.createdAt;
+            experience.action = decision.plan.action;
+            experience.shadow = std::any_of(executions.begin(), executions.end(),
+                                            [](const ExecutionRecord &execution)
+                                            { return hasDeviationMark(execution, kShadowMark); });
+            experience.timeText = groupClock(experience.at);
+            experience.source = decision.source;
+            if (decision.plan.isV2())
             {
-                const nlohmann::json evidence = nlohmann::json::parse(feedback.evidenceJson);
-                const std::string reading = evidence.is_object() ? evidence.value("reading", "") : "";
-                if (!reading.empty())
-                    experience.readings.emplace_back(feedback.feedbackId, reading);
+                experience.occasion = decision.plan.occasion;
+                experience.move = decision.plan.move;
             }
-            catch (const std::exception &)
+            if (experience.spoke)
+                experience.spoken = spoken->actualText;
+            experience.knowledgeIds = knowledgeUsed(decision, executions);
+            for (const FeedbackRecord &feedback : store.feedbackFor(decision.decisionId))
             {
+                try
+                {
+                    const nlohmann::json evidence = nlohmann::json::parse(feedback.evidenceJson);
+                    const std::string reading = evidence.is_object() ? evidence.value("reading", "") : "";
+                    if (!reading.empty())
+                        experience.readings.emplace_back(feedback.feedbackId, reading);
+                }
+                catch (const std::exception &)
+                {
+                }
             }
+            experiences.push_back(std::move(experience));
+            if (experiences.size() >= limit)
+                break;
         }
-        experiences.push_back(std::move(experience));
-        if (experiences.size() >= limit)
-            break;
-    }
+    } while (page.size() == kScanLimit && experiences.size() < limit);
     return experiences;
 }
 
@@ -499,7 +517,7 @@ std::vector<std::uint64_t> ReflectionService::dueGroups(std::int64_t now)
         const std::vector<ReflectionExperience> pending =
             pendingExperiences(groupId, progress, now, ReflectionRules::kExperiencesPerRun, scanned);
         if (pending.empty())
-            continue; // 每个决策都是经历：没有经历 = 游标之后没有后续窗口已关闭的决策
+            continue; // 没有经历 = 游标之后没有后续窗口已关闭的决策，或只有程序出错的那些
         // 按积压：攒够一批，或最早一次已等满
         if (pending.size() >= ReflectionRules::kExperiencesPerRun ||
             now - pending.front().at >= ReflectionRules::kMaxWaitSeconds)
