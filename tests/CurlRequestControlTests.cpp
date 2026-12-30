@@ -944,6 +944,58 @@ public:
     void onReceipt(DeliveryReceipt receipt) override { received.set_value(std::move(receipt)); }
     std::promise<DeliveryReceipt> received;
 };
+
+// 投递一条消息给 apiBaseUrl，返回回执的状态
+std::string receiptStatusFrom(const std::string &apiBaseUrl, int requestTimeoutMs)
+{
+    TransportConfig config;
+    config.http.apiBaseUrl = apiBaseUrl;
+    config.requestTimeoutMs = requestTimeoutMs;
+    InboundMessageQueue inbound;
+    OutboundMessageQueue outbound;
+    const OneBotEventDecoder decoder;
+    const OneBotMessageEncoder encoder;
+    SingleReceiptSink sink;
+    std::future<DeliveryReceipt> receipt = sink.received.get_future();
+    outbound.push({DirectMessageTarget{"10001"}, TextMessage{"你好"}, std::nullopt, "delivery-1"});
+    std::atomic<bool> running{true};
+    std::thread transport([&]
+                          { OneBotHttpTransport::run(config, inbound, outbound, decoder, encoder, &sink, running); });
+    const bool ready = receipt.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    running.store(false);
+    transport.join();
+    return ready ? receipt.get().status : std::string("没有回执");
+}
+
+// 占住一个本机端口：不监听时连接被拒，监听时连得上、但永远没人回话
+class UnansweredPort
+{
+public:
+    explicit UnansweredPort(bool listening) : descriptor(::socket(AF_INET, SOCK_STREAM, 0))
+    {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof(address);
+        auto *generic = reinterpret_cast<sockaddr *>(&address);
+        EXPECT_EQ(::bind(descriptor, generic, length), 0);
+        EXPECT_EQ(::getsockname(descriptor, generic, &length), 0);
+        if (listening)
+        {
+            EXPECT_EQ(::listen(descriptor, 1), 0);
+        }
+        port = ntohs(address.sin_port);
+    }
+    ~UnansweredPort() { ::close(descriptor); }
+    UnansweredPort(const UnansweredPort &) = delete;
+    UnansweredPort &operator=(const UnansweredPort &) = delete;
+
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port); }
+
+private:
+    const int descriptor;
+    int port = 0;
+};
 }
 
 // HTTP 投递的回执：status、retcode 的默认值等于“已受理”，写了却读不出时只能说不知道，
@@ -953,22 +1005,7 @@ TEST(OneBotHttpReceiptTest, UnreadableStatusOrRetcodeIsUnknownNotSent)
     const auto receiptFor = [](const std::string &body)
     {
         FixedReplyServer server(200, body);
-        TransportConfig config;
-        config.http.apiBaseUrl = server.url();
-        InboundMessageQueue inbound;
-        OutboundMessageQueue outbound;
-        const OneBotEventDecoder decoder;
-        const OneBotMessageEncoder encoder;
-        SingleReceiptSink sink;
-        std::future<DeliveryReceipt> receipt = sink.received.get_future();
-        outbound.push({DirectMessageTarget{"10001"}, TextMessage{"你好"}, std::nullopt, "delivery-1"});
-        std::atomic<bool> running{true};
-        std::thread transport([&]
-                              { OneBotHttpTransport::run(config, inbound, outbound, decoder, encoder, &sink, running); });
-        const bool ready = receipt.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
-        running.store(false);
-        transport.join();
-        return ready ? receipt.get().status : std::string("没有回执");
+        return receiptStatusFrom(server.url(), 5000);
     };
 
     EXPECT_EQ(receiptFor(R"({"status":"ok","retcode":0,"data":{"message_id":7}})"), "sent");
@@ -977,4 +1014,13 @@ TEST(OneBotHttpReceiptTest, UnreadableStatusOrRetcodeIsUnknownNotSent)
     for (const char *unreadable : {R"({"status":"ok","retcode":null})", R"({"status":"ok","retcode":"1404"})",
                                    R"({"status":null,"retcode":0})", R"({"status":1,"retcode":0})", "[]", "null"})
         EXPECT_EQ(receiptFor(unreadable), "unknown") << unreadable;
+}
+
+// 没连上协议端时一个字节都没发出去，是确定没送到；连上了却等不到答复，可能已经送到
+TEST(OneBotHttpReceiptTest, RefusedConnectionIsFailedButMissingReplyIsUnknown)
+{
+    const UnansweredPort closed(false);
+    EXPECT_EQ(receiptStatusFrom(closed.url(), 2000), "failed");
+    const UnansweredPort silent(true);
+    EXPECT_EQ(receiptStatusFrom(silent.url(), 300), "unknown");
 }

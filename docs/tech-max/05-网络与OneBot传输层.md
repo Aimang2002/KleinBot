@@ -298,7 +298,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 ## 附：出站回执（R0.2，2026-10-28）
 
 - `OutboundDelivery.correlation_id` 非空时，WS 会话写循环给编码后的 action 分配 echo（`DeliveryReceiptRegistry::track`，echo ≥ 2^40，与 `WebSocketApiChannel` 的低段 echo 不重叠），读循环对响应帧先 `receipts.resolve`、未命中再 `apiChannel.resolve`；断连时两者都 `failAll`。循环每秒 `sweep()` 一次，60s 未兑现按 `unknown` 回报。
-- HTTP 模式：`runApiSender` 持 `DeliveryReceiptSink*`，按响应体 `status/retcode/data.message_id` 直接回报 `sent`/`failed`；curl 失败、非 2xx、异常路径由 `ReceiptOnce` 兜底 `unknown`/`failed`，一次投递只发一份回执。
+- HTTP 模式：`runApiSender` 持 `DeliveryReceiptSink*`，按响应体 `status/retcode/data.message_id` 直接回报 `sent`/`failed`；非 2xx、以及没连上（请求一个字节都没发出，按 `CURLINFO_REQUEST_SIZE` 判断）报 `failed`；其余 curl 失败与异常路径由 `ReceiptOnce` 兜底 `unknown`，一次投递只发一份回执。
 - `message_id` 双形态（数字/字符串）统一由 `Protocol/OneBot/OneBotMessageId.h` 的 `oneBotMessageIdRaw` 读取。
 - 无 `correlation_id` 的投递逐字保持历史行为（不带 echo）。
 

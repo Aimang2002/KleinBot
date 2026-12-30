@@ -62,6 +62,13 @@ void sendHttpResponse(
     beast::http::write(stream, response, ignoredError);
 }
 
+// 请求一个字节都没发出去（协议端没开、连不上）：对方肯定没收到。发出过一部分就说不准了
+bool nothingWasSent(CURL *curl)
+{
+    long sentBytes = 0;
+    return curl_easy_getinfo(curl, CURLINFO_REQUEST_SIZE, &sentBytes) == CURLE_OK && sentBytes == 0;
+}
+
 // 一次投递的回执只发一次：离开作用域时若还没发过，按 unknown 兜底
 // （异常路径、provider 初始化失败等都走这里，不会漏回执也不会伪造 sent）
 class ReceiptOnce
@@ -203,6 +210,8 @@ void OneBotHttpTransport::runApiSender(
                 {
                     LOG_ERROR("OneBot HTTP API请求失败：" + std::string(curl_easy_strerror(result)));
                 }
+                if (nothingWasSent(curl.get()))
+                    receipt.emit("failed", "", 0, "没连上协议端，请求没有发出");
                 continue;
             }
 

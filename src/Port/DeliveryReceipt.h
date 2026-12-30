@@ -10,7 +10,7 @@
 //
 // status 三值语义（拿不到回执一律 unknown，绝不伪造 sent）：
 //   sent    协议端明确 status=ok / retcode=0，message_id_raw 为协议端返回的消息 ID（可空）
-//   failed  协议端明确拒绝（status=failed / 非 2xx / retcode≠0 / 写出失败）
+//   failed  确定没送到：协议端明确拒绝（status=failed / 非 2xx / retcode≠0），或没连上、请求没有发出
 //   unknown 超时、断连、通道异常——是否送达无法判断
 struct DeliveryReceipt
 {
