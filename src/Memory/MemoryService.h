@@ -13,11 +13,20 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+// 待提取的对话怎么攒批（ADR-049）
+enum class MemoryBatching
+{
+    PerPerson,       // 一个人的轮次攒在一起，不管来自哪个会话
+    PerConversation, // 一个人在每个会话里的轮次各攒各的：一批只来自一个会话，来源总是明确的
+};
 
 class MemoryService
 {
@@ -30,10 +39,12 @@ public:
     // backlog（ADR-037）：学习积压，可空 = 没成的那批照旧丢掉；须比本对象活得久
     // conversationIdOf：给用量统计标明提取的是谁的对话。后台线程在构造时就起，所以从构造参数给
     // clock：交给记忆库，见 MemoryStore
+    // batching：构造后不变
     MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                   Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
                   EndpointChainProvider modelChain = {}, LearningBacklog *backlog = nullptr,
-                  ConversationIdOf conversationIdOf = noConversationId, WallClock clock = {});
+                  ConversationIdOf conversationIdOf = noConversationId, WallClock clock = {},
+                  MemoryBatching batching = MemoryBatching::PerPerson);
     // 学习积压里私聊长期记忆提取的种类；owner 是 QQ 号
     static constexpr const char *kBacklogKind = "memory";
     ~MemoryService();
@@ -79,11 +90,30 @@ public:
                                              const std::string &predicatePrefix);
 
 private:
+    // 一个人名下的哪一批。行号是借来的轮次单独成批：撤回只作废有原文行的那些，不能连累它们
+    struct BatchKey
+    {
+        std::string conversation; // 按人攒时恒为空
+        bool hasSourceRows = true;
+
+        bool operator<(const BatchKey &other) const
+        {
+            if (conversation != other.conversation)
+                return conversation < other.conversation;
+            return hasSourceRows < other.hasSourceRows;
+        }
+    };
     struct PendingBatch
     {
         std::vector<MemoryTurn> turns;
         std::chrono::steady_clock::time_point lastUpdated;
-        uint64_t epoch = 0;
+        bool hasSourceRows = true;
+        uint64_t epoch = 0; // 见 currentEpoch
+    };
+    struct ReadyBatch
+    {
+        uint64_t user_id = 0;
+        PendingBatch batch;
     };
 
     std::string recallWith(const MemoryOptions &options, uint64_t user_id,
@@ -91,13 +121,19 @@ private:
                            const std::vector<StructuredFactQuery> &factQueries,
                            int64_t excludeConversationId, RecallTrace *trace, const RecallReach &reach);
     void workerLoop();
+    // 取出一批攒够了或闲置够久的；调用时已持 queueMutex
+    std::optional<ReadyBatch> takeReadyBatch(const MemoryOptions &options);
     void processBatch(uint64_t user_id, PendingBatch batch, const std::string &modelName);
     // 按顺序换模型发一次（组合根的顺序，没给就只用 memory.model）
     ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const std::string &modelName);
-    void applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations, uint64_t epoch);
+    void applyMutations(uint64_t user_id, const std::vector<MemoryMutation> &mutations, uint64_t epoch,
+                        bool hasSourceRows);
     // 原样重发一条到点的学习积压（ADR-037）；补上了返回真
     bool replayDue(const std::string &modelName);
-    bool isEpochCurrent(uint64_t user_id, uint64_t epoch);
+    // 一批对话还作不作数：入队时记下当时的纪元，之后对不上就作废。重置让这个人的全部作废，
+    // 撤回只让有原文行的作废。调用时已持 queueMutex
+    uint64_t currentEpoch(uint64_t user_id, bool hasSourceRows);
+    bool isEpochCurrent(uint64_t user_id, uint64_t epoch, bool hasSourceRows);
 
     MemoryStore store;
     ConversationStore &conversationStore;
@@ -111,8 +147,10 @@ private:
     std::thread worker;
     std::mutex queueMutex;
     std::condition_variable queueChanged;
-    std::unordered_map<uint64_t, PendingBatch> pending;
-    std::unordered_map<uint64_t, uint64_t> userEpoch;
+    const MemoryBatching batching;
+    std::unordered_map<uint64_t, std::map<BatchKey, PendingBatch>> pending;
+    std::unordered_map<uint64_t, uint64_t> resetEpoch; // 这个人重置过几次
+    std::unordered_map<uint64_t, uint64_t> undoEpoch;  // 这个人撤回过几次
     bool stopping = false;
 };
 

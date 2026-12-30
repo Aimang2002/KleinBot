@@ -1025,7 +1025,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 每次有状态聊天成功后，`ChatService` 将一轮 user（仅用户原文，不含群背景等请求临时上下文）/assistant 文本和对应 SQLite source ID 放入 `MemoryService`，同时带上来源（ADR-049）：会话标识，以及这两个 source ID 是不是说话人自己的行（历史记在说话人名下时才是）。来源只随记忆存下，不进提取请求。
 
-1. 以用户 ID 聚合 pending batch；
+1. 以用户 ID 聚合 pending batch（`MemoryBatching::PerPerson`）。另有按“人 + 会话”聚合的 `PerConversation`，由临时开关 `kConversationSplitEnabled`（`src/Message/ConversationSplit.h`，默认关）决定，组合根据此构造（ADR-049）；两种下行号是借来的轮次都单独成批；
 2. 记录最后更新时间和当前 epoch；
 3. 达到 `MEMORY_BATCH_TURNS`（默认 3）立即可处理；
 4. 未达到批量但空闲超过 `MEMORY_IDLE_SECONDS`（默认 20 秒）也可处理；
@@ -1152,8 +1152,8 @@ CREATE TABLE memories (
 
 `#重置上下文`：
 
-- 增加该用户 epoch；
-- 删除该用户 pending batch；
+- 增加该用户的重置纪元；
+- 删除该用户 pending batch（所有会话的）；
 - 删除该用户的私聊学习积压（`learning_backlog` 里种类为 `memory` 的，ADR-037）；
 - 删除该用户全部 memory；
 - 删除该用户全部 conversations；
@@ -1166,7 +1166,7 @@ CREATE TABLE memories (
 - 删除内存 history 尾部最后一轮；
 - 删除 SQLite 中对应数量的尾部行；
 - 通过首个被删除 source ID，使相关 memory 失效；行号是借来的不受影响，它取代掉的旧值若出自被删的对话则从历史里撤掉（ADR-049）；
-- 增加 epoch 并清掉未处理 batch。
+- 增加该用户的撤回纪元并清掉未处理 batch；行号是借来的批次不是被删的那段对话，排队的与正在提取的都留下（ADR-049）。
 
 worker 在模型提取前后及逐条 mutation 写入前检查 epoch。若用户在后台提取期间执行重置或回滚，旧 batch 的结果被丢弃，避免删除后的记忆被异步任务重新写回。提取没成要存进学习积压时，先在队列锁里确认 epoch 没变再存，不把刚被清掉的对话存回去；`#删除上条对话` 不动已存的积压（存的是拷贝，ADR-037）。
 

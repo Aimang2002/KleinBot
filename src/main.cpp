@@ -19,6 +19,7 @@
 #include "Configuration/ConfigLoader.h"
 #include "Configuration/ConfigTemplate.h"
 #include "Configuration/ModelReferenceCheck.h"
+#include "Message/ConversationSplit.h"
 #include "Message/Message.h"
 #include "Log/Log.h"
 #include "MessageQueue/InboundMessageQueue.h"
@@ -578,8 +579,11 @@ int main(int argc, char **argv)
 	LearningBacklog learningBacklog(dbPath);
 	// 记忆参数与开关都持活值：记忆库可用时后台线程常驻，memory.enabled 只决定收不收新的轮次、
 	// 召回查不查长期记忆（ADR-023 稳定外壳）
+	// 会话拆分的总开关（临时，见 Message/ConversationSplit.h）决定怎么攒批
+	const MemoryBatching memoryBatching =
+		kConversationSplitEnabled ? MemoryBatching::PerConversation : MemoryBatching::PerPerson;
 	MemoryService memoryService(dbPath, conversationStore, dock, models, liveSettings.memory, backgroundModels,
-	                            &learningBacklog, conversationIdOf);
+	                            &learningBacklog, conversationIdOf, {}, memoryBatching);
 	userSession.setMemoryService(&memoryService);
 	// 人物卡（ADR-032）：卡片存在长期记忆的事实表里（谓词前缀 card.），这里只是带缓存的读写与渲染。
 	// 长期记忆不可用或 memory.enabled 为假时什么都不加、写卡片工具不出现。先于注册表构造、后于它析构

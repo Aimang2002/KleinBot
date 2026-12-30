@@ -1,4 +1,4 @@
-// 记忆的来源（ADR-049）：记下来自哪个会话、行号是不是它自己的原文行；召回按来源过滤与称呼。
+// 记忆的来源（ADR-049）：记下来自哪个会话、行号是不是它自己的原文行；召回按来源过滤与称呼；按会话攒批。
 // 会话标识、对话内容都是编的
 
 #include <gtest/gtest.h>
@@ -7,14 +7,15 @@
 #include "Memory/MemoryService.h"
 #include "Memory/MemoryStore.h"
 #include "Memory/PersonCard.h"
+#include "Message/ConversationSplit.h"
 #include "MessageFixture.h"
 #include "Persistence/LearningBacklog.h"
 #include "Tool/RecallConversationTool.h"
 
 #include <sqlite3.h>
 
+#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -155,11 +156,29 @@ struct ServiceHarness
     }
 
     // 后台线程在构造时就起，所以要先摆好库里的东西再起
-    MemoryService &start()
+    MemoryService &start(MemoryBatching batching = MemoryBatching::PerPerson)
     {
         service = std::make_unique<MemoryService>(dbPath, conversations, dock, registry, live, EndpointChainProvider{},
-                                                  &backlog);
+                                                  &backlog, noConversationId, WallClock{}, batching);
         return *service;
+    }
+
+    // 不等攒够，手上的批次都马上提取
+    void extractEverythingNow()
+    {
+        MemoryOptions options = *live.get();
+        options.idleMinutes = 0;
+        live.set(options);
+    }
+
+    // 等到发出 count 次提取请求，返回每次请求里的对话原文
+    Lines extractedTexts(std::size_t count)
+    {
+        EXPECT_TRUE(waitUntil([&] { return sentRequests().size() >= count; }));
+        Lines texts;
+        for (const ChatRequest &request : sentRequests())
+            texts.push_back(request.history.back().content);
+        return texts;
     }
 
     std::vector<ChatRequest> sentRequests()
@@ -802,4 +821,125 @@ TEST(RecallReachTest, ReplyUsesOneReachForAutomaticRecallAndAnotherForTheTool)
     EXPECT_TRUE(contains(toolResult, "[长期记忆/event｜来自：那边] 用户因为山海棋欠了债")) << toolResult;
     EXPECT_EQ(reply.recalled.memories.size(), 1U);
     EXPECT_EQ(reply.toolRecalled.memories.size(), 2U);
+}
+
+TEST(ConversationSplitTest, StaysOffUntilTheSplitIsFinished)
+{
+    EXPECT_FALSE(kConversationSplitEnabled) << "打开它会改变她的行为，要部署者点头";
+}
+
+TEST(MemoryBatchingTest, EachConversationFillsItsOwnBatch)
+{
+    ServiceHarness harness(2);
+    MemoryService &service = harness.start(MemoryBatching::PerConversation);
+    service.enqueueTurn(kUser, "这边第一句", "好的", 1, 2, kHere);
+    service.enqueueTurn(kUser, "那边第一句", "好的", 3, 4, kThere);
+    service.enqueueTurn(kUser, "这边第二句", "好的", 5, 6, kHere);
+
+    ASSERT_TRUE(harness.waitForStoredFact());
+    const Lines first = harness.extractedTexts(1);
+    ASSERT_EQ(first.size(), 1U) << "那边只有一句，还没攒够";
+    EXPECT_TRUE(contains(first[0], "这边第一句")) << first[0];
+    EXPECT_TRUE(contains(first[0], "这边第二句")) << first[0];
+    EXPECT_FALSE(contains(first[0], "那边第一句")) << first[0];
+    EXPECT_EQ(runSql(harness.dbPath, "SELECT origin FROM memories;"), Lines{kHere});
+
+    // 闲置到点时，没攒够的那边也照样提取
+    harness.extractEverythingNow();
+    const Lines both = harness.extractedTexts(2);
+    ASSERT_EQ(both.size(), 2U);
+    EXPECT_TRUE(contains(both[1], "那边第一句")) << both[1];
+    EXPECT_TRUE(ServiceHarness::waitUntil(
+        [&] { return runSql(harness.dbPath, "SELECT origin FROM memories;") == Lines{kThere}; }));
+}
+
+TEST(MemoryBatchingTest, ResetDropsWaitingTurnsOfEveryConversation)
+{
+    ServiceHarness harness(10);
+    MemoryService &service = harness.start(MemoryBatching::PerConversation);
+    service.enqueueTurn(kUser, "重置前这边", "好的", 1, 2, kHere);
+    service.enqueueTurn(kUser, "重置前那边", "好的", 3, 4, kThere);
+    service.enqueueTurn(kUser, "重置前借来的", "好的", 4, 4, kThere, false);
+
+    service.clearUser(kUser);
+    service.enqueueTurn(kUser, "重置后这边", "好的", 5, 6, kHere);
+    service.enqueueTurn(kUser, "重置后那边", "好的", 7, 8, kThere);
+    harness.extractEverythingNow();
+
+    const Lines texts = harness.extractedTexts(2);
+    ASSERT_EQ(texts.size(), 2U);
+    for (const std::string &text : texts)
+        EXPECT_FALSE(contains(text, "重置前")) << text;
+}
+
+// 撤回按行号算：行号是借来的轮次不是被撤回的那段对话，还在排队的也要留下
+TEST(MemoryBatchingTest, UndoDropsOnlyWaitingTurnsWithTheirOwnRows)
+{
+    for (const MemoryBatching batching : {MemoryBatching::PerPerson, MemoryBatching::PerConversation})
+    {
+        ServiceHarness harness(10);
+        MemoryService &service = harness.start(batching);
+        service.enqueueTurn(kUser, "要撤回的话", "好的", 1, 2, kThere);
+        service.enqueueTurn(kUser, "别处说的话", "好的", 2, 2, kHere, false);
+
+        service.removeBySourceFrom(kUser, 1);
+        harness.extractEverythingNow();
+
+        ASSERT_TRUE(harness.waitForStoredFact());
+        const Lines texts = harness.extractedTexts(1);
+        ASSERT_EQ(texts.size(), 1U);
+        EXPECT_TRUE(contains(texts[0], "别处说的话")) << texts[0];
+        EXPECT_FALSE(contains(texts[0], "要撤回的话")) << texts[0];
+        EXPECT_EQ(runSql(harness.dbPath, "SELECT origin, has_source_rows FROM memories;"), Lines{kHere + "|0"});
+    }
+}
+
+namespace
+{
+// 提取进行到一半时做一件事（撤回或重置），返回这一批最后写进库的条数
+std::size_t storedWhenInterrupted(bool hasSourceRows, const std::function<void(MemoryService &)> &interrupt)
+{
+    std::atomic<bool> extracting{false};
+    std::atomic<bool> interrupted{false};
+    ServiceHarness harness(1, [&]
+    {
+        // 只拦第一批；第二批用来确认第一批已经处理完
+        if (!extracting.exchange(true))
+            ServiceHarness::waitUntil([&] { return interrupted.load(); });
+        else
+            return replyWith(R"({"memories":[{"memory_key":"event.done","canonical_text":"第二批写完了"}]})");
+        return replyWith(kExtractedGame);
+    });
+    MemoryService &service = harness.start(MemoryBatching::PerConversation);
+    service.enqueueTurn(kUser, "我最喜欢山海棋", "记住了", 5, 5, kHere, hasSourceRows);
+    EXPECT_TRUE(ServiceHarness::waitUntil([&] { return extracting.load(); }));
+
+    interrupt(service);
+    interrupted = true;
+    service.enqueueTurn(kUser, "第二批", "好的", 9, 10, kHere);
+    EXPECT_TRUE(ServiceHarness::waitUntil(
+        [&] { return !runSql(harness.dbPath, "SELECT id FROM memories WHERE memory_key='event.done';").empty(); }));
+    return runSql(harness.dbPath, "SELECT id FROM memories WHERE memory_key='preference.favorite_game';").size();
+}
+} // namespace
+
+TEST(MemoryBatchingTest, InterruptedExtractionIsDroppedOnlyWhenItIsAffected)
+{
+    const auto undo = [](MemoryService &service) { service.removeBySourceFrom(kUser, 5); };
+    const auto reset = [](MemoryService &service) { service.clearUser(kUser); };
+    EXPECT_EQ(storedWhenInterrupted(true, undo), 0U);
+    EXPECT_EQ(storedWhenInterrupted(false, undo), 1U) << "不是被撤回的那段对话";
+    EXPECT_EQ(storedWhenInterrupted(true, reset), 0U);
+    EXPECT_EQ(storedWhenInterrupted(false, reset), 0U) << "重置让这个人的全部作废";
+}
+
+TEST(MemoryBatchingTest, ShutdownDiscardsWaitingTurnsOfEveryConversation)
+{
+    ServiceHarness harness(10);
+    MemoryService &service = harness.start(MemoryBatching::PerConversation);
+    service.enqueueTurn(kUser, "这边第一句", "好的", 1, 2, kHere);
+    service.enqueueTurn(kUser, "那边第一句", "好的", 3, 4, kThere);
+    service.shutdown();
+    EXPECT_TRUE(harness.sentRequests().empty());
+    EXPECT_TRUE(harness.backlog.list(MemoryService::kBacklogKind).empty());
 }
