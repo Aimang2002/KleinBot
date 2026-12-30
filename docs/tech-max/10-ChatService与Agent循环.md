@@ -162,7 +162,7 @@ suppressTerminalTextReply → status=Silent、text 为空；否则 status=Spoke�
 
 ## 7. replyInCharacter（v2.4.1 T6）——人格化单轮路径
 
-与 reply 共用 `buildChatRequest` 的人格装配（用户人格 / soul 兜底 + 服务契约），随后**清空历史、清空工具**，system 尾部追加"自然回应场景：只输出回应文本本身"约束；history 只留本次 prompt 这一条 user（prompt 必须手动塞进 history——`buildChatRequest` 只装配会话镜像，这里不落库，不 append 就没有任何 user 消息，模型只会收到 system 而答非所问）。失败/取消/未注册模型一律返回**空串**，由调用方决定降级（静默跳过或兜底文案）——错误文案绝不会当回复发出。**不读不写对话历史、不入记忆**。当前调用方仅定时线程（早安、提醒渲染；戳一戳/进群欢迎 handler 已撤下，好友申请通报为纯文本不经模型）。旧版 `replyOneShot`（硬编码"你是人工助手"）已删除。
+与 reply 共用 `buildChatRequest` 的人格装配（用户人格 / soul 兜底 + 服务契约），随后**清空历史、清空工具**，system 尾部追加"自然回应场景：只输出回应文本本身"约束；history 只留本次 prompt 这一条 user（prompt 必须手动塞进 history——`buildChatRequest` 只装配会话镜像，这里不落库，不 append 就没有任何 user 消息，模型只会收到 system 而答非所问）。失败/取消/未注册模型一律返回**空串**，由调用方决定降级（静默跳过或兜底文案）——错误文案绝不会当回复发出。**不读不写对话历史、不入记忆**。每次请求至多等 60 秒（`kInCharacterTimeoutMs`），到点中断。当前调用方仅渲染执行器上的早安与提醒（ADR-055；戳一戳/进群欢迎 handler 已撤下，好友申请通报为纯文本不经模型）。旧版 `replyOneShot`（硬编码"你是人工助手"）已删除。
 
 ## 7b. buildOnceWith 与 requestInCharacter（意志层 v2，2026-09-16）
 

@@ -90,6 +90,12 @@ std::size_t KeyedTaskScheduler::pendingCount() const
     return outstandingTasks;
 }
 
+std::size_t KeyedTaskScheduler::freeSlots() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return options.maxPendingMessages - outstandingTasks;
+}
+
 void KeyedTaskScheduler::startWorkerLocked()
 {
     auto finished = std::make_shared<std::atomic<bool>>(false);

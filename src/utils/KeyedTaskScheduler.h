@@ -41,6 +41,8 @@ public:
 
     std::size_t workerCount() const;
     std::size_t pendingCount() const;
+    // 还能再收几个任务（正在执行的也占位）
+    std::size_t freeSlots() const;
 
 private:
     struct Lane

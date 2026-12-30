@@ -476,6 +476,7 @@ std::string ChatService::replyInCharacter(uint64_t user_id, const std::string &p
         "解释或任何确认语。";
     bundle.request.usage_label = usageLabel;
     bundle.request.conversation_id = conversationId;
+    bundle.request.timeout_ms = kInCharacterTimeoutMs;
 
     ChatResponse response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
     if (response.cancelled)

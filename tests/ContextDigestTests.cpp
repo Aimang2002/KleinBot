@@ -410,6 +410,7 @@ TEST(ChatServiceDigestTest, ReplyInCharacterIgnoresDigestAndAnchor)
     ASSERT_EQ(fixture.captured.size(), 1U);
     ASSERT_EQ(fixture.captured[0].history.size(), 1U);
     EXPECT_EQ(fixture.captured[0].history[0].content, "戳了戳你");
+    EXPECT_EQ(fixture.captured[0].timeout_ms, 60000) << "模型卡住时至多等一分钟";
 
     // 锚点没被 replyInCharacter 前移：下一次正常请求才前移并产出移出原文
     auto bundle = fixture.session.buildChatRequest(10);

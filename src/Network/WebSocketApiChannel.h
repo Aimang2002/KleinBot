@@ -30,12 +30,16 @@ public:
     void resolve(OneBotApiResult result);
     void failAll(const std::string &reason);
 
+    // 程序要退出时调用：未决调用立即按失败兑现，之后的调用立即失败，等答复的线程不必等满时限
+    void close();
+
 private:
     std::atomic<std::uint64_t> nextEcho{1};
     std::queue<OneBotAction> actionQueue;
     std::mutex mutex;
     std::unordered_map<std::int64_t, std::promise<OneBotApiResult>> pending;
     std::size_t maxPending;
+    bool closed = false; // 由 mutex 保护
 };
 
 #endif // WEBSOCKET_API_CHANNEL_H

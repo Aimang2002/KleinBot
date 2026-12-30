@@ -50,6 +50,7 @@
 #include "Persistence/LearningBacklog.h"
 #include "Persistence/ModelUsageStore.h"
 #include "Port/UsageLabels.h"
+#include "Reminder/ReminderCourier.h"
 #include "Reminder/ReminderService.h"
 #include "Perception/PerceptionChannel.h"
 #include "Perception/PerceptionStore.h"
@@ -110,8 +111,8 @@
 #include "Memory/GroupCard.h"
 #include "Memory/PersonCard.h"
 #include "utils/KeyedTaskScheduler.h"
-#include "utils/LocalDate.h"
-#include "utils/StepGuard.h"
+#include "utils/OncePerDay.h"
+#include "utils/TimerLoop.h"
 #include "Bootstrap/ConfigReferenceHealth.h"
 #include "Bootstrap/HealthAlertPump.h"
 #include "Event/DailyGreeting.h"
@@ -148,35 +149,49 @@ void logConfigDiagnostics(const std::vector<ConfigDiagnostic> &diagnostics)
 	}
 }
 
-bool sleepWhileRunning(const std::atomic<bool> &running, std::chrono::milliseconds duration)
+// 执行器上的任务抛了异常：只记日志，执行线程照常。what 说明是哪一种任务
+KeyedTaskScheduler::TaskErrorHandler logTaskErrors(const std::string &what)
 {
-	const auto deadline = std::chrono::steady_clock::now() + duration;
-	while (running.load() && std::chrono::steady_clock::now() < deadline)
+	return [what](std::exception_ptr error)
 	{
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-	}
-	return running.load();
+		try
+		{
+			if (error)
+				std::rethrow_exception(error);
+		}
+		catch (const std::exception &exception)
+		{
+			LOG_ERROR(what + "异常：" + log_text::reasonOf(exception));
+		}
+		catch (...)
+		{
+			LOG_ERROR(what + "发生未知异常");
+		}
+	};
 }
 
 }
-
-// 主动消息出口与自检的接线（ADR-043）：轮询线程每轮要用的汇总器与出口，
-// 以及配置引用自检的只读输入。引用的都是 main 作用域里的栈对象，
-// 线程在它们之后启动、在它们之前收
-struct AlertsWiring
-{
-	HealthAggregator &health;
-	OutreachOutbox &outbox;
-	ConfigReferenceHealth &configHealth;
-	ConfigSnapshotStore &configStore;
-	ModelRegistry &models;
-	const Live<bool> &enabled; // alerts.enabled：关掉时汇总器只累积样本、不推进报警状态
-};
 
 // 配置引用多久查一次（秒）：与启动检查同一口径，注册表为空时这一轮直接跳过
 constexpr std::int64_t kConfigReferenceCheckSeconds = 300;
 // 过期的模型调用明细多久清一次（秒）：保留期按天算，不必每轮都清
 constexpr std::int64_t kModelCallPruneSeconds = 3600;
+// 观察通道关着启动时，多久清一次以前存下的群消息（秒）：每次都要重新打开库，不必每轮都清
+constexpr std::int64_t kStoredGroupMessagePruneSeconds = 60;
+
+// 渲染执行器：到期提醒与早安这类要等模型的话在这里写，定时线程不等。
+// 同时至多等 4 个模型请求；平时只留一条空闲线程
+MessageExecutionOptions renderExecution()
+{
+	MessageExecutionOptions options;
+	options.initialWorkerThreads = 1;
+	options.maxWorkerThreads = 4;
+	options.maxPendingMessages = 64;
+	options.dynamicScaling = true;
+	return options;
+}
+// 主动消息在渲染执行器里的 lane；提醒用收件人的号，都不是 0
+constexpr std::uint64_t kOutreachRenderLane = 0;
 
 // 会话标识的写法只在平台边缘定义；别的模块要标明“属于哪个会话”时，拿到的是这个函数或它给出的文字
 std::string conversationIdOf(ConversationKind kind, std::uint64_t number)
@@ -185,115 +200,9 @@ std::string conversationIdOf(ConversationKind kind, std::uint64_t number)
 }
 
 // 子线程
-void pollingThread(ChatService &chatService, MessageSenderPort &sender,
-				   ReminderService &reminders, CapabilityBroker &capabilities,
-				   PerceptionChannel &perception, GroupContextStore *groupContext,
-				   GroupListService *groupList,
-				   GroupContextService &groupContextService,
-				   EngagementService &engagement, ImageAssetStore &groupAssets,
-				   affect::ReflectionService &reflection,
-				   uint64_t managerId, const AlertsWiring &alerts,
-				   ModelUsageStore &modelUsage, const std::atomic<bool> &running)
+void pollingThread(TimerLoop &timer, const std::atomic<bool> &running)
 {
-	// 每个独立步骤各包一层：一步出异常只跳过这一步，后面的照常跑
-	StepGuard guard("定时线程");
-	// 启动后立刻查第一次，之后每 kConfigReferenceCheckSeconds 一次
-	std::int64_t nextConfigCheck = 0;
-	std::int64_t nextModelCallPrune = 0;
-	while (running.load())
-	{
-		std::time_t now = std::time(nullptr);
-		// 能力探测：未就绪时尝试（失败 60s 冷却），就绪后此处是无害的快速返回
-		guard.run("能力探测", [&] { capabilities.poll(static_cast<std::int64_t>(now)); });
-		const std::tm local_time = localTimeOf(now);
-		if (managerId != 0 && local_time.tm_hour == 8 && local_time.tm_min == 0 && local_time.tm_sec < 4)
-		{
-			// 投到出口，由出口在 flush 时用她的口吻渲染（Persona）。触发窗口有 3 秒、轮询每 3 秒
-			// 一轮，可能命中两次；出口对该主题的 1 小时冷却保证一天只发一条。
-			// 生成失败时出口记一条 WARNING 并跳过（不发空消息，也不把错误文案发给管理员）
-			guard.run("每日早安", [&] {
-				LOG_INFO("每日早安即将发送，亲爱的管理员，早上好。");
-				alerts.outbox.post(OutreachNotice{daily_greeting::kOutreachSourceId,
-											   daily_greeting::kTopic, daily_greeting::kPrompt, {}});
-			});
-		}
-
-		// 配置引用自检（ADR-043）：每 5 分钟一次、启动后立刻一次。修好之后同一批键会上报 ok，
-		// 汇总器据此发“已恢复”。注册表为空时函数内部跳过（口径同启动检查）
-		const std::int64_t loopNow = static_cast<std::int64_t>(now);
-		if (loopNow >= nextConfigCheck)
-		{
-			nextConfigCheck = loopNow + kConfigReferenceCheckSeconds;
-			guard.run("配置引用自检", [&] {
-				const std::shared_ptr<const ConfigSnapshot> configSnapshot = alerts.configStore.current();
-				alerts.configHealth.poll(*configSnapshot->schema, alerts.models.modelNames());
-			});
-		}
-
-		// 到期提醒：逐条经模型以人格口吻渲染后私聊送达，模型失败时兜底直发原文。
-		// 每条各自是一步：一条出异常不耽误其它几条
-		std::vector<DueEvent> dueReminders;
-		guard.run("取出到期提醒", [&] { dueReminders = reminders.popDue(nowSeconds()); });
-		for (const DueEvent &due : dueReminders)
-		{
-			const bool handedOver = guard.run("送达提醒 id=" + std::to_string(due.id), [&] {
-				std::string prompt = "现在是" + formatLocal(nowSeconds()) +
-									 "。你之前收到用户的委托：" + due.content +
-									 "。请把这个提醒转达给用户，简短自然。";
-				if (due.late)
-					prompt += "该提醒已错过原定触发时间（" + formatLocal(due.scheduled_at) +
-							  "），请向用户说明这一点并致歉。";
-				LOG_INFO("提醒到期：id=" + std::to_string(due.id) + "，user_id=" +
-						 std::to_string(due.user_id));
-				std::string response = chatService.replyInCharacter(
-					due.user_id, prompt, "提醒", conversationIdOf(ConversationKind::Direct, due.user_id));
-				if (response.empty())
-				{
-					LOG_WARNING("提醒渲染失败，兜底直发原文：id=" + std::to_string(due.id));
-					response = "提醒（原定 " + formatLocal(due.scheduled_at) + "）：" + due.content;
-				}
-				sender.deliver(OutboundDelivery{
-					DirectMessageTarget{std::to_string(due.user_id)}, TextMessage{response},
-					std::nullopt, due.correlation_id});
-			});
-			// 途中出了异常就不会有回执，这里替它说明没送到，稍后重试
-			if (!handedOver)
-				guard.run("提醒放回重试", [&] { reminders.reportFailure(due); });
-		}
-
-		// 观察通道亲密度落库（T7）：内部节流，30s 间隔或累计 delta≥100 才真正写
-		guard.run("观察通道落库", [&] { perception.flushDue(nowSeconds()); });
-		// 群内容库 TTL 清理（T7b）：删除 24h 前的消息行（镜像+磁盘）；关闭时无库
-		if (groupContext != nullptr)
-			guard.run("群内容库清理", [&] { groupContext->prune(nowSeconds()); });
-		// 群资产库清理（ADR-019）：与群内容缓冲同规则——24h TTL + 每群 300 张，文件一并删
-		guard.run("群资产库清理", [&] { groupAssets.prune(nowSeconds(), 24 * 60 * 60, 300); });
-		// 模型调用明细清理：只清过了保留期的按次明细，按天累加的用量不动
-		if (loopNow >= nextModelCallPrune)
-		{
-			nextModelCallPrune = loopNow + kModelCallPruneSeconds;
-			guard.run("模型调用明细清理", [&] { modelUsage.pruneCalls(); });
-		}
-		// 群列表刷新（T7c）：OneBot 就绪后拉取，失败冷却重试；关闭时无服务
-		if (groupList != nullptr)
-			guard.run("群列表刷新", [&] { groupList->poll(static_cast<std::int64_t>(now)); });
-		// 话题会话 pump（意志层 v2）：硬后盖 + 保留期清扫 + lull 轮次触发
-		guard.run("话题会话检查", [&] { engagement.pump(nowSeconds()); });
-		// 回想（经历层 E3）：60s 节流，到期的群入队，模型调用在回想服务自己的线程上
-		guard.run("回想到期检查", [&] { reflection.pump(nowSeconds()); });
-
-		// 自检产出（ADR-043）：汇总器只产出事件，由这个边缘小函数变成出口的消息。
-		// alerts.enabled 关着时它不 collect——汇总器只累积样本，不推进报警/恢复状态，
-		// 重新打开后按窗口照常判定（该报的补报）
-		guard.run("自检产出", [&] {
-			health_alert_pump::pumpHealthAlerts(alerts.health, alerts.outbox,
-												*alerts.enabled.get(), loopNow);
-		});
-		// 出口统一发送：每轮一轮，不新开线程（去重、限额、合并、Persona 渲染都在这里）
-		guard.run("主动消息发送", [&] { alerts.outbox.flush(loopNow); });
-
-		sleepWhileRunning(running, std::chrono::seconds(3));
-	}
+	timer.run(running);
 	LOG_INFO("定时任务线程已退出");
 }
 
@@ -345,13 +254,16 @@ void workingThread(Message &messageClass, EventRouter &eventRouter,
 	messageClass.handleMessage(data, burstNote);
 }
 
-void resourceCleanup(std::atomic<bool> &running, KeyedTaskScheduler &messageWorkers,
+void resourceCleanup(std::atomic<bool> &running, WebSocketApiChannel &apiChannel,
+					 KeyedTaskScheduler &messageWorkers, KeyedTaskScheduler &renderWorkers,
 					 GlanceService &glanceService, MemoryService &memoryService,
 					 affect::ReflectionService &reflectionService,
 					 std::thread &timingThread, std::thread &transportThread,
 					 std::thread &panelThread)
 {
 	running.store(false);
+	// 正在等协议端答复的线程（消息执行器、定时线程）立即返回，不等满各自的时限
+	apiChannel.close();
 	LOG_INFO("正在停止消息执行器并等待活动任务退出...");
 	messageWorkers.shutdown();
 	LOG_INFO("消息执行器已退出");
@@ -373,6 +285,10 @@ void resourceCleanup(std::atomic<bool> &running, KeyedTaskScheduler &messageWork
 		LOG_INFO("正在等待定时任务线程退出...");
 		timingThread.join();
 	}
+	// 进行中的模型请求已随 running=false 取消；没轮到的提醒留在“发送中”，下次启动补发
+	LOG_INFO("正在等待渲染执行器退出...");
+	renderWorkers.shutdown();
+	LOG_INFO("渲染执行器已退出");
 	if (transportThread.joinable())
 	{
 		LOG_INFO("正在等待通信线程退出...");
@@ -828,6 +744,8 @@ int main(int argc, char **argv)
 	InboundMessageQueue inboundQueue;
 	OutboundMessageQueue outboundQueue;
 	QueuedMessageSender messageSender(outboundQueue);
+	// 先于出口与提醒信使构造、后于它们析构；resourceCleanup 里先收，之后不再有任务引用它们
+	KeyedTaskScheduler renderWorkers(renderExecution(), logTaskErrors("渲染任务"));
 	// 主动消息出口（ADR-043）：所有“主动找收件人（部署语义上是管理员）”的消息都投到这里。
 	// 声明在发送通道之后、回执扇出之前——出口要发消息（sender 先于它构造），
 	// 扇出挂它的回执指针（扇出先于它析构）。
@@ -866,7 +784,18 @@ int main(int argc, char **argv)
 			// 现在用她口吻渲染的来源只有每日早安；以后多了，按 request.sourceId 分开标
 			return chatService.replyInCharacter(managerId, request.prompt, "早安",
 												conversationIdOf(ConversationKind::Direct, managerId));
-		});
+		},
+		0,
+		[&renderWorkers](std::function<void()> task)
+		{ return renderWorkers.submit(kOutreachRenderLane, std::move(task)) == TaskSubmitResult::Accepted; });
+	ReminderCourier reminderCourier(
+		reminderService, renderWorkers, messageSender,
+		[&chatService](std::uint64_t userId, const std::string &prompt)
+		{
+			return chatService.replyInCharacter(userId, prompt, "提醒",
+												conversationIdOf(ConversationKind::Direct, userId));
+		},
+		running);
 	// 配置引用的周期自检（ADR-043）：记住上一轮报过失败的键，修好后报一次 ok
 	ConfigReferenceHealth configReferenceHealth(healthAggregator);
 	// 出站回执的健康上报：sent 算成功、failed 算临时故障、unknown 不算（拿不到回执不等于失败）
@@ -1104,24 +1033,7 @@ int main(int argc, char **argv)
 		settings.bot.managerId);
 	EventRouter eventRouter;
 	eventRouter.subscribe("request.friend", friendRequestNotifier);
-	KeyedTaskScheduler messageWorkers(
-		settings.messageExecution,
-		[](std::exception_ptr error)
-		{
-			try
-			{
-				if (error)
-					std::rethrow_exception(error);
-			}
-			catch (const std::exception &exception)
-			{
-				LOG_ERROR("消息处理任务异常：" + log_text::reasonOf(exception));
-			}
-			catch (...)
-			{
-				LOG_ERROR("消息处理任务发生未知异常");
-			}
-		});
+	KeyedTaskScheduler messageWorkers(settings.messageExecution, logTaskErrors("消息处理任务"));
 	// 话题会话任务提交（意志层 v2）：会话轮进群 lane（高位标志避免与
 	// user_id 撞车），同群串行、跨群并行，模型调用不阻塞 worker/polling 线程
 	{
@@ -1138,10 +1050,39 @@ int main(int argc, char **argv)
 		"，队列容量 " + std::to_string(settings.messageExecution.maxPendingMessages));
 	glanceService.start();
 	reflectionService.start();
-	const AlertsWiring alertsWiring{healthAggregator,       outbox,
-									configReferenceHealth, configStore,
-									models,               liveSettings.alerts};
-	std::thread timingThread(pollingThread, std::ref(chatService), std::ref(messageSender), std::ref(reminderService), std::ref(capabilityBroker), std::ref(perceptionChannel), groupContextStore.get(), groupListService.get(), std::ref(groupContextService), std::ref(engagementService), std::ref(groupImageAssets), std::ref(reflectionService), settings.bot.managerId, std::cref(alertsWiring), std::ref(modelUsageStore), std::cref(running));
+	// 定时线程（线程与等待时限见 tech-max 卷22）：按登记的顺序每 3 秒跑一遍，
+	// 要等模型的只交出去；直接等网络的只有能力探测与群列表刷新，各至多 5 秒、失败后冷却 60 秒
+	TimerLoop timer("定时线程");
+	timer.add("能力探测", [&](std::int64_t now) { capabilityBroker.poll(now); });
+	if (settings.bot.managerId != 0)
+		timer.add("每日早安", [&outbox, greeting = OncePerDay(daily_greeting::kHour, std::time(nullptr))](
+								  std::int64_t now) mutable
+			{
+				if (greeting.takeDue(static_cast<std::time_t>(now)))
+					outbox.post(OutreachNotice{daily_greeting::kOutreachSourceId, daily_greeting::kTopic,
+											   daily_greeting::kPrompt, {}});
+			});
+	timer.add("配置引用自检", [&](std::int64_t)
+		{ configReferenceHealth.poll(*configStore.current()->schema, models.modelNames()); },
+		kConfigReferenceCheckSeconds);
+	timer.add("到期提醒", [&](std::int64_t now) { reminderCourier.dispatchDue(now); });
+	timer.add("观察通道落库", [&](std::int64_t now) { perceptionChannel.flushDue(now); });
+	// 群里的原文与图片只留 24 小时，与观察通道现在开没开无关：关着启动时没有内容库，直接清磁盘上的
+	if (groupContextStore != nullptr)
+		timer.add("群内容库清理", [&](std::int64_t now) { groupContextStore->prune(now); });
+	else
+		timer.add("群内容库清理", [&](std::int64_t now) { pruneStoredGroupMessages(dbPath, now); },
+				  kStoredGroupMessagePruneSeconds);
+	timer.add("群资产库清理", [&](std::int64_t now) { groupImageAssets.prune(now, 24 * 60 * 60, 300); });
+	timer.add("模型调用明细清理", [&](std::int64_t) { modelUsageStore.pruneCalls(); },
+			  kModelCallPruneSeconds);
+	timer.add("群列表刷新", [&](std::int64_t now) { groupListService->poll(now); });
+	timer.add("话题会话检查", [&](std::int64_t now) { engagementService.pump(now); });
+	timer.add("回想到期检查", [&](std::int64_t now) { reflectionService.pump(now); });
+	timer.add("自检产出", [&](std::int64_t now)
+		{ health_alert_pump::pumpHealthAlerts(healthAggregator, outbox, *liveSettings.alerts.get(), now); });
+	timer.add("主动消息发送", [&](std::int64_t now) { outbox.flush(now); });
+	std::thread timingThread(pollingThread, std::ref(timer), std::cref(running));
 
 	std::thread transportThread;
 	switch (transportConfig.mode)
@@ -1243,8 +1184,8 @@ int main(int argc, char **argv)
 			LOG_INFO("退出时丢弃连发桶中尚未处理的私聊消息 " + std::to_string(dropped) + " 条");
 	}
 
-	resourceCleanup(running, messageWorkers, glanceService, memoryService, reflectionService,
-					timingThread, transportThread, panelThread);
+	resourceCleanup(running, webSocketApiChannel, messageWorkers, renderWorkers, glanceService,
+					memoryService, reflectionService, timingThread, transportThread, panelThread);
 	Log::getInstance().shutdown();
 
 	return 0;

@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <ctime>
 #include <deque>
+#include <functional>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <string>
@@ -26,6 +28,12 @@ OutreachDeliveryStatus mapReceiptStatus(const std::string &status)
     return OutreachDeliveryStatus::Unknown;
 }
 
+bool runInPlace(const std::function<void()> &task)
+{
+    task();
+    return true;
+}
+
 bool isTerminal(OutreachDeliveryStatus status)
 {
     return status == OutreachDeliveryStatus::Sent || status == OutreachDeliveryStatus::Failed;
@@ -34,11 +42,12 @@ bool isTerminal(OutreachDeliveryStatus status)
 
 OutreachOutbox::OutreachOutbox(const OutreachSourceRegistry &registry, MessageSenderPort &sender,
                                RecipientFn recipient, Renderer renderer,
-                               std::int64_t startedAtSeconds)
+                               std::int64_t startedAtSeconds, RenderExecutor renderExecutor)
     : registry_(registry), sender_(sender), recipient_(std::move(recipient)),
       renderer_(std::move(renderer)),
       startedAtSeconds_(startedAtSeconds != 0 ? startedAtSeconds
-                                             : static_cast<std::int64_t>(std::time(nullptr)))
+                                             : static_cast<std::int64_t>(std::time(nullptr))),
+      renderExecutor_(renderExecutor ? std::move(renderExecutor) : RenderExecutor(runInPlace))
 {
 }
 
@@ -144,6 +153,8 @@ void OutreachOutbox::flush(std::int64_t now)
 
     // 这一轮因为全局名额用满而没发出去的消息：收集起来，最后按入队序号放回队列最前面
     std::vector<QueuedNotice> deferred;
+    // 执行器这一轮收不下的 Persona 消息，同样放回队列
+    std::vector<QueuedNotice> unrendered;
     bool mergedHandled = false;
 
     // 合并批次：所有可合并的 System 消息合成一条，逐条换行，落在最早那条的位置上。
@@ -190,8 +201,7 @@ void OutreachOutbox::flush(std::int64_t now)
     };
 
     // 按入队顺序走：遇到第一条可合并消息就发出整个合并批次（或整批延后），
-    // 其余消息各自发送。Persona 先确认名额再渲染（渲染要调模型，不能白花一次调用）；
-    // 渲染失败时用兜底文字，兜底也为空则跳过本条并释放刚占的名额。
+    // 其余消息各自发送。Persona 先确认名额再渲染（渲染要调模型，不能白花一次调用）。
     for (std::size_t index = 0; index < ordered.size(); ++index)
     {
         QueuedNotice &queued = ordered[index];
@@ -202,7 +212,6 @@ void OutreachOutbox::flush(std::int64_t now)
             continue;
         }
 
-        bool reserved = false;
         if (queued.source.rateLimited)
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
@@ -211,46 +220,16 @@ void OutreachOutbox::flush(std::int64_t now)
                 deferred.push_back(std::move(queued));
                 continue;
             }
-            reserved = true;
         }
 
-        std::string text;
         if (queued.source.voice == OutreachVoice::Persona)
         {
-            if (renderer_)
-            {
-                try
-                {
-                    text = renderer_(OutreachRenderRequest{queued.notice.sourceId,
-                                                           queued.topicKey, queued.notice.text});
-                }
-                catch (...)
-                {
-                    LOG_WARNING("主动消息渲染抛出异常，按失败处理：source=" +
-                                queued.notice.sourceId + "，topic=" + queued.topicKey);
-                    text.clear();
-                }
-            }
-            if (text.empty())
-                text = queued.notice.fallbackText;
-            if (text.empty())
-            {
-                if (reserved)
-                {
-                    std::lock_guard<std::mutex> lock(stateMutex_);
-                    releaseRateSlotLocked();
-                }
-                LOG_WARNING("主动消息渲染失败且无兜底，跳过：source=" +
-                            queued.notice.sourceId + "，topic=" + queued.topicKey);
-                continue;
-            }
-        }
-        else
-        {
-            text = queued.notice.text;
+            if (!startPersona(queued, *recipient, now))
+                unrendered.push_back(std::move(queued));
+            continue;
         }
 
-        deliverText(text, queued.source.voice,
+        deliverText(queued.notice.text, OutreachVoice::System,
                     {OutreachRecordOrigin{queued.notice.sourceId, queued.topicKey}},
                     *recipient, now);
         markTopicSent(queued, now);
@@ -274,7 +253,55 @@ void OutreachOutbox::flush(std::int64_t now)
         else
             LOG_DEBUG("主动消息仍有 " + std::to_string(deferred.size()) + " 条在等全局名额");
     }
+    if (!unrendered.empty())
+        LOG_DEBUG("渲染执行器已满，" + std::to_string(unrendered.size()) + " 条主动消息下一轮再试");
+    deferred.insert(deferred.end(), std::make_move_iterator(unrendered.begin()),
+                    std::make_move_iterator(unrendered.end()));
     requeueFront(std::move(deferred));
+}
+
+bool OutreachOutbox::startPersona(const QueuedNotice &notice, const OutboundTarget &target,
+                                  std::int64_t now)
+{
+    // 交出去之前就开始算冷却：渲染要等模型，这期间同一主题再投进来不能又发一条
+    markTopicSent(notice, now);
+    if (renderExecutor_([this, notice, target, now] { renderAndDeliver(notice, target, now); }))
+        return true;
+    undoReservation(notice, now);
+    return false;
+}
+
+void OutreachOutbox::renderAndDeliver(const QueuedNotice &notice, const OutboundTarget &target,
+                                      std::int64_t now)
+{
+    const std::string text = renderText(notice.notice, notice.topicKey);
+    if (text.empty())
+    {
+        undoReservation(notice, now);
+        LOG_WARNING("主动消息渲染失败且无兜底，跳过：source=" + notice.notice.sourceId +
+                    "，topic=" + notice.topicKey);
+        return;
+    }
+    deliverText(text, OutreachVoice::Persona,
+                {OutreachRecordOrigin{notice.notice.sourceId, notice.topicKey}}, target, now);
+}
+
+std::string OutreachOutbox::renderText(const OutreachNotice &notice, const std::string &topicKey) const
+{
+    std::string text;
+    if (renderer_)
+    {
+        try
+        {
+            text = renderer_(OutreachRenderRequest{notice.sourceId, topicKey, notice.text});
+        }
+        catch (...)
+        {
+            LOG_WARNING("主动消息渲染抛出异常，按失败处理：source=" + notice.sourceId +
+                        "，topic=" + topicKey);
+        }
+    }
+    return text.empty() ? notice.fallbackText : text;
 }
 
 std::vector<OutreachRecord> OutreachOutbox::recent(std::size_t n) const
@@ -329,10 +356,18 @@ bool OutreachOutbox::reserveRateSlotLocked(std::int64_t now)
     return true;
 }
 
-void OutreachOutbox::releaseRateSlotLocked()
+void OutreachOutbox::undoReservation(const QueuedNotice &notice, std::int64_t now)
 {
-    if (!rateSentAt_.empty())
-        rateSentAt_.pop_back();
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    if (notice.source.rateLimited)
+    {
+        const auto slot = std::find(rateSentAt_.begin(), rateSentAt_.end(), now);
+        if (slot != rateSentAt_.end())
+            rateSentAt_.erase(slot);
+    }
+    const auto cooldown = lastSentAt_.find(TopicKey{notice.notice.sourceId, notice.topicKey});
+    if (cooldown != lastSentAt_.end() && cooldown->second.lastSentAt == now)
+        lastSentAt_.erase(cooldown);
 }
 
 void OutreachOutbox::pruneCooldownsLocked(std::int64_t now)

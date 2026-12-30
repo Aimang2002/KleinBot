@@ -228,3 +228,22 @@ TEST(WebSocketApiChannelTest, PendingCapRejectsNewCallersImmediately)
     for (auto &caller : callers)
         EXPECT_TRUE(caller.get().networkError);
 }
+
+// 程序退出：在等的立即返回，之后再调用也不等
+TEST(WebSocketApiChannelTest, CloseReleasesWaitersAndRejectsLaterCalls)
+{
+    WebSocketApiChannel channel;
+    auto waiting = std::async(std::launch::async, [&] {
+        return channel.call("get_group_list", nlohmann::json::object(), std::chrono::seconds(30));
+    });
+    OneBotAction action;
+    while (!channel.tryPopAction(action))
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+    const auto before = std::chrono::steady_clock::now();
+    channel.close();
+    EXPECT_TRUE(waiting.get().networkError);
+    EXPECT_TRUE(channel.call("get_group_list", nlohmann::json::object(), std::chrono::seconds(30)).networkError);
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(2));
+    EXPECT_FALSE(channel.tryPopAction(action));
+}

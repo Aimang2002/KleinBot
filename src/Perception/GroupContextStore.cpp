@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
 #include <utility>
 
 namespace
@@ -26,6 +29,20 @@ void deleteBeforeSeq(sqlite3 *db, std::uint64_t groupId, std::int64_t seq)
         sqlite3_step(statement);
         sqlite3_finalize(statement);
     }
+}
+
+// 只看磁盘上的时间，不管内存里有没有这一行
+void deleteBefore(sqlite3 *db, std::int64_t horizon)
+{
+    const std::string sql = "DELETE FROM group_messages WHERE ts<" + std::to_string(horizon) + ";";
+    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK)
+        throw std::runtime_error("过期的群消息没删成：" + std::string(sqlite3_errmsg(db)));
+}
+
+bool hasGroupMessages(sqlite3 *db)
+{
+    return sqlite3_table_column_metadata(db, nullptr, "group_messages", nullptr, nullptr, nullptr,
+                                         nullptr, nullptr, nullptr) == SQLITE_OK;
 }
 }
 
@@ -297,31 +314,31 @@ std::optional<std::string> GroupContextStore::findText(std::uint64_t groupId,
 
 void GroupContextStore::prune(std::int64_t now)
 {
-    // TTL：库级一次删除 + 镜像同步收缩。条数淘汰已在 append 内逐群处理
+    // 条数上限已在 append 内逐群处理，这里只管时间
     const std::int64_t horizon = now - kTtlSeconds;
+    if (db != nullptr)
+        deleteBefore(db, horizon);
 
-    std::vector<std::pair<std::uint64_t, std::int64_t>> evictions;
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        for (auto &[groupId, mirror] : mirrors)
-        {
-            while (!mirror.empty() && mirror.front().timestamp < horizon)
-            {
-                evictions.emplace_back(groupId, mirror.front().seq);
-                mirror.pop_front();
-            }
-        }
-    }
-    if (db == nullptr || evictions.empty())
+    std::lock_guard<std::mutex> lock(mutex);
+    for (auto &[groupId, mirror] : mirrors)
+        mirror.erase(std::remove_if(mirror.begin(), mirror.end(),
+                                    [horizon](const GroupMessageRecord &record)
+                                    { return record.timestamp < horizon; }),
+                     mirror.end());
+}
+
+void pruneStoredGroupMessages(const std::string &dbPath, std::int64_t now)
+{
+    sqlite3 *opened = nullptr;
+    const int result = sqlite3_open_v2(dbPath.c_str(), &opened, SQLITE_OPEN_READWRITE, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(opened, sqlite3_close);
+    if (result == SQLITE_CANTOPEN && !std::filesystem::exists(dbPath))
         return;
-
-    // 按群归并成区间边界：删除每群被逐出的最大 seq 之前（append 的条数淘汰
-    // 保证 seq 严格时间序，区间删除等价且语句数 = 群数）
-    std::map<std::uint64_t, std::int64_t> boundary;
-    for (const auto &[groupId, seq] : evictions)
-        boundary[groupId] = std::max(boundary[groupId], seq);
-    for (const auto &[groupId, seq] : boundary)
-        deleteBeforeSeq(db, groupId, seq + 1);
+    if (result != SQLITE_OK)
+        throw std::runtime_error("打不开群内容库：" + std::string(sqlite3_errstr(result)));
+    sqlite3_busy_timeout(db.get(), 5000);
+    if (hasGroupMessages(db.get()))
+        deleteBefore(db.get(), now - kTtlSeconds);
 }
 
 std::vector<GroupMessageRecord> GroupContextStore::snapshot(std::uint64_t groupId) const

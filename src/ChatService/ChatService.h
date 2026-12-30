@@ -102,8 +102,9 @@ public:
                       int64_t sourceId);
     // 人格化单轮回应（T6）：与 reply() 相同的人格装配（用户人格 / soul 兜底 + 服务契约），
     // 但单轮、不带工具、不写会话不入长期记忆——戳一戳、欢迎、提醒转达等被动场景不值得进记忆。
-    // 失败返回空串，调用方决定降级，绝不把错误文案当回复发给用户
+    // 失败（含超过 kInCharacterTimeoutMs）返回空串，调用方决定降级，绝不把错误文案当回复发给用户
     // usageLabel、conversationId（下同）：用途标签与会话标识，同 reply() 的 usageLabel 与 scope.id
+    static constexpr long kInCharacterTimeoutMs = 60000; // 到点还没写好，直发原文比继续等有用
     std::string replyInCharacter(uint64_t user_id, const std::string &prompt,
                                  const std::string &usageLabel = {},
                                  const std::string &conversationId = {});

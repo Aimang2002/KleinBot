@@ -31,7 +31,8 @@
 //
 // 线程模型：
 //   - post() 可从任意线程调用，只入队（队列有上限，满了丢最旧并告警）；
-//   - flush(now) 由外部周期调用（一个线程），渲染与发送都发生在这个调用线程；
+//   - flush(now) 由外部周期调用（一个线程）：System 消息在这个线程上发出；Persona 的渲染要等模型，
+//     连同之后的发送交给构造时注入的 RenderExecutor，flush 不等它，别的消息不会排在模型后面；
 //   - onReceipt() 由传输线程调用，只碰记录表，不渲染、不做 IO；
 //   - recent() 只读记录副本。
 //
@@ -52,6 +53,9 @@ public:
     using RecipientFn = std::function<std::optional<OutboundTarget>()>;
     // Persona 渲染函数：入参是渲染请求，返回最终文字；返回空表示生成失败。
     using Renderer = std::function<std::string(const OutreachRenderRequest &request)>;
+    // 替出口跑一件渲染任务：收下返回 true；返回 false = 现在收不下，消息留在队列里下一轮再试。
+    // 任务引用出口，执行器要在出口析构之前停下。为空 = 在 flush 的线程上当场跑
+    using RenderExecutor = std::function<bool(std::function<void()> task)>;
 
     static constexpr std::size_t kMaxQueuedNotices = 64;
     static constexpr std::size_t kMaxRecords = 50;
@@ -64,7 +68,7 @@ public:
     // 0 = 用构造时的系统时钟。测试传固定值即可得到稳定 id。
     OutreachOutbox(const OutreachSourceRegistry &registry, MessageSenderPort &sender,
                    RecipientFn recipient, Renderer renderer = {},
-                   std::int64_t startedAtSeconds = 0);
+                   std::int64_t startedAtSeconds = 0, RenderExecutor renderExecutor = {});
 
     OutreachOutbox(const OutreachOutbox &) = delete;
     OutreachOutbox &operator=(const OutreachOutbox &) = delete;
@@ -73,7 +77,7 @@ public:
     // 未注册来源被拒绝并记 WARNING；返回是否入队。队列满时丢最旧的一条并记 WARNING。
     bool post(OutreachNotice notice);
 
-    // 处理当前队列：去重 → 全局限额 → 合并 → 渲染 Persona → 经 MessageSenderPort 发出。
+    // 处理当前队列：去重 → 全局限额 → 合并 → 经 MessageSenderPort 发出（Persona 先交出去渲染）。
     // now 由调用方给出（秒），本轮所有判断与记录都用它；不得与 post 并行执行多个 flush。
     // 超出全局每小时上限的消息不丢弃：按原投递顺序留在队列最前面，下一个名额出现时再发。
     // 合并批次出现在它最早那条消息的位置上，因此单条消息与合并批次之间的先后也按投递顺序。
@@ -107,12 +111,19 @@ private:
 
     // 调用前必须持有 stateMutex_。清理一小时前的计数，再尝试占一个全局名额。
     bool reserveRateSlotLocked(std::int64_t now);
-    // 调用前必须持有 stateMutex_：释放最近一次占用的名额（渲染失败时用）。
-    void releaseRateSlotLocked();
     // 调用前必须持有 stateMutex_：清掉已过冷却期的去重条目。
     void pruneCooldownsLocked(std::int64_t now);
 
     void markTopicSent(const QueuedNotice &notice, std::int64_t now);
+    // 这条到底没发出去：退还它在 now 时刻占的每小时名额与冷却
+    void undoReservation(const QueuedNotice &notice, std::int64_t now);
+
+    // 交给执行器渲染并发送；执行器收不下时返回假，占的名额与冷却都已退还
+    bool startPersona(const QueuedNotice &notice, const OutboundTarget &target, std::int64_t now);
+    // 在执行器上跑
+    void renderAndDeliver(const QueuedNotice &notice, const OutboundTarget &target, std::int64_t now);
+    // 生成失败或抛异常时用兜底文字；兜底也没有则为空
+    std::string renderText(const OutreachNotice &notice, const std::string &topicKey) const;
     // 把这一轮没发出去的消息按入队序号放回队列最前面（保持原顺序），并守住队列上限。
     void requeueFront(std::vector<QueuedNotice> deferred);
 
@@ -128,6 +139,7 @@ private:
     const RecipientFn recipient_;
     const Renderer renderer_;
     const std::int64_t startedAtSeconds_;
+    const RenderExecutor renderExecutor_;
 
     mutable std::mutex queueMutex_;
     std::deque<QueuedNotice> queue_;

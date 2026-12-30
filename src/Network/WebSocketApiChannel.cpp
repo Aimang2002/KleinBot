@@ -14,6 +14,12 @@ OneBotApiResult WebSocketApiChannel::call(const std::string &action, nlohmann::j
     std::int64_t echo = 0;
     {
         std::lock_guard<std::mutex> lock(mutex);
+        if (closed)
+        {
+            OneBotApiResult rejected;
+            rejected.networkError = true;
+            return rejected;
+        }
         if (pending.size() >= maxPending)
         {
             LOG_WARNING("OneBot API 未决调用已达上限 " + std::to_string(maxPending) +
@@ -87,4 +93,13 @@ void WebSocketApiChannel::failAll(const std::string &reason)
     LOG_WARNING("OneBot API 通道：" + reason + "，已按失败兑现 " +
                 std::to_string(pending.size()) + " 个未决调用");
     pending.clear();
+}
+
+void WebSocketApiChannel::close()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        closed = true;
+    }
+    failAll("程序正在退出");
 }

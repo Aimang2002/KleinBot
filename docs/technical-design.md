@@ -227,6 +227,7 @@ flowchart TD
     GLANCE[GlanceService线程]
     REFLECT[ReflectionService线程]
     TIMER[pollingThread]
+    RENDER[渲染执行器]
     FORWARD[服务器模式WebSocket线程]
     REVERSE[客户端模式WebSocket线程]
     LOG[日志线程]
@@ -236,6 +237,7 @@ flowchart TD
     MAIN --> GLANCE
     MAIN --> REFLECT
     MAIN --> TIMER
+    MAIN --> RENDER
     MAIN --> FORWARD
     MAIN --> REVERSE
     MAIN --> LOG
@@ -244,7 +246,8 @@ flowchart TD
     GLANCE -.完成后.-> MEMORY
     MEMORY -.完成后.-> REFLECT
     REFLECT -.完成后.-> TIMER
-    TIMER -.完成后.-> FORWARD
+    TIMER -.完成后.-> RENDER
+    RENDER -.完成后.-> FORWARD
     FORWARD -.完成后.-> REVERSE
     REVERSE -.完成后.-> LOG
 ```
@@ -349,7 +352,7 @@ flowchart TB
 这个架构不是完全纯粹的六边形架构，而是渐进式重构后的折中结果：
 
 - OneBot 原始报文由 `OneBotEventDecoder` 在边缘转换为 `InboundMessage`，业务队列不再保存协议 JSON；
-- `ReminderService + pollingThread` 是第二个入站驱动源，它直接调用 `ChatService`，不经过 `Message`；
+- `ReminderService + pollingThread` 是第二个入站驱动源，它经渲染执行器直接调用 `ChatService`，不经过 `Message`；
 - `Dock` 位于核心边界，负责依据 `api_standard` 选择 `LLMPort` 实现；它不是某个供应商适配器；
 - `QueuedMessageSender` 通过 `MessageSenderPort` 接收语义消息，出站队列不包含 OneBot、Milky 或 Satori 报文；
 - `OneBotMessageEncoder` 位于协议边缘，当前客户端模式 WebSocket 在出队后才构造 OneBot action；
@@ -422,9 +425,9 @@ flowchart TB
 | `Action` 实例 | `main` 栈对象 | Command 与 ActionTool 持引用 | Command、Tool 和 Message 析构前不可析构 |
 | `CommandRegistry` | `main` 栈对象 | Message 持引用 | Message 析构前不可析构 |
 | `Voice` | `main` 栈对象 | Message 持引用 | Message 析构前不可析构 |
-| `ChatService` | `main` 栈对象 | Message 和定时线程持引用 | 定时线程、消息线程退出前不可析构 |
+| `ChatService` | `main` 栈对象 | Message 持引用；渲染执行器上的任务经组合根的函数调用 | 渲染执行器、消息线程退出前不可析构 |
 | `OutboundMessageQueue` | `main` 栈对象 | QueuedMessageSender 写入，活动传输消费 | sender 和传输线程退出前不可析构 |
-| `QueuedMessageSender` | `main` 栈对象 | Message 和定时线程经端口引用 | 所有发送调用结束前不可析构 |
+| `QueuedMessageSender` | `main` 栈对象 | Message、定时线程和渲染执行器经端口引用 | 所有发送调用结束前不可析构 |
 | `OneBotMessageEncoder` | `main` 栈对象 | 当前客户端模式 WebSocket 持只读引用 | 使用它的传输线程退出前不可析构 |
 | `Message` | `main` 栈对象 | 工作任务捕获引用 | 消息执行器活动任务退出前不可析构 |
 
@@ -539,6 +542,7 @@ flowchart TB
 | [ADR-052](adr/ADR-052.md) | 别人在群里打听一个人，她只拿得到这个人愿意让别人知道的 |
 | [ADR-053](adr/ADR-053.md) | 撤回只带走被撤回的轮次，同一批里的其余轮次重新提取 |
 | [ADR-054](adr/ADR-054.md) | 一项事实只有一个身份；说得更晚的算现在的，忘掉的不会被旧话写回来 |
+| [ADR-055](adr/ADR-055.md) | 定时线程不等模型，要等的交给有上限的执行器 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -546,7 +550,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
 所有“主动找管理员”的消息走同一个出口，由出口决定发不发、何时发、怎么合并、记下发了什么；各自检来源只把“这次成功还是失败”报给汇总器，由汇总器按来源自己的敏感度档案判断何时报警、何时报恢复。两者都是通用机制，具体来源只出现在组合根的注册处：出口注册 `OutreachSource`（`health`、`friend_request`、`daily_greeting`），汇总器注册 `HealthProfile`（`model`、`config`、`outbound`）。
 
-- **出口**（`src/Outreach/`）：`post(OutreachNotice)` 可从任意线程入队（队列 64，满了丢最旧，每条带入队序号）；`flush(now)` 由轮询线程每轮调用，依次做按 (来源, 主题) 的冷却去重（表每次清理过期条目、条目上限 256）、全局每小时上限（6 条，只约束声明为计入上限的来源）、把同一轮可合并的 System 消息合成一条（落在它最早那条消息的位置上）、Persona 渲染（注入的 `std::function<std::string(const OutreachRenderRequest &)>`，出口不认识 `ChatService`）后经 `MessageSenderPort` 私聊发出。超出每小时上限的消息**不丢弃**：按入队序号排序后留在队列最前面，下一个名额出现时按原投递顺序再发；Persona 先占名额再渲染，渲染失败且无兜底时释放名额。每条带唯一 `correlation_id`（`outreach-<启动时刻秒>-<序号>`，跨进程不撞号），并在 50 条的环形缓冲里留一条 `OutreachRecord`（口吻、实际发出的文字、时刻、送达状态、消息 ID 原样、全部出处 `origins`；不设单值 sourceId/topic，避免只看第一条）；出口实现 `DeliveryReceiptSink`，按 `correlation_id` 回填状态与消息 ID，陌生的键忽略。
+- **出口**（`src/Outreach/`）：`post(OutreachNotice)` 可从任意线程入队（队列 64，满了丢最旧，每条带入队序号）；`flush(now)` 由轮询线程每轮调用，依次做按 (来源, 主题) 的冷却去重（表每次清理过期条目、条目上限 256）、全局每小时上限（6 条，只约束声明为计入上限的来源）、把同一轮可合并的 System 消息合成一条（落在它最早那条消息的位置上），System 消息当场经 `MessageSenderPort` 私聊发出；Persona 消息的渲染（注入的 `std::function<std::string(const OutreachRenderRequest &)>`，出口不认识 `ChatService`）与随后的发送交给注入的 `RenderExecutor`，`flush` 不等它，报警不会排在模型后面（ADR-055）。超出每小时上限的消息**不丢弃**：按入队序号排序后留在队列最前面，下一个名额出现时按原投递顺序再发；Persona 先占名额与冷却再交出去渲染，渲染失败且无兜底时、或执行器收不下时都退还，后一种消息留在队列里下一轮再试。每条带唯一 `correlation_id`（`outreach-<启动时刻秒>-<序号>`，跨进程不撞号），并在 50 条的环形缓冲里留一条 `OutreachRecord`（口吻、实际发出的文字、时刻、送达状态、消息 ID 原样、全部出处 `origins`；不设单值 sourceId/topic，避免只看第一条）；出口实现 `DeliveryReceiptSink`，按 `correlation_id` 回填状态与消息 ID，陌生的键忽略。
 - **汇总器**（`src/Health/`）：`report(HealthSignal)` 线程安全、摊还 O(1)，按 `(来源, 对象)` 维护滑动窗口（每对象样本上限 256）；`collect(now)` 返回本轮新的报警/恢复事件，`format(event)` 写成带【自检】前缀的中文消息。失败分两档：`NeedsAttention`（要人处理）与 `Transient`（可能自己恢复），阈值（窗口、次数、比例、持续时间、恢复所需连续成功数与安静期、短中断阈值、同类冷却及其翻倍上限）全部来自注册的档案，核心不写死任何来源的数值。**两档各有独立状态**：连续成功、最近一次失败、本轮故障的首次失败（持续故障期间保持这次故障真正的开始时刻、跨窗口累计，只在窗口内已无本类失败或恢复之后清空；持续时长与“首次失败”都按它算，不依赖可能被挤出的样本，缺失时兜底成“现在”）、是否在报警、冷却与翻倍计数都分开；另一类失败不打断这一类的恢复，两类都在报警时各自报恢复（消息写明是哪一类）。恢复要求这一类连续成功 **且** 距这一类最近一次失败已过安静期；恢复不重置这一类的冷却，只有报出这一类的恢复消息才把翻倍计数归零。跟踪对象上限 64，超出时优先淘汰未在报警中的对象。detail 截断到 200 字并抹掉 `sk-` 开头、`Bearer` 后与 ≥32 位字母数字的疑似密钥。
 - **端口**：`Port/HealthReporter.h` 定义 `HealthReporter`、`HealthSignal`、`HealthSeverity` 与空对象 `NullHealthReporter`；`Dock`、回执适配器与配置自检只包含这个端口，`HealthAggregator` 实现它。
 - **接线**：`Dock` 每次模型调用结束上报（-1、401/402/403/404 为 `NeedsAttention`，其余失败为 `Transient`，用户取消与调用方自设短超时的到点掐断不上报）；`ReceiptHealthSink` 把回执的 sent/failed 上报（unknown 不算失败）；`ConfigReferenceHealth` 每 5 分钟（启动后立刻一次）对照注册表，只报失败键与“上一轮失败、这一轮好了”的键。轮询线程每轮调 `health_alert_pump::pumpHealthAlerts`（内部 `collect` → `post`）再 `outbox.flush`，不新开线程。好友申请与每日早安也走这个出口（去重与渲染都由出口负责）。各边缘导出自己的 sourceId 常量，组合根只引用常量。
@@ -576,7 +580,8 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 | --- | --- | --- |
 | 主线程 | 轮询 `InboundMessageQueue`、提交消息任务、监测退出信号 | 设置 `running=false` |
 | 消息执行器 Worker | 按 `user_id` 串行执行长度检查、过滤、命令和模型处理 | `running=false` 先取消活动模型/语音 HTTP 请求；`KeyedTaskScheduler::shutdown()` 拒绝新任务、丢弃尚未开始的任务并等待活动任务退出 |
-| 定时任务线程 | 每 3 秒检查提醒、把每日早安投进主动消息出口，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道落库（`PerceptionChannel::flushDue`，内部 30s 或累计 delta≥100 才真正写）；每 5 分钟（启动后立刻一次）做一次配置引用自检；每轮末尾 `HealthAggregator::collect` → 投进出口 → `OutreachOutbox::flush`，主动消息的渲染与发送都在这条线程上（ADR-043） | `running=false` 后退出 |
+| 定时任务线程 | `utils/TimerLoop` 每 3 秒按登记的顺序跑一遍各步，只判断到点没有，不等模型（ADR-055）：把到期提醒交给渲染执行器、把每日早安投进主动消息出口，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道落库（`PerceptionChannel::flushDue`，内部 30s 或累计 delta≥100 才真正写）；每 5 分钟（启动后立刻一次）做一次配置引用自检；每轮末尾 `HealthAggregator::collect` → 投进出口 → `OutreachOutbox::flush`，不经模型的主动消息在这条线程上发出（ADR-043）。会等网络的只有能力探测与群列表刷新，各至多 5 秒，失败后冷却 60 秒 | `running=false` 后退出；正在等协议端答复的由 `WebSocketApiChannel::close()`（HTTP 模式由 curl 取消）立即放开 |
+| 渲染执行器 | 第二个 `KeyedTaskScheduler`，平时 1 条线程、至多 4 条，至多 64 件：用她的口吻写到期提醒（按收件人分 lane）与早安并投递，每次模型请求至多 60 秒 | 定时线程退出后 `shutdown()`；进行中的请求随 `running=false` 取消，没送出去的提醒留在“发送中”，下次启动补发 |
 | 活动通信线程 | 按 `communication.active_transport` 运行服务器模式 WS、客户端模式 WS 或 HTTP 组合模式；WS 模式下每秒清扫未兑现的业务投递回执（R0.2，60s 未兑现记 unknown）；服务器模式每次连接前短暂开一个域名解析线程，停止时不等它（系统的解析函数没法中断，#40） | `running=false`，取消 socket/curl 并 join；HTTP 模式内部含 API sender 子线程 |
 | 配置面板线程 | `webui.enabled` 时运行嵌入式 HTTP 服务器（cpp-httplib），提供配置读写接口 | 看门狗观察到 `running=false` 后调用 `Server::stop()` 使 `listen()` 返回，主清理流程 join |
 | 群聊瞥视线程（R1.1） | 观察通道启动时开着（群内容库已建）且组合根设置了视觉 seam 时由 `GlanceService::start()` 启动（2026-11-15 L2.b 起与 `glance.enabled` 无关，视觉 seam 无条件设置；`glance.enabled` 与视觉就绪在每张图入队时判断）：消费观察路径入队的群图片，按每群每分钟预算与字节去重调用视觉模型，把一行描述写回群缓冲占位符 | `GlanceService::shutdown()`：丢弃 pending（不写标记），进行中的视觉 HTTP 随 `running=false` 取消，返回后不写回 |
@@ -588,15 +593,16 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
 当前实现的顺序是：
 
-1. 设置 `running=false`，阻止新任务继续进入主循环；
+1. 设置 `running=false`，阻止新任务继续进入主循环；关闭 `WebSocketApiChannel`，正在等协议端答复的线程立即返回；
 2. 关闭消息执行器并等待已提交任务完成；
 3. 关闭群聊瞥视服务（R1.1），丢弃尚未处理的瞥视任务（不写"未看"标记）并等待 worker；
 4. 关闭长期记忆服务，丢弃尚未处理的 pending batch 并等待 worker；
 5. 关闭回想服务（ADR-030），丢弃排队的群并等待回想线程；
 6. 等待定时任务线程；
-7. 等待唯一活动通信线程；
-8. 等待配置面板线程（仅 `webui.enabled` 时存在）；
-9. 调用日志单例的 `shutdown()`，刷新并关闭日志线程。
+7. 关闭渲染执行器，丢弃没轮到的任务并等待进行中的（对应的提醒留在“发送中”，下次启动补发）；
+8. 等待唯一活动通信线程；
+9. 等待配置面板线程（仅 `webui.enabled` 时存在）；
+10. 调用日志单例的 `shutdown()`，刷新并关闭日志线程。
 
 消息执行器必须先于长期记忆服务与群聊瞥视服务退出，因为活动聊天任务可能在完成回复后调用 `MemoryService::enqueueTurn()`，观察路径会调用 `GlanceService::enqueue()`。`Dock` 内的 OpenAI、Anthropic 适配器和 `Voice` 都观察同一个进程 `running` 状态；外部请求使用 300 秒连接超时、300 秒单次请求超时和 libcurl progress callback，收到停止信号后主动返回 `CURLE_ABORTED_BY_CALLBACK`。取消状态会继续传递到模型响应、图像工具和 ChatService，停止路径不会解析空响应或继续工具调用。SQLite 对象由栈对象析构顺序最终释放，日志在所有主要线程完成后再关闭。
 
@@ -855,7 +861,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 
 ### 8.2 无状态聊天
 
-`replyInCharacter`（v2.4.1 T6，替代旧硬编码"你是人工助手"的 `replyOneShot`）与普通聊天共用 `UserSessionService::buildChatRequest` 的人格装配（用户人格 / soul 兜底 + 服务契约），但历史只保留本次 prompt 这一条 user 消息、不带工具、不写会话不入长期记忆；system_prompt 追加"自然回应场景"输出约束。失败返回空串，由调用方决定降级（静默跳过或兜底文案），绝不把错误文案当回复发出。被动事件回应（`src/Event/` 的 handler）与定时任务（早安、提醒转达）使用该路径，避免定时/事件消息污染用户会话。
+`replyInCharacter`（v2.4.1 T6，替代旧硬编码"你是人工助手"的 `replyOneShot`）与普通聊天共用 `UserSessionService::buildChatRequest` 的人格装配（用户人格 / soul 兜底 + 服务契约），但历史只保留本次 prompt 这一条 user 消息、不带工具、不写会话不入长期记忆；system_prompt 追加"自然回应场景"输出约束。每次请求至多等 60 秒（`kInCharacterTimeoutMs`），到点中断。失败返回空串，由调用方决定降级（静默跳过或兜底文案），绝不把错误文案当回复发出。被动事件回应（`src/Event/` 的 handler）与定时任务（早安、提醒转达）使用该路径，避免定时/事件消息污染用户会话。
 
 上下文模式对所有用户开放（2026-09-19 缺陷修正）：每条用户消息都增量写入用户会话（内存镜像 + SQLite 同步落盘），助手回复落库后进入长期记忆提取队列，`ChatService::reply` 不再有单轮分支。此前行为以管理员身份为唯一门槛（v2.4.0 起无开关，`features.accessibility_chat` 已随 `features` 配置段移除、残留键按顶层未知字段仅告警忽略），非管理员始终单轮、不写会话不入长期记忆，定性为缺陷予以移除。"新朋友第一句话"情境注记改由 `takeFirstContact`（进程内首次）加 `hasChatHistory`（无历史会话）共同判定，把重启后的老朋友排除在自我介绍注记之外。被动场景（戳一戳、提醒转达等）仍走 `replyInCharacter` 单轮路径，不写会话不入记忆。
 
@@ -977,11 +983,11 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 群消息不参与入站连发合并（R2.2，2026-11-08 只做私聊）：群 @ 路径每条有自己的决策记录与回执，合并留到 `affect.enforce` 之后再议。
 
-观察通道（`src/Perception/`）覆盖被观察群的计数积累与**内容级话题跟进**。**总开关与监控群集是运行时状态，唯一真值来源是数据库**（`perception_meta.feature_enabled` 与 `monitored_groups` 表，项目规则 2026-09-15；`monitored_groups` 与协议端群列表缓存 `group_cache` 分开存，刷新只重写缓存，#37）——配置体系没有 perception 节，面板改动直接落库并即时生效、无需重启。门控为"总开关 + 该群监控中 + 群聊消息"三重，私聊与非监控群一律 no-op；组合根只在总开关开启时构造各 Store（关闭时不动用户数据库），而状态服务 `GroupListService` 恒构造（面板选择器与开关在关闭时也要可用）。挂在四条线程上：`workingThread` 全量群消息入内容库（超长刷屏分支除外）并喂话题会话；`pollingThread` 每 3 秒做亲密度 flush、内容库 TTL 清理与会话 pump；`Message::dispatch` 把她的群出站入库；话题会话轮任务经 `KeyedTaskScheduler` 按**群 lane**（user_id 高位标志位）在 worker 内执行。
+观察通道（`src/Perception/`）覆盖被观察群的计数积累与**内容级话题跟进**。**总开关与监控群集是运行时状态，唯一真值来源是数据库**（`perception_meta.feature_enabled` 与 `monitored_groups` 表，项目规则 2026-09-15；`monitored_groups` 与协议端群列表缓存 `group_cache` 分开存，刷新只重写缓存，#37）——配置体系没有 perception 节，面板改动直接落库并即时生效、无需重启。门控为"总开关 + 该群监控中 + 群聊消息"三重，私聊与非监控群一律 no-op；组合根只在总开关开启时构造各 Store（关闭时不建表、不读内容，只按时间清掉以前存下、过了 24 小时的群消息，#48），而状态服务 `GroupListService` 恒构造（面板选择器与开关在关闭时也要可用）。挂在四条线程上：`workingThread` 全量群消息入内容库（超长刷屏分支除外）并喂话题会话；`pollingThread` 每 3 秒做亲密度 flush、内容库 TTL 清理与会话 pump；`Message::dispatch` 把她的群出站入库；话题会话轮任务经 `KeyedTaskScheduler` 按**群 lane**（user_id 高位标志位）在 worker 内执行。
 
 四条数据链路：
 
-- **group_messages 内容短时缓冲（T7b，D7 修订）**：白名单群消息原文（含她的出站，占位符标记图片/语音）存 `GroupContextStore`——内存 deque 镜像为读路径（零 SQL），write-through 落 `group_messages` 表供重启重建；双上限**每群 300 条 / 24 小时 TTL**（项目规则），行含原始 QQ、昵称快照、`mentions_bot`/`is_self` 标记、原始 message_id 与被引用 id（回复链解析）。
+- **group_messages 内容短时缓冲（T7b，D7 修订）**：白名单群消息原文（含她的出站，占位符标记图片/语音）存 `GroupContextStore`——内存 deque 镜像为读路径（零 SQL），write-through 落 `group_messages` 表供重启重建；双上限**每群 300 条 / 24 小时 TTL**（项目规则）；TTL 以磁盘上的时间为准，先删磁盘再动镜像，没删成就都留着、下一轮再试，与观察通道开没开无关（#48）。行含原始 QQ、昵称快照、`mentions_bot`/`is_self` 标记、原始 message_id 与被引用 id（回复链解析）。
 - **topic_heat（纯内存）**：每群 2 小时/500 条滑窗 n-gram 热度（`utils/TextTokenize` 共享工具，停用词过滤），`hotTopics` 供检索，重启丢失可接受。
 - **话题注入（消费端分层）**：被 @ 时 `GroupContextService::assemble` 以触发句为查询复用长期记忆的 `buildRecallQueryPlan`/`scoreRecallText` 对群消息打分 ×新近衰减取 top24，必选集=水位线 5 条+信箱 3 条（@她/提名字）+她的近期出站 2 条+回复链一跳——并行话题与他人反驳由此天然入选，无预分割；材料 ≤2500 字直灌原文块，超出走 `buildOnce` 摘要（不可信数据契约），失败退截断原文。每行经 `Perception/GroupLineFormat`（与会话轮材料同一个格式化点，ADR-026），引用回复时画出回复的是谁的哪句（`[15:51] 阿青（回复 你：「…」）: 也是`），回复索引按全部缓冲构建，被回复的那条没入选也照样画出。注记只附在**请求副本**的当前用户消息尾部（数据注记不进 system，管理员前缀缓存逐字稳定；2026-10-25 起不写会话历史/数据库，不参与自动召回与长期记忆提取）；内容层空选时退回关键词热点注记。
 - **affinity（SQLite 计数）**：`(user_id, group_id) → {observed, interaction, last_seen}`（user_id 为原始 QQ） 批量 UPSERT（30s 间隔或 delta≥100，锁外写库）。只回答"谁发了多少条、互动多少次、最后活跃何时"；"这个人是谁"式注入属 v2.4.2 心境系统。
@@ -1400,15 +1406,19 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 
 定时线程每约 3 秒：
 
-1. 检查 08:00 的管理员早安任务（保留的独立硬编码分支）；
-2. `popDue(now)` 批量取出到期提醒；
-3. 每条构造含当前时间与原委托内容的 prompt，经 `ChatService::replyInCharacter` 以人格口吻渲染；
+1. 管理员早安：到了 08:00、今天还没做过就投进主动消息出口（`utils/OncePerDay`）；启动时已过 08:00 算今天做过；
+2. `ReminderCourier::dispatchDue`：渲染执行器有几个空位就 `popDue(now, limit)` 取几条到期提醒，按收件人分 lane 提交，取不下的留在队列里、不算送过一次；
+
+渲染执行器上（ADR-055）：
+
+3. 每条构造含当前时间与原委托内容的 prompt，经 `ChatService::replyInCharacter` 以人格口吻渲染，至多等 60 秒；
 4. 通过私聊发送给目标用户；模型返回为空时兜底直发「提醒（原定 时间）：内容」，避免提醒无声丢失。投递带 `correlation_id`，`ReminderService` 挂在回执扇出上等送达结果（#27）。
 
 送达结果这样处理：
 
 - `sent`：一次性提醒删行，重复提醒等下一次；
-- `failed`，以及渲染或投递途中抛异常（没有回执，由定时线程调 `reportFailure`）：60 秒后重试，一共送 3 次；用完记 ERROR，一次性提醒标成 `failed` 留在库里、不再自动发，重复提醒只放弃这一次；
+- `failed`，以及渲染或投递途中抛异常（没有回执，由 `ReminderCourier` 调 `reportFailure`）：60 秒后重试，一共送 3 次；用完记 ERROR，一次性提醒标成 `failed` 留在库里、不再自动发，重复提醒只放弃这一次；
+- 程序退出时还没送出去的（正在写的、排着队的）：不发、不算失败，留在“发送中”，下次启动补发；
 - `unknown`（超时、断连）：可能已经送到，按送达处理，不重发。HTTP 传输下连不上协议端时请求没有发出，报的是 `failed`，照样重试。
 
 一次性提醒“发送中”时 `list_reminders` 不列出、`cancel_reminder` 取消不了（已经响了）；等着重试的和标成失败的都列得出、取消得掉，失败的带“没能送达”字样、不占 20 条上限。重复提醒发送中列出的是下一次，取消后这一次没送到也不再重试。
@@ -1813,8 +1823,8 @@ lock → 判断 empty → move front → pop → unlock
 | --- | --- | --- |
 | `InboundMessageQueue` | 实例内 mutex | 活动入站传输、主线程 |
 | 活值快照指针（`LiveSettings` 的各 `Live<T>`，ADR-023） | 各自的 mutex：叶子锁，只在取、换指针时短暂持有，不与任何业务锁嵌套；一次“重载并应用”由 `ConfigReloader` 的 reloadMutex 串行 | 写：重载入口（面板请求线程、执行 `#刷新配置文件` 的消息 worker）；读：消息 worker（对话、工具、@ 回复、会话轮）、记忆与瞥视的后台线程、模型调用与联网请求所在线程，各在一次操作开头取快照、都不持业务锁；写：另有 `AdminControlAction` 改语音总开关（L1.c） |
-| `OutboundMessageQueue` | 实例内 mutex | 消息工作线程、定时线程、活动出站传输 |
-| 消息执行器 lane、ready key 和任务计数 | `KeyedTaskScheduler::mutex + condition_variable` | 主线程、动态 Worker |
+| `OutboundMessageQueue` | 实例内 mutex | 消息工作线程、定时线程、渲染执行器、活动出站传输 |
+| 消息执行器与渲染执行器各自的 lane、ready key 和任务计数 | `KeyedTaskScheduler::mutex + condition_variable` | 主线程（消息）、定时线程（渲染）、动态 Worker |
 | 用户 map 和会话 | `UserSessionService::mutex_message` | 多个消息工作线程 |
 | Conversation SQLite connection | `ConversationStore::dbMutex` | USS、Recall、MemoryService |
 | Memory SQLite connection | `MemoryStore::dbMutex` | memory worker、reset/undo 路径、recall |
@@ -1828,10 +1838,10 @@ lock → 判断 empty → move front → pop → unlock
 | 群卡缓存 | `GroupCards` 的 mutex（只护按群的缓存；调后端读写库时不持它，库经记忆库自己的 `dbMutex`） | 消息工作线程（@ 回复、写群卡工具、`forget_guidance`）、群 lane、回想线程 |
 | 群缓冲镜像 | `GroupContextStore::mutex`（SQLite 写在锁外） | 消息工作线程、定时线程、群 lane、瞥视 worker（findText/updateText） |
 | 模型用量连接 | `ModelUsageStore::dbMutex`（叶子锁：持有时除日志队列锁外不取别的锁） | 全部会调模型的线程（写）、面板线程（读）、定时线程（清理明细） |
-| 定时提醒队列与 reminders 连接 | `ReminderService::queueMutex` + `ReminderStore::dbMutex` | 消息工作线程（工具调用）、定时线程、传输线程（回执） |
+| 定时提醒队列与 reminders 连接 | `ReminderService::queueMutex` + `ReminderStore::dbMutex` | 消息工作线程（工具调用）、定时线程（取出）、渲染执行器（放回重试）、传输线程（回执） |
 | 主动消息出口的队列 | `OutreachOutbox::queueMutex_`（只护入队、取走整批与把未发完的放回队首；`flush` 先 swap 再在锁外处理） | 任意线程 `post`（模型 worker、事件 worker、定时线程）；定时线程 `flush` |
-| 主动消息出口的去重与每小时计数 | `OutreachOutbox::stateMutex_`（叶子锁：只护 (来源,主题)→上次发送时刻与冷却、计入上限的发送时刻表、名额耗尽告警位，锁内不做渲染、不发消息） | 定时线程 `flush`（`post` 不取它） |
-| 主动消息出口的记录环与序号 | `OutreachOutbox::recordsMutex_`（叶子锁：只护 `nextSequence_` 与 50 条记录；发消息的端口调用在锁外） | 定时线程（写记录）、传输线程（`onReceipt` 回填）、任意读 `recent` 的线程 |
+| 主动消息出口的去重与每小时计数 | `OutreachOutbox::stateMutex_`（叶子锁：只护 (来源,主题)→上次发送时刻与冷却、计入上限的发送时刻表、名额耗尽告警位，锁内不做渲染、不发消息） | 定时线程 `flush`、渲染执行器（没写成时退还名额与冷却）；`post` 不取它 |
+| 主动消息出口的记录环与序号 | `OutreachOutbox::recordsMutex_`（叶子锁：只护 `nextSequence_` 与 50 条记录；发消息的端口调用在锁外） | 定时线程与渲染执行器（写记录）、传输线程（`onReceipt` 回填）、任意读 `recent` 的线程 |
 | 健康汇总器的窗口与冷却 | `HealthAggregator::mutex`（只护 `(来源, 对象)` 的样本与状态；上报与 `collect` 都在锁内做完数值判断，锁内不渲染、不发消息） | 任意 `report` 线程（模型 worker、传输线程、定时线程）、定时线程 `collect` |
 | 健康档案与出口来源声明 | 两个注册表各自的 mutex（启动期写、之后只读；`find` 返回副本） | 组合根（注册）、各上报方与出口（读取） |
 | 日志队列 | `Log::Impl::mutex_ + condition_variable` | 所有线程、日志线程 |

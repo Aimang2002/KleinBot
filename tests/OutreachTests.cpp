@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -653,4 +654,103 @@ TEST(OutreachOutboxTest, DeferredKeepsOriginalPostOrderAcrossMergedAndSingles)
     EXPECT_EQ(textOf(sender.deliveries[6]), "S1");
     EXPECT_EQ(textOf(sender.deliveries[7]), "M1\nM2");
     EXPECT_EQ(textOf(sender.deliveries[8]), "S2");
+}
+
+namespace
+{
+// 收下渲染任务先不跑，由测试决定什么时候跑；full 为真时一件都不收
+struct ManualExecutor
+{
+    std::vector<std::function<void()>> tasks;
+    bool full = false;
+
+    OutreachOutbox::RenderExecutor submitter()
+    {
+        return [this](std::function<void()> task)
+        {
+            if (!full)
+                tasks.push_back(std::move(task));
+            return !full;
+        };
+    }
+    void runAll()
+    {
+        for (const auto &task : std::exchange(tasks, {}))
+            task();
+    }
+};
+
+std::string renderPrompt(const OutreachRenderRequest &request) { return "渲染:" + request.prompt; }
+}
+
+// 模型还没写好，不经模型的消息（故障报警）已经发出去了，哪怕它是后投的
+TEST(OutreachOutboxTest, SystemMessagesDoNotWaitForPersonaRendering)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("persona", OutreachVoice::Persona));
+    registry.registerSource(makeSource("alert"));
+    RecordingSender sender;
+    ManualExecutor executor;
+    OutreachOutbox outbox(registry, sender, fixedRecipient(), renderPrompt, kStartedAt, executor.submitter());
+
+    outbox.post(makeNotice("persona", "p", "早安"));
+    outbox.post(makeNotice("alert", "a", "报警"));
+    outbox.flush(1000);
+    ASSERT_EQ(sender.deliveries.size(), 1U);
+    EXPECT_EQ(textOf(sender.deliveries[0]), "报警");
+
+    executor.runAll();
+    ASSERT_EQ(sender.deliveries.size(), 2U);
+    EXPECT_EQ(textOf(sender.deliveries[1]), "渲染:早安");
+}
+
+// 冷却从交出去渲染时算起：写着的时候同一主题又投进来，不会发两条；没写成则退还冷却
+TEST(OutreachOutboxTest, TopicIsOnCooldownWhileRenderingAndFreedOnFailure)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("persona", OutreachVoice::Persona, 3600));
+    RecordingSender sender;
+    ManualExecutor executor;
+    std::string rendered;
+    OutreachOutbox outbox(registry, sender, fixedRecipient(),
+                          [&rendered](const OutreachRenderRequest &) { return rendered; }, kStartedAt,
+                          executor.submitter());
+
+    outbox.post(makeNotice("persona", "p", "prompt"));
+    outbox.flush(1000);
+    outbox.post(makeNotice("persona", "p", "prompt"));
+    outbox.flush(1003);
+    EXPECT_EQ(executor.tasks.size(), 1U);
+
+    executor.runAll(); // 没写成
+    EXPECT_TRUE(sender.deliveries.empty());
+    rendered = "早";
+    outbox.post(makeNotice("persona", "p", "prompt"));
+    outbox.flush(1006);
+    executor.runAll();
+    EXPECT_EQ(sender.deliveries.size(), 1U);
+}
+
+// 执行器满了：消息留在队列里，占的名额与冷却都退还，空出来以后只发一次
+TEST(OutreachOutboxTest, PersonaWaitsInTheQueueWhileTheExecutorIsFull)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("persona", OutreachVoice::Persona, 3600, false, true));
+    RecordingSender sender;
+    ManualExecutor executor;
+    executor.full = true;
+    OutreachOutbox outbox(registry, sender, fixedRecipient(), renderPrompt, kStartedAt, executor.submitter());
+
+    outbox.post(makeNotice("persona", "p", "早安"));
+    // 轮数多过每小时名额：名额没退还的话，后面就发不出去了
+    for (std::int64_t now = 1000; now < 1030; now += 3)
+        outbox.flush(now);
+    EXPECT_EQ(outbox.cooldownEntryCount(), 0U);
+
+    executor.full = false;
+    outbox.flush(1030);
+    outbox.flush(1033);
+    executor.runAll();
+    ASSERT_EQ(sender.deliveries.size(), 1U);
+    EXPECT_EQ(textOf(sender.deliveries[0]), "渲染:早安");
 }

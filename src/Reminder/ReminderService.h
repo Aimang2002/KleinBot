@@ -4,7 +4,9 @@
 #include "../Persistence/ReminderStore.h"
 #include "../Port/DeliveryReceipt.h"
 #include "ReminderTime.h"
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <string>
@@ -54,9 +56,10 @@ public:
     // 取消提醒，校验归属防止跨用户删除
     bool cancel(uint64_t user_id, int64_t id);
 
-    // 批量取出全部到期事件并标成“发送中”；daily/weekly 同时滚动到下一次并重新入队。
+    // 取出到期事件并标成“发送中”，至多 limit 条，按到期先后；取不下的留在队列里，状态不变。
+    // daily/weekly 同时滚动到下一次并重新入队。
     // 调用方投递时带上 correlation_id；没能交出去的用 reportFailure 说明
-    std::vector<DueEvent> popDue(int64_t now);
+    std::vector<DueEvent> popDue(int64_t now, std::size_t limit = std::numeric_limits<std::size_t>::max());
 
     // 没能交给发送通道（渲染或投递途中出了异常）：与回执明确失败同样处理
     void reportFailure(const DueEvent &event);

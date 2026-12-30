@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <sqlite3.h>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,36 @@ GroupMessageRecord record(std::uint64_t group, std::uint64_t qq, const std::stri
     value.mentionsBot = mentionsBot;
     value.isSelf = isSelf;
     return value;
+}
+
+bool executeSql(const std::string &dbPath, const std::string &sql)
+{
+    sqlite3 *database = nullptr;
+    const bool done = sqlite3_open(dbPath.c_str(), &database) == SQLITE_OK &&
+                      sqlite3_exec(database, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+    sqlite3_close(database);
+    return done;
+}
+
+std::string insertMessageSql(std::int64_t ts)
+{
+    return "INSERT INTO group_messages (group_id, user_id, nickname, text, ts)"
+           " VALUES (8823, 10, '小白', '只在磁盘上', " + std::to_string(ts) + ");";
+}
+
+// 磁盘上还剩几条群消息；读不出来为 -1
+int storedMessageCount(const std::string &dbPath)
+{
+    int count = -1;
+    sqlite3 *database = nullptr;
+    sqlite3_stmt *statement = nullptr;
+    if (sqlite3_open(dbPath.c_str(), &database) == SQLITE_OK &&
+        sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM group_messages;", -1, &statement, nullptr) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW)
+        count = sqlite3_column_int(statement, 0);
+    sqlite3_finalize(statement);
+    sqlite3_close(database);
+    return count;
 }
 } // namespace
 
@@ -116,6 +147,75 @@ TEST(GroupContextStoreTest, TtlPruneRemovesExpiredFromMirrorAndDisk)
         // 磁盘确实删了：重建后只剩一条
         EXPECT_EQ(store.snapshot(8823).size(), 1U);
     }
+}
+
+// 以磁盘上的时间为准：内存里没有的行（另一个连接写的、以前没删成留下的）到期照样清掉
+TEST(GroupContextStoreTest, PruneRemovesExpiredRowsThatAreOnlyOnDisk)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    GroupContextStore store(dbPath);
+    ASSERT_TRUE(store.isOpen());
+    ASSERT_TRUE(executeSql(dbPath, insertMessageSql(1'000'000)));
+    ASSERT_TRUE(store.snapshot(8823).empty());
+
+    store.prune(1'000'000 + 25 * 60 * 60);
+    EXPECT_EQ(storedMessageCount(dbPath), 0);
+}
+
+// 磁盘没删成：报出来，内存里的也留着，下一轮两边一起删掉
+TEST(GroupContextStoreTest, PruneKeepsTheMirrorUntilTheDiskDeleteSucceeds)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    GroupContextStore store(dbPath);
+    store.append(record(8823, 10, "小白", "过期的", 1'000'000));
+    ASSERT_TRUE(executeSql(dbPath, "CREATE TRIGGER refuse BEFORE DELETE ON group_messages"
+                                   " BEGIN SELECT RAISE(ABORT, 'refused'); END;"));
+    const std::int64_t later = 1'000'000 + 25 * 60 * 60;
+
+    EXPECT_ANY_THROW(store.prune(later));
+    EXPECT_EQ(store.snapshot(8823).size(), 1U);
+    EXPECT_EQ(storedMessageCount(dbPath), 1);
+
+    ASSERT_TRUE(executeSql(dbPath, "DROP TRIGGER refuse;"));
+    store.prune(later);
+    EXPECT_TRUE(store.snapshot(8823).empty());
+    EXPECT_EQ(storedMessageCount(dbPath), 0);
+}
+
+// 关掉观察通道再重启：没有内容库对象，以前存下的消息到期照样清掉，没到期的留着
+TEST(GroupContextStoreTest, StoredMessagesExpireWithoutTheStoreBeingOpen)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    {
+        GroupContextStore store(dbPath);
+        store.append(record(8823, 10, "小白", "较早的", 1'000'000));
+        store.append(record(8823, 20, "小黑", "较新的", 1'000'000 + 3600));
+    }
+    pruneStoredGroupMessages(dbPath, 1'000'000 + 24 * 60 * 60);
+    EXPECT_EQ(storedMessageCount(dbPath), 2) << "正好 24 小时，还不删";
+    pruneStoredGroupMessages(dbPath, 1'000'000 + 24 * 60 * 60 + 1);
+    EXPECT_EQ(storedMessageCount(dbPath), 1);
+
+    ASSERT_TRUE(executeSql(dbPath, "CREATE TRIGGER refuse BEFORE DELETE ON group_messages"
+                                   " BEGIN SELECT RAISE(ABORT, 'refused'); END;"));
+    EXPECT_ANY_THROW(pruneStoredGroupMessages(dbPath, 1'000'000 + 48 * 60 * 60));
+}
+
+// 从没打开过观察通道：清理不建库、不建表
+TEST(GroupContextStoreTest, PruningWithoutStoredMessagesLeavesTheDatabaseAlone)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string missing = temporaryDirectory.path() + "/missing.db";
+    pruneStoredGroupMessages(missing, 1'000'000);
+    EXPECT_FALSE(std::filesystem::exists(missing));
+
+    const std::string other = temporaryDirectory.path() + "/other.db";
+    ASSERT_TRUE(executeSql(other, "CREATE TABLE unrelated (id INTEGER);"));
+    pruneStoredGroupMessages(other, 1'000'000);
+    EXPECT_EQ(storedMessageCount(other), -1) << "没有这张表";
 }
 
 TEST(GroupContextStoreTest, RestartRebuildsWithFieldsAndSharesSalt)

@@ -307,6 +307,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 
 - `call()`：加锁 → 未决表 ≥ `maxPending`（默认 64）立即按 `networkError` 拒绝 → 自增 echo（跨重连不复位）→ promise 入未决表、action 入内部队列 → 解锁后 `wait_for(timeout)`。超时则从未决表摘除并返回 `networkError`；迟到的响应帧在 `resolve` 因查无此 echo 被静默丢弃。
 - `tryPopAction/resolve` 由 WS 会话线程调用（见 §2 写优先级与读分流）；会话异常断线与正常退出都会 `failAll`，把未决调用按 `networkError` 兑现。
+- `close()`：程序退出时由组合根调用，未决调用立即按 `networkError` 兑现，之后的 `call()` 立即失败——等答复的线程不必等满时限才能退出。
 - 已入队未写出的 action 在断线后仍会在下一条连接上补发（实现端未曾收到过，不算重复）；此时调用方可能已按失败处理——窗口极小，T1 接受该语义。
 
 **HttpApiChannel**（HTTP 组合模式）：curl POST `${api_base_url}/${action}` 同步等响应体，无关联表（echo 仍随 body 发出便于对照）；总超时取调用方与 `requestTimeoutMs` 的较小者；curl 错误/非 2xx/响应解析失败/响应不是 JSON 对象均按 `networkError` 兑现；`status`、`echo` 为 null 或类型不符时按默认值（空、请求自己的 echo）。`retcode` 没写按 0，写了却不是数字算 `networkError`：默认值等于成功的字段，读不出时不能当成功。HTTP 投递的回执（`OneBotHttpTransport`）对 `status`、`retcode` 同理，读不出时回 `unknown`。v2.4.1 T1 已实现并测试，main 侧装配随 T2 消费者一起接线。

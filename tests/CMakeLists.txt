@@ -70,6 +70,7 @@ add_executable(kleinbot_tests
     ReflectionTests.cpp
     ReplayDumpTests.cpp
     ReceiptHealthSinkTests.cpp
+    ReminderCourierTests.cpp
     ReminderTests.cpp
     ReplyCheckTests.cpp
     ReplyClockTests.cpp
@@ -80,6 +81,7 @@ add_executable(kleinbot_tests
     StorageIntegrationTests.cpp
     TaskSchedulerTests.cpp
     TextSplitTests.cpp
+    TimerLoopTests.cpp
     TokenUsageTests.cpp
     ToolGuidanceTests.cpp
     ToolLoopTests.cpp

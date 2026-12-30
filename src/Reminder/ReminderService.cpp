@@ -145,35 +145,36 @@ bool ReminderService::cancel(uint64_t user_id, int64_t id)
     return store.deleteById(id);
 }
 
-std::vector<DueEvent> ReminderService::popDue(int64_t now)
+std::vector<DueEvent> ReminderService::popDue(int64_t now, std::size_t limit)
 {
     std::vector<DueEvent> due;
     std::lock_guard<std::mutex> lock(queueMutex);
-    while (!queue.empty() && queue.begin()->first <= now)
+    while (due.size() < limit && !queue.empty() && queue.begin()->first <= now)
     {
-        std::vector<DueEvent> bucket = std::move(queue.begin()->second);
-        queue.erase(queue.begin());
-        for (DueEvent &event : bucket)
+        const auto bucket = queue.begin();
+        DueEvent event = std::move(bucket->second.front());
+        bucket->second.erase(bucket->second.begin());
+        if (bucket->second.empty())
+            queue.erase(bucket);
+
+        ++event.attempts;
+        event.correlation_id = correlationIdFor(event);
+        const bool repeats = event.repeat_rule != kNoRepeat;
+        const int64_t nextTrigger =
+            repeats ? nextOccurrenceAfter(event.scheduled_at, event.repeat_rule, now)
+                    : event.scheduled_at;
+        // 只标“发送中”、不删：送达结果回来之前进程退出，下次启动还能补发
+        store.markSending(event.id, event.scheduled_at, event.attempts, nextTrigger);
+        sending[event.id] = event;
+        due.push_back(event);
+        if (repeats)
         {
-            ++event.attempts;
-            event.correlation_id = correlationIdFor(event);
-            const bool repeats = event.repeat_rule != kNoRepeat;
-            const int64_t nextTrigger =
-                repeats ? nextOccurrenceAfter(event.scheduled_at, event.repeat_rule, now)
-                        : event.scheduled_at;
-            // 只标“发送中”、不删：送达结果回来之前进程退出，下次启动还能补发
-            store.markSending(event.id, event.scheduled_at, event.attempts, nextTrigger);
-            sending[event.id] = event;
-            due.push_back(event);
-            if (repeats)
-            {
-                DueEvent next = event;
-                next.scheduled_at = nextTrigger;
-                next.late = false;
-                next.attempts = 0;
-                next.correlation_id.clear();
-                enqueue(nextTrigger, next);
-            }
+            DueEvent next = event;
+            next.scheduled_at = nextTrigger;
+            next.late = false;
+            next.attempts = 0;
+            next.correlation_id.clear();
+            enqueue(nextTrigger, next);
         }
     }
     return due;

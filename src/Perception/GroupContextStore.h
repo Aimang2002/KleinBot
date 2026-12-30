@@ -72,7 +72,8 @@ public:
     // 读一条记录的当前文本（锁内拷贝）；已淘汰返回 nullopt
     std::optional<std::string> findText(std::uint64_t groupId, std::int64_t seq) const;
 
-    // TTL/条数清理：pollingThread 周期调用；now 为 unix 秒
+    // 删掉过了 24 小时的消息，定时线程周期调用；now 为 unix 秒。先删磁盘再动镜像：
+    // 磁盘没删成就抛 std::runtime_error，镜像不动，下一轮再试
     void prune(std::int64_t now);
 
     // 某群当前镜像（时间序）；groupContext/选择器读路径，锁内快照拷贝
@@ -88,5 +89,9 @@ private:
     std::map<std::uint64_t, std::deque<GroupMessageRecord>> mirrors;
     std::int64_t nextSeq = 1;
 };
+
+// 观察通道关着启动时没有 GroupContextStore，但以前存下的消息到期照样要删：只打开库、删过期的行，
+// 不建库、不建表、不把内容读进内存。库或表不存在（从没打开过观察）时什么都不做；没删成同样抛异常
+void pruneStoredGroupMessages(const std::string &dbPath, std::int64_t now);
 
 #endif // GROUP_CONTEXT_STORE_H
