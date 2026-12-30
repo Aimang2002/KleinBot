@@ -23,7 +23,6 @@ CONFIGURATION_FORBIDDEN_TARGETS = {
     "Memory",
     "Message",
     "ModelApiCaller",
-    "Network",
 }
 # Bootstrap（运行时设置映射、活值集合、规则表、重载入口）只给组合根与面板用（ADR-023）：
 # src 顶层的 main.cpp（owner 为 None）、Bootstrap 自身与 WebUI 之外，任何模块都不得包含
@@ -73,6 +72,23 @@ LAYERS = (
 KNOWN_UPWARD_INCLUDES = {
     ("Persistence/ConversationStore.cpp", "Memory/TextRecall.h"): (
         "历史检索复用长期记忆的词面匹配打分，这份通用算法还没挪到下层"
+    ),
+}
+
+# 平台的代码只许边缘包含（ADR-051）。默认禁止：没列进 PLATFORM_ALLOWED_OWNERS 的模块都不许，
+# 新模块不用登记就受管
+PLATFORM_MODULES = {"Network", "Protocol"}
+PLATFORM_ALLOWED_OWNERS = PLATFORM_MODULES | {"Event", "Bootstrap", "WebUI", "main"}
+# 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同，同样只减不增
+KNOWN_PLATFORM_INCLUDES = {
+    ("Application/TypingIndicator.h", "Network/OneBotApiChannel.h"): (
+        "“正在输入”直接调 OneBot 的接口，等 QQ 改成插头时搬过去"
+    ),
+    ("Application/CapabilityBroker.h", "Network/OneBotApiChannel.h"): (
+        "能力探测直接调 OneBot 的接口，等 QQ 改成插头时搬过去"
+    ),
+    ("Perception/GroupListService.h", "Network/OneBotApiChannel.h"): (
+        "群列表直接从 OneBot 拉取，等 QQ 改成插头时搬过去"
     ),
 }
 
@@ -177,22 +193,17 @@ def resolve_include(include: str, including_file: Path, source_root: Path, sourc
     return [path for path in source_files if tail and path.parts[-len(tail) :] == tail]
 
 
-def scan_layers(source_root: Path, layers, known_upward_includes):
-    level_of = {module: level for level, modules in enumerate(layers) for module in modules}
-    source_files = sorted(
+def project_source_files(source_root: Path):
+    return sorted(
         path.relative_to(source_root)
         for path in source_root.rglob("*")
         if path.is_file() and path.suffix in SOURCE_SUFFIXES
     )
-    violations = [
-        f"module {module} is not in the layer table: register it in LAYERS "
-        "(tests/architecture_dependency_test.py)（把它登记进层次表）"
-        for module in sorted({module_of(path) for path in source_files} - level_of.keys())
-    ]
 
-    used_exceptions = set()
+
+def project_includes(source_root: Path, source_files):
+    """逐条给出 src 内部的包含：（包含方，行号，被包含方），路径都相对 src。"""
     for relative in source_files:
-        owner = module_of(relative)
         text = (source_root / relative).read_text(encoding="utf-8", errors="replace")
         for line_number, line in enumerate(text.splitlines(), 1):
             match = INCLUDE_PATTERN.match(line)
@@ -201,27 +212,66 @@ def scan_layers(source_root: Path, layers, known_upward_includes):
             for target_path in resolve_include(
                 match.group(1), source_root / relative, source_root, source_files
             ):
-                target = module_of(target_path)
-                # 没登记的模块上面已经报过
-                if owner not in level_of or target not in level_of:
-                    continue
-                if level_of[target] <= level_of[owner]:
-                    continue
-                key = (relative.as_posix(), target_path.as_posix())
-                if key in known_upward_includes:
-                    used_exceptions.add(key)
-                    continue
-                violations.append(
-                    f"{relative}:{line_number}: module {owner} (layer {level_of[owner]}) must not "
-                    f"include higher-layer module {target} (layer {level_of[target]}): {target_path}"
-                )
+                yield relative, line_number, target_path
 
-    for including, included in sorted(known_upward_includes.keys() - used_exceptions):
+
+def stale_exceptions(known, used, list_name: str):
+    return [
+        f"stale known exception {including} -> {included}: "
+        f"remove it from {list_name}（例外已不存在，从清单里删掉）"
+        for including, included in sorted(known.keys() - used)
+    ]
+
+
+def scan_layers(source_root: Path, layers, known_upward_includes):
+    level_of = {module: level for level, modules in enumerate(layers) for module in modules}
+    source_files = project_source_files(source_root)
+    violations = [
+        f"module {module} is not in the layer table: register it in LAYERS "
+        "(tests/architecture_dependency_test.py)（把它登记进层次表）"
+        for module in sorted({module_of(path) for path in source_files} - level_of.keys())
+    ]
+
+    used_exceptions = set()
+    for relative, line_number, target_path in project_includes(source_root, source_files):
+        owner = module_of(relative)
+        target = module_of(target_path)
+        # 没登记的模块上面已经报过
+        if owner not in level_of or target not in level_of:
+            continue
+        if level_of[target] <= level_of[owner]:
+            continue
+        key = (relative.as_posix(), target_path.as_posix())
+        if key in known_upward_includes:
+            used_exceptions.add(key)
+            continue
         violations.append(
-            f"stale known exception {including} -> {included}: "
-            "remove it from KNOWN_UPWARD_INCLUDES（例外已不存在，从清单里删掉）"
+            f"{relative}:{line_number}: module {owner} (layer {level_of[owner]}) must not "
+            f"include higher-layer module {target} (layer {level_of[target]}): {target_path}"
         )
-    return violations
+    return violations + stale_exceptions(known_upward_includes, used_exceptions, "KNOWN_UPWARD_INCLUDES")
+
+
+def scan_platform(source_root: Path, platform_modules, allowed_owners, known_platform_includes):
+    violations = []
+    used_exceptions = set()
+    for relative, line_number, target_path in project_includes(
+        source_root, project_source_files(source_root)
+    ):
+        owner = module_of(relative)
+        if module_of(target_path) not in platform_modules or owner in allowed_owners:
+            continue
+        key = (relative.as_posix(), target_path.as_posix())
+        if key in known_platform_includes:
+            used_exceptions.add(key)
+            continue
+        violations.append(
+            f"{relative}:{line_number}: module {owner} must not include platform code {target_path} "
+            f"(only {', '.join(sorted(allowed_owners))} may)（平台的代码只许边缘包含）"
+        )
+    return violations + stale_exceptions(
+        known_platform_includes, used_exceptions, "KNOWN_PLATFORM_INCLUDES"
+    )
 
 
 def self_test():
@@ -260,6 +310,42 @@ def self_test():
     expect(run(headers, {("Low/Low.cpp", "High/High.h"): "self-test"}), "stale known exception")
     expect(run({**headers, "New/New.h": "\n"}), "module New is not in the layer table")
 
+    # 平台的代码：没列出来的模块一律报，包括从没登记过的；列出来的边缘与平台自己放行
+    def run_platform(files, known=None):
+        return check(
+            {"Plug/Plug.h": "\n", **files},
+            lambda source_root: scan_platform(source_root, {"Plug"}, {"Plug", "Edge", "main"}, known or {}),
+        )
+
+    for include in ("../Plug/Plug.h", "Plug/Plug.h", "src/Plug/Plug.h", "Plug.h"):
+        source = {"Brandnew/Core.h": f'#include "{include}"\n'}
+        expect(run_platform(source), "Brandnew/Core.h:1: module Brandnew must not include platform code Plug/Plug.h")
+        expect(run_platform(source, {("Brandnew/Core.h", "Plug/Plug.h"): "self-test"}))
+    expect(
+        run_platform(
+            {
+                "Plug/Plug.cpp": '#include "Plug.h"\n',
+                "Edge/Edge.cpp": '#include "../Plug/Plug.h"\n',
+                "main.cpp": '#include "Plug/Plug.h"\n',
+                "Brandnew/Core.h": '#include <string>\n#include "Other.h"\n',
+                "Brandnew/Other.h": "\n",
+            }
+        )
+    )
+    # 例外只放行登记的那一处，同一个文件里别的平台头照样报；例外过期也报
+    known = {("Brandnew/Core.h", "Plug/Plug.h"): "self-test"}
+    expect(
+        run_platform(
+            {
+                "Plug/Second.h": "\n",
+                "Brandnew/Core.h": '#include "../Plug/Plug.h"\n#include "../Plug/Second.h"\n',
+            },
+            known,
+        ),
+        "Brandnew/Core.h:2: ",
+    )
+    expect(run_platform({}, known), "stale known exception Brandnew/Core.h -> Plug/Plug.h")
+
     # 返回静态缓冲的取时间函数：带不带 std:: 都要报出来
     for call in ("std::localtime(&now)", "localtime (&now)", "gmtime(&now)", "ctime(&now)", "asctime(tm)"):
         expect(
@@ -296,6 +382,9 @@ def main():
     violations = (
         scan(source_root)
         + scan_layers(source_root, LAYERS, KNOWN_UPWARD_INCLUDES)
+        + scan_platform(
+            source_root, PLATFORM_MODULES, PLATFORM_ALLOWED_OWNERS, KNOWN_PLATFORM_INCLUDES
+        )
         + scan_time_calls(source_root)
         + scan_curl_calls(source_root)
     )
