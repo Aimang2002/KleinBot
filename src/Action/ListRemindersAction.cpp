@@ -36,6 +36,7 @@ ActionResult ListRemindersAction::execute(const nlohmann::json & /*arguments*/,
     for (const ReminderRecord &record : pending)
         output += "\n编号 " + std::to_string(record.id) + "：" +
                   formatLocal(record.trigger_at) + repeatLabel(record.repeat_rule) +
-                  "：" + record.content;
+                  "：" + record.content +
+                  (record.state == reminder_state::kFailed ? "（没能送达，不会再自动发）" : "");
     return {output, {}, {}, false};
 }

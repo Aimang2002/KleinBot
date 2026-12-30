@@ -3,12 +3,17 @@
 #include "Action/CancelReminderAction.h"
 #include "Action/ListRemindersAction.h"
 #include "Action/SetReminderAction.h"
+#include "Application/DeliveryReceiptFanout.h"
+#include "Network/DeliveryReceiptRegistry.h"
 #include "Persistence/ReminderStore.h"
 #include "Reminder/ReminderService.h"
 #include "Reminder/ReminderTime.h"
+#include "utils/StepGuard.h"
 
 #include <cstdlib>
 #include <filesystem>
+#include <sqlite3.h>
+#include <stdexcept>
 #include <string>
 
 namespace
@@ -41,6 +46,29 @@ private:
 std::string futureIsoTime()
 {
     return formatLocal(nowSeconds() + 3600);
+}
+
+DeliveryReceipt receiptFor(const DueEvent &event, const std::string &status)
+{
+    DeliveryReceipt receipt;
+    receipt.correlation_id = event.correlation_id;
+    receipt.status = status;
+    return receipt;
+}
+
+// 重试的时间按真实时钟排，这里往后拨到它一定到期
+std::vector<DueEvent> popRetry(ReminderService &service)
+{
+    return service.popDue(nowSeconds() + ReminderService::kRetryDelaySeconds);
+}
+
+bool executeSql(const std::string &dbPath, const std::string &sql)
+{
+    sqlite3 *database = nullptr;
+    const bool done = sqlite3_open(dbPath.c_str(), &database) == SQLITE_OK &&
+                      sqlite3_exec(database, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+    sqlite3_close(database);
+    return done;
 }
 }
 
@@ -233,6 +261,273 @@ TEST(ReminderServiceTest, RecoversMissedDailyByFiringOnceThenRolling)
     ASSERT_EQ(remaining.size(), 1U);
     EXPECT_GT(remaining[0].trigger_at, now);
     EXPECT_EQ(remaining[0].repeat_rule, "daily");
+}
+
+// Issue #27：取出时只标“发送中”，确认送达才删
+TEST(ReminderDeliveryTest, OneShotIsDeletedOnlyAfterItWasDelivered)
+{
+    TemporaryDirectory temporaryDirectory;
+    ReminderStore store(temporaryDirectory.path() + "/reminders.db");
+    ReminderService service(store);
+    const int64_t now = nowSeconds();
+    const int64_t id = service.add(10, "喝水", now, "none");
+
+    const auto due = service.popDue(now);
+    ASSERT_EQ(due.size(), 1U);
+    EXPECT_FALSE(due[0].correlation_id.empty());
+    ASSERT_EQ(store.loadSending().size(), 1U) << "还没有送达结果：库里要留着";
+    // 已经响了、收不回来：不列出，也不能取消
+    EXPECT_TRUE(service.list(10).empty());
+    EXPECT_FALSE(service.cancel(10, id));
+    EXPECT_EQ(service.pendingCount(10), 0U);
+
+    DeliveryReceipt someoneElse;
+    someoneElse.correlation_id = "outreach-1-1";
+    someoneElse.status = "sent";
+    service.onReceipt(someoneElse);
+    EXPECT_EQ(store.loadSending().size(), 1U) << "别人的回执不算";
+
+    service.onReceipt(receiptFor(due[0], "sent"));
+    EXPECT_TRUE(store.loadSending().empty());
+    EXPECT_TRUE(store.loadPending().empty());
+}
+
+// Issue #27：渲染途中或还在发送队列里时进程退出，下次启动补发
+TEST(ReminderDeliveryTest, RestartWhileSendingSendsItAgain)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/reminders.db";
+    const int64_t now = nowSeconds();
+    std::string firstCorrelation;
+    {
+        ReminderStore store(dbPath);
+        ReminderService service(store);
+        service.add(10, "喝水", now, "none");
+        const auto due = service.popDue(now);
+        ASSERT_EQ(due.size(), 1U);
+        firstCorrelation = due[0].correlation_id;
+    }
+    {
+        ReminderStore store(dbPath);
+        ReminderService service(store);
+        const auto due = service.popDue(nowSeconds());
+        ASSERT_EQ(due.size(), 1U);
+        EXPECT_EQ(due[0].content, "喝水");
+        EXPECT_EQ(due[0].scheduled_at, now);
+        EXPECT_TRUE(due[0].late);
+        EXPECT_NE(due[0].correlation_id, firstCorrelation);
+        EXPECT_TRUE(service.popDue(nowSeconds()).empty()) << "只补发一次";
+        service.onReceipt(receiptFor(due[0], "sent"));
+    }
+    ReminderStore store(dbPath);
+    ReminderService service(store);
+    EXPECT_TRUE(service.popDue(nowSeconds()).empty());
+}
+
+// Issue #27：明确失败隔一分钟再送，一共三次；用完留在库里标成失败，重启也不再自动发
+TEST(ReminderDeliveryTest, RejectedReminderIsRetriedThenKeptAsFailed)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/reminders.db";
+    const int64_t now = nowSeconds();
+    int64_t id = 0;
+    {
+        ReminderStore store(dbPath);
+        ReminderService service(store);
+        // 回执走真实的登记表与扇出
+        DeliveryReceiptFanout fanout;
+        fanout.addSink(&service);
+        DeliveryReceiptRegistry registry(&fanout);
+        const auto reject = [&registry](const DueEvent &event)
+        {
+            OneBotApiResult result;
+            result.echo = registry.track(event.correlation_id);
+            result.status = "failed";
+            result.retcode = 1200;
+            EXPECT_TRUE(registry.resolve(result));
+        };
+
+        id = service.add(10, "喝水", now, "none");
+        auto due = service.popDue(now);
+        ASSERT_EQ(due.size(), 1U);
+        for (int attempt = 1; attempt < ReminderService::kMaxAttempts; ++attempt)
+        {
+            reject(due[0]);
+            EXPECT_TRUE(service.popDue(now + ReminderService::kRetryDelaySeconds - 1).empty())
+                << "不到一分钟不重试";
+            EXPECT_EQ(service.list(10).size(), 1U) << "等着重试时看得到";
+            due = popRetry(service);
+            ASSERT_EQ(due.size(), 1U);
+            EXPECT_EQ(due[0].scheduled_at, now) << "说给用户的仍是原定时间";
+        }
+        reject(due[0]);
+        EXPECT_TRUE(service.popDue(now + 86400).empty());
+    }
+
+    ReminderStore store(dbPath);
+    ReminderService service(store);
+    EXPECT_TRUE(service.popDue(nowSeconds() + 86400).empty()) << "重启后也不再自动发";
+    const auto kept = service.list(10);
+    ASSERT_EQ(kept.size(), 1U);
+    EXPECT_EQ(kept[0].state, reminder_state::kFailed);
+    EXPECT_EQ(service.pendingCount(10), 0U) << "不占待触发名额";
+    ListRemindersAction listAction(service);
+    EXPECT_NE(listAction.execute({}, {10, 0, ""}).content.find("没能送达"), std::string::npos);
+    EXPECT_TRUE(service.cancel(10, id));
+    EXPECT_TRUE(service.list(10).empty());
+}
+
+// 超时、断连时可能已经送到：按送达处理，不重发
+TEST(ReminderDeliveryTest, UnknownReceiptCountsAsDelivered)
+{
+    TemporaryDirectory temporaryDirectory;
+    ReminderStore store(temporaryDirectory.path() + "/reminders.db");
+    ReminderService service(store);
+    const int64_t now = nowSeconds();
+    service.add(10, "喝水", now, "none");
+    const auto due = service.popDue(now);
+    ASSERT_EQ(due.size(), 1U);
+
+    service.onReceipt(receiptFor(due[0], "unknown"));
+    EXPECT_TRUE(store.loadSending().empty());
+    EXPECT_TRUE(popRetry(service).empty());
+}
+
+// 渲染或投递途中抛异常：不会有回执，由定时线程说明没送到；上一次尝试迟到的回执不影响这一次
+TEST(ReminderDeliveryTest, ExceptionWhileSendingIsRetried)
+{
+    TemporaryDirectory temporaryDirectory;
+    ReminderStore store(temporaryDirectory.path() + "/reminders.db");
+    ReminderService service(store);
+    const int64_t now = nowSeconds();
+    service.add(10, "喝水", now, "none");
+    const auto due = service.popDue(now);
+    ASSERT_EQ(due.size(), 1U);
+
+    StepGuard guard("测试线程", {}, [](StepGuard::Severity, const std::string &) {});
+    if (!guard.run("送达提醒", [] { throw std::runtime_error("渲染出错"); }))
+        service.reportFailure(due[0]);
+
+    const auto retried = popRetry(service);
+    ASSERT_EQ(retried.size(), 1U);
+    EXPECT_EQ(retried[0].content, "喝水");
+    service.onReceipt(receiptFor(due[0], "sent"));
+    EXPECT_EQ(store.loadSending().size(), 1U);
+}
+
+// 重复提醒：这一次没送到只重试这一次，不影响下一次，也不会排成两份
+TEST(ReminderDeliveryTest, DailyReminderRetriesThisOccurrenceAndKeepsTheNext)
+{
+    TemporaryDirectory temporaryDirectory;
+    ReminderStore store(temporaryDirectory.path() + "/reminders.db");
+    ReminderService service(store);
+    const int64_t now = nowSeconds();
+    const int64_t tomorrow = now + 86400;
+    service.add(10, "吃药", now, "daily");
+
+    auto due = service.popDue(now);
+    ASSERT_EQ(due.size(), 1U);
+    service.onReceipt(receiptFor(due[0], "failed"));
+    due = popRetry(service);
+    ASSERT_EQ(due.size(), 1U);
+    EXPECT_EQ(due[0].scheduled_at, now);
+    service.onReceipt(receiptFor(due[0], "sent"));
+    ASSERT_EQ(service.list(10).size(), 1U);
+    EXPECT_EQ(service.list(10)[0].trigger_at, tomorrow);
+    EXPECT_EQ(service.popDue(tomorrow).size(), 1U);
+}
+
+// 重复提醒三次都没送到：只放弃这一次，不标成失败，下一次照常、次数重新数
+TEST(ReminderDeliveryTest, DailyReminderGivesUpOnlyThisOccurrence)
+{
+    TemporaryDirectory temporaryDirectory;
+    ReminderStore store(temporaryDirectory.path() + "/reminders.db");
+    ReminderService service(store);
+    const int64_t now = nowSeconds();
+    service.add(10, "吃药", now, "daily");
+
+    auto due = service.popDue(now);
+    for (int attempt = 1; attempt < ReminderService::kMaxAttempts; ++attempt)
+    {
+        ASSERT_EQ(due.size(), 1U);
+        service.onReceipt(receiptFor(due[0], "failed"));
+        due = popRetry(service);
+    }
+    ASSERT_EQ(due.size(), 1U);
+    service.onReceipt(receiptFor(due[0], "failed"));
+    EXPECT_TRUE(popRetry(service).empty());
+
+    const auto kept = service.list(10);
+    ASSERT_EQ(kept.size(), 1U);
+    EXPECT_EQ(kept[0].state, reminder_state::kWaiting);
+    EXPECT_EQ(kept[0].trigger_at, now + 86400);
+    due = service.popDue(kept[0].trigger_at);
+    ASSERT_EQ(due.size(), 1U);
+    EXPECT_EQ(due[0].attempts, 1);
+}
+
+// 重复提醒停在“发送中”时重启：补发这一次，之后仍按原来的钟点；停机跨过了下一次时只补最近的
+TEST(ReminderDeliveryTest, RestartWhileSendingDailyKeepsItsSchedule)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/reminders.db";
+    const int64_t now = nowSeconds();
+    const int64_t today = now - 3600;
+    const int64_t yesterday = today - 86400;
+    {
+        ReminderStore store(dbPath);
+        const int64_t recent = store.insert(10, "今天的没送到", today, "daily");
+        store.markSending(recent, today, 1, today + 86400);
+        const int64_t old = store.insert(20, "昨天的没送到", yesterday, "daily");
+        store.markSending(old, yesterday, 1, today);
+    }
+    ReminderStore store(dbPath);
+    ReminderService service(store);
+    const auto due = service.popDue(now);
+    ASSERT_EQ(due.size(), 2U);
+    for (const DueEvent &event : due)
+    {
+        EXPECT_EQ(event.scheduled_at, today) << event.content;
+        EXPECT_TRUE(event.late) << event.content;
+        service.onReceipt(receiptFor(event, "sent"));
+    }
+    for (const uint64_t user : {10, 20})
+    {
+        ASSERT_EQ(service.list(user).size(), 1U);
+        EXPECT_EQ(service.list(user)[0].trigger_at, today + 86400);
+    }
+}
+
+// 旧程序建的表没有送达状态的三列：打开时补上，旧行照常触发；旧程序的语句在补过列的表上照常可用
+TEST(ReminderStoreIntegrationTest, AddsDeliveryColumnsToAnOldTable)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/reminders.db";
+    const std::string now = std::to_string(nowSeconds());
+    const std::string oldInsert =
+        "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at) VALUES (10, ";
+    ASSERT_TRUE(executeSql(dbPath, "CREATE TABLE reminders ("
+                                   " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                                   " user_id INTEGER NOT NULL,"
+                                   " content TEXT NOT NULL,"
+                                   " trigger_at INTEGER NOT NULL,"
+                                   " repeat_rule TEXT NOT NULL DEFAULT 'none',"
+                                   " created_at INTEGER NOT NULL);" +
+                                       oldInsert + "'旧提醒', " + now + ", 'none', " + now + ");"));
+    {
+        ReminderStore store(dbPath);
+        ASSERT_TRUE(store.isOpen());
+        ReminderService service(store);
+        const auto due = service.popDue(nowSeconds());
+        ASSERT_EQ(due.size(), 1U);
+        EXPECT_EQ(due[0].content, "旧提醒");
+        service.onReceipt(receiptFor(due[0], "sent"));
+    }
+    ASSERT_TRUE(executeSql(dbPath, oldInsert + "'换回旧程序时设的', " + now + ", 'none', " + now + ");"));
+    ReminderStore store(dbPath);
+    ReminderService service(store);
+    ASSERT_EQ(service.list(10).size(), 1U);
+    EXPECT_EQ(service.popDue(nowSeconds()).size(), 1U);
 }
 
 TEST(SetReminderActionTest, RegistersValidReminderAndReportsId)

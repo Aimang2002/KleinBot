@@ -193,7 +193,7 @@ ToolResult{
 5. `reminders.add(...)` 落库+入队 → 0 → 写入失败；
 6. 成功："提醒已设置：YYYY-MM-DD HH:MM[，每天/每周重复]，编号 N。请向用户复述确认这条安排。"
 
-**ListRemindersAction `list_reminders`**：无参；空 →"当前没有待触发的提醒。"；否则逐条 `"编号 N：时间[，重复]：内容"`。
+**ListRemindersAction `list_reminders`**：无参；空 →"当前没有待触发的提醒。"；否则逐条 `"编号 N：时间[，重复]：内容"`，多次没送到的末尾加“（没能送达，不会再自动发）”。一次性提醒正在发送时不列出，也取消不了（[卷15](15-提醒系统.md)）。
 
 **CancelReminderAction `cancel_reminder`**：`{id:int}` required；`reminders.cancel(user_id, id)` 归属校验失败 →"未找到编号 N 的提醒…"；成功 →"提醒已取消（编号 N）。"
 

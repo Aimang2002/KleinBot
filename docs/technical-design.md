@@ -1337,11 +1337,11 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 
 ### 15.2 存储与调度
 
-`reminders` 表（与 conversations 同库，WAL）：`id INTEGER PRIMARY KEY AUTOINCREMENT, user_id, content, trigger_at（本地时区 unix 秒）, repeat_rule（none/daily/weekly）, created_at`，带 `trigger_at` 和 `(user_id, trigger_at)` 两个索引。
+`reminders` 表（与 conversations 同库，WAL）：`id INTEGER PRIMARY KEY AUTOINCREMENT, user_id, content, trigger_at（本地时区 unix 秒）, repeat_rule（none/daily/weekly）, created_at`，加上送达状态三列 `state`（waiting/sending/failed）、`occurrence_at`（还没送到的那一次原定的时间，0 = 没有）、`attempts`（那一次送过几回），带 `trigger_at` 和 `(user_id, trigger_at)` 两个索引。三列都带默认值，旧库打开时补列，旧程序照常能用。
 
 内存队列为 `std::map<int64_t, std::vector<DueEvent>>`，同秒多事件由 vector 承载（旧 `TimingTast` 的单值 map 会互相覆盖，已随模块删除修复）。单一 mutex 同时保护队列和排队/取消/触发的一致性；`cancel` 校验归属，防止模型伪造编号跨用户删除。
 
-`popDue(now)` 在锁内批量取出全部到期事件：none 删行；daily/weekly 用整除一步算出严格晚于 `now` 的下一次触发时间，`updateTrigger` 落库后重新入队。
+`popDue(now)` 在锁内批量取出全部到期事件，标成“发送中”（不删）；daily/weekly 用整除一步算出严格晚于 `now` 的下一次触发时间，随同一次写入落库后重新入队。
 
 ### 15.3 触发与送达
 
@@ -1350,13 +1350,22 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 1. 检查 08:00 的管理员早安任务（保留的独立硬编码分支）；
 2. `popDue(now)` 批量取出到期提醒；
 3. 每条构造含当前时间与原委托内容的 prompt，经 `ChatService::replyInCharacter` 以人格口吻渲染；
-4. 通过私聊发送给目标用户；模型返回为空时兜底直发「提醒（原定 时间）：内容」，避免提醒无声丢失。
+4. 通过私聊发送给目标用户；模型返回为空时兜底直发「提醒（原定 时间）：内容」，避免提醒无声丢失。投递带 `correlation_id`，`ReminderService` 挂在回执扇出上等送达结果（#27）。
+
+送达结果这样处理：
+
+- `sent`：一次性提醒删行，重复提醒等下一次；
+- `failed`，以及渲染或投递途中抛异常（没有回执，由定时线程调 `reportFailure`）：60 秒后重试，一共送 3 次；用完记 ERROR，一次性提醒标成 `failed` 留在库里、不再自动发，重复提醒只放弃这一次；
+- `unknown`（超时、断连）：可能已经送到，按送达处理，不重发。HTTP 传输下连不上协议端也报 `unknown`，那时的提醒仍会漏掉。
+
+一次性提醒“发送中”时 `list_reminders` 不列出、`cancel_reminder` 取消不了（已经响了）；等着重试的和标成失败的都列得出、取消得掉，失败的带“没能送达”字样、不占 20 条上限。重复提醒发送中列出的是下一次，取消后这一次没送到也不再重试。
 
 ### 15.4 重启恢复
 
 `ReminderService` 构造时从 `loadPending` 重建队列：
 
 - 未到期事件正常入队；
+- 停在“发送中”的（`loadSending`）没等到送达结果，和漏触发的一样，按下面的规则补发；
 - 一次性提醒错过不超过 24 小时的立即补发（`late` 标记，prompt 中注明迟到并致歉），超过 24 小时的删行并记警告；
 - 重复提醒错过不超过 24 小时的只入队补发迟到事件，触发时自然滚动到下一次（避免"构造滚动 + 触发滚动"双重入队）；超过 24 小时的不补发，直接滚动到下一次。
 
@@ -1757,7 +1766,7 @@ lock → 判断 empty → move front → pop → unlock
 | 群卡缓存 | `GroupCards` 的 mutex（只护按群的缓存；调后端读写库时不持它，库经记忆库自己的 `dbMutex`） | 消息工作线程（@ 回复、写群卡工具、`forget_guidance`）、群 lane、回想线程 |
 | 群缓冲镜像 | `GroupContextStore::mutex`（SQLite 写在锁外） | 消息工作线程、定时线程、群 lane、瞥视 worker（findText/updateText） |
 | 模型用量连接 | `ModelUsageStore::dbMutex`（叶子锁：持有时除日志队列锁外不取别的锁） | 全部会调模型的线程（写）、面板线程（读）、定时线程（清理明细） |
-| 定时提醒队列与 reminders 连接 | `ReminderService::queueMutex` + `ReminderStore::dbMutex` | 消息工作线程（工具调用）、定时线程 |
+| 定时提醒队列与 reminders 连接 | `ReminderService::queueMutex` + `ReminderStore::dbMutex` | 消息工作线程（工具调用）、定时线程、传输线程（回执） |
 | 主动消息出口的队列 | `OutreachOutbox::queueMutex_`（只护入队、取走整批与把未发完的放回队首；`flush` 先 swap 再在锁外处理） | 任意线程 `post`（模型 worker、事件 worker、定时线程）；定时线程 `flush` |
 | 主动消息出口的去重与每小时计数 | `OutreachOutbox::stateMutex_`（叶子锁：只护 (来源,主题)→上次发送时刻与冷却、计入上限的发送时刻表、名额耗尽告警位，锁内不做渲染、不发消息） | 定时线程 `flush`（`post` 不取它） |
 | 主动消息出口的记录环与序号 | `OutreachOutbox::recordsMutex_`（叶子锁：只护 `nextSequence_` 与 50 条记录；发消息的端口调用在锁外） | 定时线程（写记录）、传输线程（`onReceipt` 回填）、任意读 `recent` 的线程 |

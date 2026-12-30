@@ -231,7 +231,7 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 		guard.run("取出到期提醒", [&] { dueReminders = reminders.popDue(nowSeconds()); });
 		for (const DueEvent &due : dueReminders)
 		{
-			guard.run("送达提醒 id=" + std::to_string(due.id), [&] {
+			const bool handedOver = guard.run("送达提醒 id=" + std::to_string(due.id), [&] {
 				std::string prompt = "现在是" + formatLocal(nowSeconds()) +
 									 "。你之前收到用户的委托：" + due.content +
 									 "。请把这个提醒转达给用户，简短自然。";
@@ -248,8 +248,12 @@ void pollingThread(ChatService &chatService, MessageSenderPort &sender,
 					response = "提醒（原定 " + formatLocal(due.scheduled_at) + "）：" + due.content;
 				}
 				sender.deliver(OutboundDelivery{
-					DirectMessageTarget{std::to_string(due.user_id)}, TextMessage{response}});
+					DirectMessageTarget{std::to_string(due.user_id)}, TextMessage{response},
+					std::nullopt, due.correlation_id});
 			});
+			// 途中出了异常就不会有回执，这里替它说明没送到，稍后重试
+			if (!handedOver)
+				guard.run("提醒放回重试", [&] { reminders.reportFailure(due); });
 		}
 
 		// 观察通道亲密度落库（T7）：内部节流，30s 间隔或累计 delta≥100 才真正写
@@ -857,6 +861,8 @@ int main(int argc, char **argv)
 	// 主动消息出口按 correlation_id 回填自己发出的记录（送达状态与真实消息 ID）
 	receiptFanout.addSink(&outbox);
 	receiptFanout.addSink(&receiptHealthSink);
+	// 提醒：送达才删，明确失败的稍后重试
+	receiptFanout.addSink(&reminderService);
 	OneBotEventDecoder oneBotEventDecoder;
 	OneBotMessageEncoder oneBotMessageEncoder;
 	// API 通道（T1 echo 关联）：WS 模式共用 WebSocketApiChannel，HTTP 模式用同步 HttpApiChannel
