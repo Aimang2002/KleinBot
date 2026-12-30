@@ -799,7 +799,7 @@ ConfigLoadResult ConfigLoader::loadDocument(const json &document) const
 
     // perception 节已迁出配置体系（用户定规 2026-09-15）：观察通道总开关与
     // 监控群集是运行时状态，由数据库独占管理（perception_meta.feature_enabled
-    // 与 group_cache.monitored），面板改动即时生效、无需重启。
+    // 与 monitored_groups），面板改动即时生效、无需重启。
     // 旧配置里的 perception 节静默忽略，避免升级时产生未知字段告警
     if (document.contains("perception"))
     {

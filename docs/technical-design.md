@@ -945,7 +945,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 群消息不参与入站连发合并（R2.2，2026-11-08 只做私聊）：群 @ 路径每条有自己的决策记录与回执，合并留到 `affect.enforce` 之后再议。
 
-观察通道（`src/Perception/`）覆盖被观察群的计数积累与**内容级话题跟进**。**总开关与监控群集是运行时状态，唯一真值来源是数据库**（`perception_meta.feature_enabled` 与 `group_cache.monitored`，项目规则 2026-09-15）——配置体系没有 perception 节，面板改动直接落库并即时生效、无需重启。门控为"总开关 + 该群监控中 + 群聊消息"三重，私聊与非监控群一律 no-op；组合根只在总开关开启时构造各 Store（关闭时不动用户数据库），而状态服务 `GroupListService` 恒构造（面板选择器与开关在关闭时也要可用）。挂在四条线程上：`workingThread` 全量群消息入内容库（超长刷屏分支除外）并喂话题会话；`pollingThread` 每 3 秒做亲密度 flush、内容库 TTL 清理与会话 pump；`Message::dispatch` 把她的群出站入库；话题会话轮任务经 `KeyedTaskScheduler` 按**群 lane**（user_id 高位标志位）在 worker 内执行。
+观察通道（`src/Perception/`）覆盖被观察群的计数积累与**内容级话题跟进**。**总开关与监控群集是运行时状态，唯一真值来源是数据库**（`perception_meta.feature_enabled` 与 `monitored_groups` 表，项目规则 2026-09-15；`monitored_groups` 与协议端群列表缓存 `group_cache` 分开存，刷新只重写缓存，#37）——配置体系没有 perception 节，面板改动直接落库并即时生效、无需重启。门控为"总开关 + 该群监控中 + 群聊消息"三重，私聊与非监控群一律 no-op；组合根只在总开关开启时构造各 Store（关闭时不动用户数据库），而状态服务 `GroupListService` 恒构造（面板选择器与开关在关闭时也要可用）。挂在四条线程上：`workingThread` 全量群消息入内容库（超长刷屏分支除外）并喂话题会话；`pollingThread` 每 3 秒做亲密度 flush、内容库 TTL 清理与会话 pump；`Message::dispatch` 把她的群出站入库；话题会话轮任务经 `KeyedTaskScheduler` 按**群 lane**（user_id 高位标志位）在 worker 内执行。
 
 四条数据链路：
 

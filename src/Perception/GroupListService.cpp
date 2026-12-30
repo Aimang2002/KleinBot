@@ -23,6 +23,11 @@ std::string columnText(sqlite3_stmt *statement, int column)
     const unsigned char *text = sqlite3_column_text(statement, column);
     return text ? reinterpret_cast<const char *>(text) : "";
 }
+
+bool execute(sqlite3 *db, const std::string &sql)
+{
+    return sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+}
 }
 
 GroupListService::GroupListService(const std::string &dbPath, OneBotApiChannel &api)
@@ -50,13 +55,23 @@ GroupListService::GroupListService(const std::string &dbPath, OneBotApiChannel &
         " name TEXT NOT NULL DEFAULT '',"
         " member_count INTEGER NOT NULL DEFAULT 0,"
         " avatar_url TEXT NOT NULL DEFAULT '',"
-        " monitored INTEGER NOT NULL DEFAULT 0," // 0/1：1=监控该群
-        " refreshed_ts INTEGER NOT NULL DEFAULT 0);";
+        " monitored INTEGER NOT NULL DEFAULT 0," // 给旧程序看的副本，真值在 monitored_groups
+        " refreshed_ts INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE IF NOT EXISTS monitored_groups ("
+        " group_id INTEGER PRIMARY KEY);";
     char *err = nullptr;
     if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
     {
         LOG_ERROR("观察状态库建表失败：" + std::string(err ? err : "?"));
         sqlite3_free(err);
+        sqlite3_close(db);
+        db = nullptr;
+        return;
+    }
+    // 并不成就不能往下走：监控集读不全，下次刷新会按这份不全的写回缓存
+    if (!mergeMonitoredFromCache())
+    {
+        LOG_ERROR("监控群没能读出来，观察通道与面板群列表不可用");
         sqlite3_close(db);
         db = nullptr;
         return;
@@ -71,6 +86,31 @@ GroupListService::~GroupListService()
 {
     if (db != nullptr)
         sqlite3_close(db);
+}
+
+bool GroupListService::writeInTransaction(const char *purpose, const std::function<bool()> &write)
+{
+    if (db == nullptr)
+        return false;
+    if (execute(db, "BEGIN IMMEDIATE;") && write() && execute(db, "COMMIT;"))
+        return true;
+    LOG_ERROR("观察状态库写入失败，已撤销（" + std::string(purpose) + "）：" +
+              std::string(sqlite3_errmsg(db)));
+    execute(db, "ROLLBACK;");
+    return false;
+}
+
+// 本程序写库时两边总是一致的，所以不一致只有两个来历：库是旧程序建的，或换回旧程序用过一阵。
+// 两种情形都以缓存里有的行为准；缓存里没有的行说明不了什么（旧程序刷新时会把它丢掉），监控照旧保留
+bool GroupListService::mergeMonitoredFromCache()
+{
+    return writeInTransaction("并回旧程序记的监控群", [this]
+        {
+            return execute(db, "DELETE FROM monitored_groups WHERE group_id IN"
+                               " (SELECT group_id FROM group_cache WHERE monitored=0);") &&
+                   execute(db, "INSERT OR IGNORE INTO monitored_groups (group_id)"
+                               " SELECT group_id FROM group_cache WHERE monitored<>0;");
+        });
 }
 
 std::string GroupListService::readMeta(const std::string &key) const
@@ -116,7 +156,7 @@ void GroupListService::loadStateFromDisk()
 
     // 监控群集（含未在群列表中的群号——手动输入也据此持久化）
     sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT group_id FROM group_cache WHERE monitored=1;", -1,
+    if (sqlite3_prepare_v2(db, "SELECT group_id FROM monitored_groups;", -1,
                            &statement, nullptr) == SQLITE_OK)
     {
         while (sqlite3_step(statement) == SQLITE_ROW)
@@ -149,6 +189,19 @@ void GroupListService::rebuildMirrorFromDisk()
     }
     std::lock_guard<std::mutex> lock(mutex_);
     mirror_ = std::move(restored);
+    // 监控着、缓存里却没有的群（旧程序刷新时丢的）：补进列表，面板上才看得到
+    for (const std::uint64_t groupId : monitored_)
+    {
+        const bool listed = std::any_of(mirror_.begin(), mirror_.end(), [groupId](const GroupListEntry &entry)
+                                        { return entry.groupId == groupId; });
+        if (listed)
+            continue;
+        GroupListEntry entry;
+        entry.groupId = groupId;
+        entry.avatarUrl = avatarUrlFor(groupId);
+        entry.monitored = true;
+        mirror_.push_back(std::move(entry));
+    }
 }
 
 bool GroupListService::featureEnabled() const
@@ -163,9 +216,9 @@ bool GroupListService::setFeatureEnabled(bool enabled)
         std::lock_guard<std::mutex> lock(mutex_);
         if (enabled_ == enabled)
             return true;
-        enabled_ = enabled;
         if (!writeMeta(kFeatureEnabledKey, enabled ? "1" : "0"))
             return false;
+        enabled_ = enabled;
     }
     LOG_INFO(std::string("观察通道总开关已") + (enabled ? "开启" : "关闭") +
              "（数据库生效，无需重启）");
@@ -187,27 +240,34 @@ bool GroupListService::setMonitored(std::uint64_t groupId, bool monitored)
         const bool already = monitored_.find(groupId) != monitored_.end();
         if (already == monitored)
             return true;
+
+        auto listed = std::find_if(mirror_.begin(), mirror_.end(), [groupId](const GroupListEntry &entry)
+                                   { return entry.groupId == groupId; });
+        // 群列表里没有这个群号（机器人不在群里、还没拉到列表）时也留一行，面板上才看得到它；
+        // 群名、人数等下次刷新再填
+        GroupListEntry entry;
+        if (listed != mirror_.end())
+            entry = *listed;
+        entry.groupId = groupId;
+        entry.avatarUrl = avatarUrlFor(groupId);
+        entry.monitored = monitored;
+
+        const std::string id = std::to_string(groupId);
+        const std::string intent = monitored
+            ? "INSERT OR IGNORE INTO monitored_groups (group_id) VALUES (" + id + ");"
+            : "DELETE FROM monitored_groups WHERE group_id=" + id + ";";
+        // 先写库再改内存：没写成时两边都保持原样
+        if (!writeInTransaction("切换监控", [&] { return execute(db, intent) && writeCacheRow(entry); }))
+            return false;
+
         if (monitored)
-        {
             monitored_.insert(groupId);
-            // 群列表里没有该群号（机器人不在群里/尚未拉取）也要落行，
-            // 否则监控意图无处保存；元数据留给后续刷新填充
-            sqlite3_exec(db,
-                         ("INSERT OR IGNORE INTO group_cache (group_id, avatar_url)"
-                          " VALUES (" + std::to_string(groupId) + ", '" +
-                          avatarUrlFor(groupId) + "');").c_str(),
-                         nullptr, nullptr, nullptr);
-        }
         else
-        {
             monitored_.erase(groupId);
-        }
-        for (GroupListEntry &entry : mirror_)
-        {
-            if (entry.groupId == groupId)
-                entry.monitored = monitored;
-        }
-        persistMonitoredUnderLock();
+        if (listed != mirror_.end())
+            *listed = std::move(entry);
+        else
+            mirror_.push_back(std::move(entry));
     }
     LOG_INFO("群 " + std::to_string(groupId) + (monitored ? " 已开启监控" : " 已关闭监控") +
              "（数据库生效，无需重启）");
@@ -226,29 +286,25 @@ std::vector<std::uint64_t> GroupListService::monitoredGroups() const
     return {monitored_.begin(), monitored_.end()};
 }
 
-void GroupListService::persistMonitoredUnderLock()
+bool GroupListService::writeCacheRow(const GroupListEntry &entry)
 {
-    if (db == nullptr)
-        return;
-    // 全量归零 + 监控集置 1（幂等）：monitored 是 0/1 布尔
-    if (sqlite3_exec(db, "UPDATE group_cache SET monitored = 0;", nullptr, nullptr,
-                     nullptr) != SQLITE_OK)
-    {
-        LOG_ERROR("group_cache.monitored 归零失败：" + std::string(sqlite3_errmsg(db)));
-        return;
-    }
     sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, "UPDATE group_cache SET monitored = 1 WHERE group_id = ?1;",
+    // 协议端偶尔会把同一个群报两遍，用 REPLACE：后一条覆盖前一条，不让整次刷新失败
+    if (sqlite3_prepare_v2(db,
+                           "INSERT OR REPLACE INTO group_cache"
+                           " (group_id, name, member_count, avatar_url, monitored, refreshed_ts)"
+                           " VALUES (?1,?2,?3,?4,?5,?6);",
                            -1, &statement, nullptr) != SQLITE_OK)
-        return;
-    for (std::uint64_t groupId : monitored_)
-    {
-        sqlite3_reset(statement);
-        sqlite3_clear_bindings(statement);
-        sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(groupId));
-        sqlite3_step(statement);
-    }
+        return false;
+    sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(entry.groupId));
+    sqlite3_bind_text(statement, 2, entry.name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(statement, 3, entry.memberCount);
+    sqlite3_bind_text(statement, 4, entry.avatarUrl.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(statement, 5, entry.monitored ? 1 : 0);
+    sqlite3_bind_int64(statement, 6, entry.refreshedTs);
+    const bool written = sqlite3_step(statement) == SQLITE_DONE;
     sqlite3_finalize(statement);
+    return written;
 }
 
 std::string GroupListService::avatarUrlFor(std::uint64_t groupId)
@@ -300,57 +356,35 @@ void GroupListService::applyFetchedList(const std::vector<GroupListEntry> &fetch
     std::vector<GroupListEntry> merged = fetched;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        // 协议端数据整表覆写，monitored 由监控集派生（唯一真值），
-        // 刷新不得丢失监控状态——含未在列表中的手动群号（补回镜像）
-        for (GroupListEntry &entry : merged)
-            entry.monitored = monitored_.find(entry.groupId) != monitored_.end();
-
         std::set<std::uint64_t> present;
-        for (const GroupListEntry &entry : merged)
-            present.insert(entry.groupId);
-        for (std::uint64_t groupId : monitored_)
+        for (GroupListEntry &entry : merged)
         {
-            if (present.find(groupId) != present.end())
-                continue;
-            for (const GroupListEntry &existing : mirror_)
+            entry.monitored = monitored_.find(entry.groupId) != monitored_.end();
+            present.insert(entry.groupId);
+        }
+        // 监控中但协议端没报的群（手动加的群号）留在列表里，面板上才看得到
+        for (const GroupListEntry &existing : mirror_)
+        {
+            if (monitored_.count(existing.groupId) > 0 && present.count(existing.groupId) == 0)
+                merged.push_back(existing);
+        }
+
+        // 只重写缓存，不碰 monitored_groups
+        const bool written = writeInTransaction("刷新群列表", [&]
             {
-                if (existing.groupId != groupId)
-                    continue;
-                merged.push_back(existing); // 手动加入但不在机器人群列表里的群号
-                break;
-            }
+                return execute(db, "DELETE FROM group_cache;") &&
+                       std::all_of(merged.begin(), merged.end(),
+                                   [this](const GroupListEntry &entry) { return writeCacheRow(entry); });
+            });
+        if (!written)
+        {
+            nextAttemptTs_ = now + kRetryCooldownSeconds;
+            return;
         }
         mirror_ = merged;
         ready_ = true;
         nextAttemptTs_ = now + kRefreshIntervalSeconds; // 成功后降频为日级刷新
-        persistMonitoredUnderLock();
     }
-
-    if (sqlite3_exec(db, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr) != SQLITE_OK)
-        return;
-    sqlite3_exec(db, "DELETE FROM group_cache;", nullptr, nullptr, nullptr);
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db,
-                           "INSERT INTO group_cache"
-                           " (group_id, name, member_count, avatar_url, monitored, refreshed_ts)"
-                           " VALUES (?1,?2,?3,?4,?5,?6);",
-                           -1, &statement, nullptr) == SQLITE_OK)
-    {
-        for (const GroupListEntry &entry : merged)
-        {
-            sqlite3_reset(statement);
-            sqlite3_clear_bindings(statement);
-            sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(entry.groupId));
-            sqlite3_bind_text(statement, 2, entry.name.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(statement, 3, entry.memberCount);
-            sqlite3_bind_text(statement, 4, entry.avatarUrl.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(statement, 5, entry.monitored ? 1 : 0);
-            sqlite3_bind_int64(statement, 6, entry.refreshedTs);
-            sqlite3_step(statement);
-        }
-        sqlite3_finalize(statement);
-    }
-    sqlite3_exec(db, "COMMIT;", nullptr, nullptr, nullptr);
     LOG_INFO("群列表已刷新：" + std::to_string(merged.size()) + " 个群");
 }
 

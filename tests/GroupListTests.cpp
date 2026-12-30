@@ -105,6 +105,15 @@ int monitoredOf(const std::vector<std::pair<std::uint64_t, int>> &flags, std::ui
     return -1; // 无行
 }
 
+bool executeSql(const std::string &dbPath, const std::string &sql)
+{
+    sqlite3 *database = nullptr;
+    const bool done = sqlite3_open(dbPath.c_str(), &database) == SQLITE_OK &&
+                      sqlite3_exec(database, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
+    sqlite3_close(database);
+    return done;
+}
+
 std::string readMeta(const std::string &dbPath, const std::string &key)
 {
     sqlite3 *database = nullptr;
@@ -256,6 +265,91 @@ TEST(GroupListServiceTest, RefreshPreservesMonitoredState)
         EXPECT_TRUE(reloaded.isMonitored(7777)) << "不在列表中的手动群号仍受监控";
         EXPECT_FALSE(findEntry(entries, 5555)->monitored);
     }
+}
+
+// Issue #37：手动加的群号，同一次运行里刷新过群列表、再重启，监控还在
+TEST(GroupListServiceTest, ManualGroupSurvivesRefreshAndRestart)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    FakeApiChannel api;
+    api.result.retcode = 0;
+    api.result.data = twoGroups();
+    {
+        GroupListService service(dbPath, api);
+        EXPECT_TRUE(service.setMonitored(7777, true));
+        EXPECT_NE(findEntry(service.snapshot(), 7777), nullptr) << "面板马上看得到";
+        service.poll(1000);
+        ASSERT_EQ(service.snapshot().size(), 3U);
+        // 旧程序只认缓存里的这一列：换回旧程序也不丢
+        EXPECT_EQ(monitoredOf(readMonitoredFlags(dbPath), 7777), 1);
+    }
+    {
+        GroupListService restarted(dbPath, api);
+        EXPECT_TRUE(restarted.isMonitored(7777));
+        EXPECT_TRUE(restarted.setMonitored(7777, false));
+    }
+    GroupListService restarted(dbPath, api);
+    EXPECT_FALSE(restarted.isMonitored(7777));
+}
+
+// 旧库只有 group_cache.monitored：第一次打开搬过来。换回旧程序期间开的、关的也并回来；
+// 旧程序刷新时丢掉的那一行不代表取消监控
+TEST(GroupListServiceTest, MonitoredStateMovesBetweenOldAndNewPrograms)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    ASSERT_TRUE(executeSql(dbPath, "CREATE TABLE group_cache ("
+                                   " group_id INTEGER PRIMARY KEY,"
+                                   " name TEXT NOT NULL DEFAULT '',"
+                                   " member_count INTEGER NOT NULL DEFAULT 0,"
+                                   " avatar_url TEXT NOT NULL DEFAULT '',"
+                                   " monitored INTEGER NOT NULL DEFAULT 0,"
+                                   " refreshed_ts INTEGER NOT NULL DEFAULT 0);"
+                                   "INSERT INTO group_cache (group_id, name, monitored) VALUES"
+                                   " (8823, '原神交流群', 1), (9001, '闲聊群', 0), (7777, '', 1);"));
+    FakeApiChannel api;
+    {
+        GroupListService service(dbPath, api);
+        EXPECT_EQ(service.monitoredGroups(), (std::vector<std::uint64_t>{7777, 8823}));
+    }
+    ASSERT_TRUE(executeSql(dbPath, "UPDATE group_cache SET monitored=0 WHERE group_id=8823;"
+                                   "UPDATE group_cache SET monitored=1 WHERE group_id=9001;"
+                                   "DELETE FROM group_cache WHERE group_id=7777;"));
+    GroupListService service(dbPath, api);
+    EXPECT_EQ(service.monitoredGroups(), (std::vector<std::uint64_t>{7777, 9001}));
+    EXPECT_NE(findEntry(service.snapshot(), 7777), nullptr) << "面板上还看得到";
+}
+
+// 写库中途失败：库和内存都保持原样，刷新过一会儿重试
+TEST(GroupListServiceTest, FailedWriteLeavesDatabaseAndMemoryUnchanged)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    FakeApiChannel api;
+    api.result.retcode = 0;
+    api.result.data = twoGroups();
+    GroupListService service(dbPath, api);
+    EXPECT_TRUE(service.setMonitored(8823, true));
+
+    // 让 9001 这一行写不进去
+    ASSERT_TRUE(executeSql(dbPath, "CREATE TRIGGER reject_group BEFORE INSERT ON group_cache"
+                                   " WHEN NEW.group_id = 9001"
+                                   " BEGIN SELECT RAISE(ABORT, 'rejected'); END;"));
+    service.poll(1000);
+    EXPECT_EQ(service.snapshot().size(), 1U);
+    const auto flags = readMonitoredFlags(dbPath);
+    ASSERT_EQ(flags.size(), 1U) << "整表重写要撤销，不能只剩一半";
+    EXPECT_EQ(monitoredOf(flags, 8823), 1);
+
+    EXPECT_FALSE(service.setMonitored(9001, true));
+    EXPECT_FALSE(service.isMonitored(9001));
+
+    ASSERT_TRUE(executeSql(dbPath, "DROP TRIGGER reject_group;"));
+    service.poll(1000 + 61);
+    EXPECT_EQ(service.snapshot().size(), 2U);
+    EXPECT_TRUE(service.isMonitored(8823));
+    EXPECT_FALSE(service.isMonitored(9001));
 }
 
 // 总开关：0/1 入库，默认关闭，重启恢复
