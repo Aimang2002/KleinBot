@@ -22,7 +22,7 @@
 namespace
 {
 constexpr std::int64_t kDay = 86400;
-constexpr std::uint64_t kGroup = 882926802;
+constexpr std::uint64_t kGroup = 800000002;
 constexpr std::uint64_t kOtherGroup = 123456789;
 constexpr std::uint64_t kAqing = 20002;
 constexpr std::uint64_t kLaoyu = 30003;

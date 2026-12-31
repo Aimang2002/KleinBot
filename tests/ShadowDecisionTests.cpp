@@ -84,7 +84,7 @@ struct ShadowFixture
     {
         InboundMessage message;
         message.message_type = "group";
-        message.group_id = 1026024045;
+        message.group_id = 1000000045;
         message.user_id = 1477646;
         card = atReplySituation(message, "", {"inspect_image"}, 16);
         execution.executionId = affect::DecisionRecorder::newExecutionId();

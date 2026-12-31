@@ -35,7 +35,7 @@
 // 经历层 E3（ADR-030）：回想——材料装配、模型输出的校验与落账、调度、手动触发
 namespace
 {
-constexpr std::uint64_t kGroup = 882926802;
+constexpr std::uint64_t kGroup = 800000002;
 constexpr std::uint64_t kBot = 987654321;
 constexpr std::uint64_t kManager = 10001;
 constexpr std::uint64_t kAqing = 20002;

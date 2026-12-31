@@ -493,7 +493,7 @@ TEST(ChatServiceToolVenueTest, KnowledgeToolsReachOnlyTheManagersPrivateChat)
     EXPECT_FALSE(ledger.isOpen());
 
     ConversationScope managerInGroup = scopeOf(1);
-    managerInGroup.sharedScopeId = 882926802;
+    managerInGroup.sharedScopeId = 800000002;
     EXPECT_EQ(fixture.chat.reply(managerInGroup, "你好").text, "好的");
     ASSERT_EQ(requests.size(), 4U);
     EXPECT_FALSE(offersTool(requests[2], "remember_guidance")) << "管理员在群里 @ 她";

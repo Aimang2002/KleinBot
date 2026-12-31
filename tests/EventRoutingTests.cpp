@@ -136,7 +136,7 @@ TEST(OneBotEventDecoderNoticeTest, StringTypedNumericFieldsStillDecode)
     const auto event = decoder.decode(R"({
         "post_type": "message",
         "message_type": "private",
-        "user_id": "1472807646",
+        "user_id": "1000000046",
         "group_id": "8823",
         "time": "1757010400",
         "message_id": "1234567",
@@ -145,7 +145,7 @@ TEST(OneBotEventDecoderNoticeTest, StringTypedNumericFieldsStillDecode)
     })");
 
     ASSERT_TRUE(event.has_value());
-    EXPECT_EQ(event->user_id, 1472807646ULL);
+    EXPECT_EQ(event->user_id, 1000000046ULL);
     EXPECT_EQ(event->group_id, 8823ULL);
     EXPECT_EQ(event->message_timestamp, 1757010400LL);
     EXPECT_EQ(event->plain_text, "test");

@@ -32,7 +32,7 @@
 namespace
 {
 constexpr std::int64_t kDay = 86400;
-constexpr std::uint64_t kGroup = 882926802;
+constexpr std::uint64_t kGroup = 800000002;
 constexpr std::uint64_t kOtherGroup = 123456789;
 constexpr std::uint64_t kManager = 10001;
 constexpr std::uint64_t kAqing = 20002;
@@ -1735,7 +1735,7 @@ TEST(KnowledgeToolTest, RememberGoesThroughTeachingAndDoesNotFade)
     EXPECT_EQ(call(remember, {{"text", "当别人倒苦水时，我只接一句体谅的话"}, {"scope", "global"}}),
               "这句本来就记着，算再确认一次（#1｜全局）：当别人倒苦水时，我只接一句体谅的话");
     // 新记的一律全局（ADR-035）：不收挂群、挂人的范围，也不悄悄当成全局记
-    EXPECT_EQ(call(remember, {{"text", "当夜深了时，我少说话"}, {"scope", "group:882926802"}}),
+    EXPECT_EQ(call(remember, {{"text", "当夜深了时，我少说话"}, {"scope", "group:800000002"}}),
               "新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
     EXPECT_EQ(call(remember, {{"text", "当别人说话直时，我不用绕弯"}, {"scope", "user：20002"}}),
               "新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
@@ -1754,7 +1754,7 @@ TEST(KnowledgeToolTest, RememberGoesThroughTeachingAndDoesNotFade)
                             "teaching");
     harness.now += 60;
     EXPECT_EQ(call(remember, {{"text", "当大家晚上斗图时，我插不上话就不出声"}, {"replaces", "#" + std::to_string(legacy)}}),
-              "改好了（#" + std::to_string(legacy) + "｜群 882926802）：当大家晚上斗图时，我插不上话就不出声");
+              "改好了（#" + std::to_string(legacy) + "｜群 800000002）：当大家晚上斗图时，我插不上话就不出声");
     EXPECT_EQ(harness.ledger.find(legacy)->version, 2);
 
     EXPECT_EQ(call(remember, {{"text", "别人倒苦水时只接一句"}}), "没记下：行为要写成“当…时，我…”。");
@@ -1796,7 +1796,7 @@ TEST(KnowledgeToolTest, ReviewListsEntriesWithScopeStrengthOriginAndTime)
     const std::string everything = call(review, nlohmann::json::object());
     EXPECT_EQ(everything, "认识账本（3 条）：\n"
                           "#3｜全局｜当别人倒苦水时，我只接一句｜强度 1.00｜教导｜最后确认 " + when + "\n"
-                          "#2｜群 882926802｜这个群里晚上少说话｜强度 1.00｜教导｜最后确认 " + when + "\n"
+                          "#2｜群 800000002｜这个群里晚上少说话｜强度 1.00｜教导｜最后确认 " + when + "\n"
                           "#1｜关于 20002｜阿青说话直｜强度 1.00｜教导｜最后确认 " + when)
         << "全局在前，再按群、按人";
     EXPECT_EQ(call(review, {{"scope", "global"}}),
@@ -1804,7 +1804,7 @@ TEST(KnowledgeToolTest, ReviewListsEntriesWithScopeStrengthOriginAndTime)
     EXPECT_NE(call(review, {{"scope", "user:20002"}}).find("阿青说话直"), std::string::npos);
     EXPECT_EQ(call(review, {{"scope", "user:30003"}}), "关于 30003：没有条目。");
     const std::string one = call(review, {{"id", 2}});
-    EXPECT_NE(one.find("#2｜群 882926802｜这个群里晚上少说话"), std::string::npos) << one;
+    EXPECT_NE(one.find("#2｜群 800000002｜这个群里晚上少说话"), std::string::npos) << one;
     EXPECT_NE(one.find("新增·教导｜这个群里晚上少说话"), std::string::npos) << one;
     EXPECT_EQ(call(review, {{"id", 99}}), "没有这一条。");
 }
@@ -1876,7 +1876,7 @@ TEST(KnowledgeToolTest, ForgetWithdrawsWithHistoryOrClearsAWholeScope)
     EXPECT_TRUE(erasedGroups.empty()) << "按人忘掉不动群卡";
     EXPECT_EQ(call(forget, {{"scope", "user:20002"}}), "关于 20002 本来就没有条目。");
     // 按群忘掉时，那个群的群卡与等着重发的回想一起删（ADR-036、ADR-037）
-    EXPECT_EQ(call(forget, {{"scope", "group:882926802"}}),
-              "群 882926802 的 1 条删了（连同变化记录）。群卡 2 项也删了。等着重新回想的 3 份旧群聊也删了。");
+    EXPECT_EQ(call(forget, {{"scope", "group:800000002"}}),
+              "群 800000002 的 1 条删了（连同变化记录）。群卡 2 项也删了。等着重新回想的 3 份旧群聊也删了。");
     EXPECT_EQ(erasedGroups, (std::vector<std::uint64_t>{kGroup}));
 }
