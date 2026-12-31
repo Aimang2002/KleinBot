@@ -9,6 +9,7 @@
  * 统计是旁路：库打不开或写不了时只记日志，不影响模型调用。
  */
 #include "../Port/ModelUsageReporter.h"
+#include "SqliteConnection.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -35,7 +36,6 @@ public:
     using Clock = std::function<std::int64_t()>; // 秒；空 = 系统时钟
 
     explicit ModelUsageStore(const std::string &dbPath, Clock clock = {});
-    ~ModelUsageStore() override;
     ModelUsageStore(const ModelUsageStore &) = delete;
     ModelUsageStore &operator=(const ModelUsageStore &) = delete;
 
@@ -65,7 +65,7 @@ private:
     bool addToDay(const ModelUsage &usage, const std::string &localDate);
     bool addCall(const ModelUsage &usage, std::int64_t calledAt);
 
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     std::mutex dbMutex;
     Clock clock;
 };

@@ -19,6 +19,7 @@
  */
 
 #include "../Network/OneBotApiChannel.h"
+#include "../Persistence/SqliteConnection.h"
 
 #include <cstdint>
 #include <ctime>
@@ -27,8 +28,6 @@
 #include <set>
 #include <string>
 #include <vector>
-
-struct sqlite3;
 
 struct GroupListEntry
 {
@@ -44,8 +43,6 @@ class GroupListService
 {
 public:
     GroupListService(const std::string &dbPath, OneBotApiChannel &api);
-
-    ~GroupListService();
 
     GroupListService(const GroupListService &) = delete;
     GroupListService &operator=(const GroupListService &) = delete;
@@ -85,7 +82,7 @@ private:
     std::string readMeta(const std::string &key) const;
     static std::string avatarUrlFor(std::uint64_t groupId);
 
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     OneBotApiChannel &api;
     mutable std::mutex mutex_;
     std::vector<GroupListEntry> mirror_;

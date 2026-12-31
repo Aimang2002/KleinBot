@@ -1,7 +1,8 @@
 #include "ReminderStore.h"
-#include "SqliteColumns.h"
+#include "SchemaUpgrade.h"
+#include "SqliteStatement.h"
 #include "../Log/Log.h"
-#include "../utils/FsUtil.h"
+#include "../Log/LogText.h"
 
 #include <cstddef>
 #include <ctime>
@@ -12,72 +13,50 @@ namespace
 constexpr const char *kWillTrigger =
     "(state='waiting' OR (state='sending' AND repeat_rule<>'none'))";
 
-// 送达状态（#27）：之前建的表没有这三列。都带默认值，旧程序照常读写这张表；旧行就是“等着触发”
-bool addDeliveryColumns(sqlite3 *db)
+void createTables(sqlite3 *db)
 {
-    return addColumnIfMissing(db, "reminders", "state", "TEXT NOT NULL DEFAULT 'waiting'") &&
-           addColumnIfMissing(db, "reminders", "occurrence_at", "INTEGER NOT NULL DEFAULT 0") &&
-           addColumnIfMissing(db, "reminders", "attempts", "INTEGER NOT NULL DEFAULT 0");
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS reminders ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " user_id INTEGER NOT NULL,"
+               " content TEXT NOT NULL,"
+               " trigger_at INTEGER NOT NULL,"
+               " repeat_rule TEXT NOT NULL DEFAULT 'none',"
+               " created_at INTEGER NOT NULL,"
+               " state TEXT NOT NULL DEFAULT 'waiting',"
+               " occurrence_at INTEGER NOT NULL DEFAULT 0,"
+               " attempts INTEGER NOT NULL DEFAULT 0,"
+               " origin TEXT NOT NULL DEFAULT '');");
+    // 送达状态（#27）：之前建的表没有这三列。都带默认值，旧程序照常读写这张表；旧行就是“等着触发”
+    addColumnIfMissing(db, "reminders", "state", "TEXT NOT NULL DEFAULT 'waiting'");
+    addColumnIfMissing(db, "reminders", "occurrence_at", "INTEGER NOT NULL DEFAULT 0");
+    addColumnIfMissing(db, "reminders", "attempts", "INTEGER NOT NULL DEFAULT 0");
+    executeSql(db, "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(trigger_at);");
+    executeSql(db, "CREATE INDEX IF NOT EXISTS idx_reminders_user ON reminders(user_id, trigger_at);");
+}
+
+// 之前建的表没有“在哪设的”这一列；旧行为空，算不知道。
+// 不放进升级步骤：那里没成就整个不可用，而少了这一列提醒照样能响，不值得为它停掉
+bool addOriginColumn(sqlite3 *db)
+{
+    try
+    {
+        addColumnIfMissing(db, "reminders", "origin", "TEXT NOT NULL DEFAULT ''");
+        return true;
+    }
+    catch (const SqliteError &error)
+    {
+        LOG_ERROR("提醒表补不上来源列，照常提醒，只是不知道在哪设的：" + log_text::reasonOf(error));
+        return false;
+    }
 }
 }
 
 ReminderStore::ReminderStore(const std::string &dbPath)
+    : db(openStore(dbPath, "reminder", {createTables}, "提醒将不可持久化"))
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("SQLite 打开失败，提醒将不可持久化：" + std::string(sqlite3_errmsg(db)));
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    // WAL 提升并发写稳定性
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS reminders ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " user_id INTEGER NOT NULL,"
-        " content TEXT NOT NULL,"
-        " trigger_at INTEGER NOT NULL,"
-        " repeat_rule TEXT NOT NULL DEFAULT 'none',"
-        " created_at INTEGER NOT NULL,"
-        " state TEXT NOT NULL DEFAULT 'waiting',"
-        " occurrence_at INTEGER NOT NULL DEFAULT 0,"
-        " attempts INTEGER NOT NULL DEFAULT 0,"
-        " origin TEXT NOT NULL DEFAULT '');";
-    char *err = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
-    {
-        LOG_ERROR("SQLite 建表失败，提醒将不可持久化：" + std::string(err ? err : "?"));
-        sqlite3_free(err);
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    if (!addDeliveryColumns(db))
-    {
-        LOG_ERROR("提醒表缺送达状态的列，提醒将不可持久化");
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    // 之前建的表没有在哪设的这一列；旧行为空，算不知道
-    hasOriginColumn = addColumnIfMissing(db, "reminders", "origin", "TEXT NOT NULL DEFAULT ''");
-    sqlite3_exec(db,
-        "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(trigger_at);",
-        nullptr, nullptr, nullptr);
-    sqlite3_exec(db,
-        "CREATE INDEX IF NOT EXISTS idx_reminders_user ON reminders(user_id, trigger_at);",
-        nullptr, nullptr, nullptr);
-}
-
-ReminderStore::~ReminderStore()
-{
-    std::lock_guard<std::mutex> lock(dbMutex);
-    if (db)
-        sqlite3_close(db);
+    if (db != nullptr)
+        hasOriginColumn = addOriginColumn(db);
 }
 
 std::string ReminderStore::selectColumns() const

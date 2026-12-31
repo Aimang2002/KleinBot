@@ -1,6 +1,8 @@
 #ifndef REMINDER_STORE_H
 #define REMINDER_STORE_H
 
+#include "SqliteConnection.h"
+
 #include <sqlite3.h>
 #include <cstdint>
 #include <map>
@@ -39,7 +41,6 @@ class ReminderStore
 {
 public:
     explicit ReminderStore(const std::string &dbPath);
-    ~ReminderStore();
 
     ReminderStore(const ReminderStore &) = delete;
     ReminderStore &operator=(const ReminderStore &) = delete;
@@ -85,7 +86,7 @@ private:
     // 查询的开头；没有 origin 列时那一项取空串
     std::string selectColumns() const;
 
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     // 补不上 origin 列时为假：提醒照常工作，只是不记在哪设的
     bool hasOriginColumn = false;
     mutable std::mutex dbMutex;

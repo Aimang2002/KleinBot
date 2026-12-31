@@ -159,7 +159,7 @@ Documentation rules:
 
 - **加/改配置键**：`SchemaConfig.h`、`ConfigLoader.cpp`（两级 unknownFields 白名单 + 校验）、**`ConfigTemplate.cpp`（首跑骨架）**、**`config.example.json`**、`RuntimeSettings` 映射、规则表 `Bootstrap/ConfigRules.cpp` 加一行并回答是否实时生效（`applies(应用函数)` 或 `restart()`，2026-11-15 起取代改 `ConfigDiff.cpp`）、模块 Options + 组合根装配、`panel.html`（专用交互则接 `collectConfig`）、测试（含 `ConfigRulesTests` 的键数断言）、卷04 + README。
 - **加/改入站字段**：`Port/InboundMessage.h`、`OneBotEventDecoder`、卷05 字段提取表、卷06 字段表、消费方所在卷。
-- **加 SQLite 表**：Store 构造函数 DDL、卷13 表汇总与生命周期总表、集成测试。
+- **加 SQLite 表或列**：在那个模块的升级步骤末尾接一步（不改已有的步骤，见卷20 §7）、卷13 表汇总与生命周期总表、`SchemaUpgradeTests`。
 - **加线程/调度点**：`main.cpp` 生命周期、卷22 线程表、technical-design §4.2、退出链。
 - **加模块/源文件**：卷01 目录地图与体量参考、`architecture_dependency_test.py` 依赖约束、测试文件清单（卷21）。
 - **计数值/枚举变化**：全仓 grep 该数字或枚举名（卷内多处引用，如"全库 N 张表""M 个测试文件"）。

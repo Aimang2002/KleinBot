@@ -2,13 +2,12 @@
 #define IMAGE_ASSET_STORE_H
 
 #include "ImageAsset.h"
+#include "../Persistence/SqliteConnection.h"
 #include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
-
-struct sqlite3;
 
 // 图片资产库。同一份实现跑两个实例（ADR-019，2026-10-28）：
 //   - 个人库：表 image_assets，owner = user_id，永久（#重置上下文 清）
@@ -20,7 +19,6 @@ class ImageAssetStore
 public:
     ImageAssetStore(const std::string &dbPath, const std::string &assetDirectory,
                     std::string tableName = "image_assets", std::string idPrefix = "img_");
-    ~ImageAssetStore();
 
     ImageAssetStore(const ImageAssetStore &) = delete;
     ImageAssetStore &operator=(const ImageAssetStore &) = delete;
@@ -67,7 +65,7 @@ private:
     void removeFiles(const std::vector<ImageAsset> &assets) const;
     std::string selectPrefix() const;
 
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     std::string assetDirectory;
     const std::string table;
     const std::string idPrefix;

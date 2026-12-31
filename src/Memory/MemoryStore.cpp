@@ -4,8 +4,8 @@
 #include "MemoryQueryPlanner.h"
 #include "TextRecall.h"
 #include "../Log/Log.h"
-#include "../Persistence/SqliteColumns.h"
-#include "../utils/FsUtil.h"
+#include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 #include <algorithm>
 #include <ctime>
 #include <set>
@@ -54,14 +54,94 @@ std::string escapeLikePattern(const std::string &value)
 }
 
 // 来源（ADR-049）：之前建的表没有这两列。旧行补成“不知道来源、有原文行”，与它们实际的情况一致
-bool addOriginColumns(sqlite3 *db)
+void addOriginColumns(sqlite3 *db)
 {
     for (const char *table : {"memories", "memory_current_facts", "memory_fact_history"})
-        if (!addColumnIfMissing(db, table, "origin", "TEXT NOT NULL DEFAULT ''") ||
-            !addColumnIfMissing(db, table, "has_source_rows", "INTEGER NOT NULL DEFAULT 1"))
-            return false;
+    {
+        addColumnIfMissing(db, table, "origin", "TEXT NOT NULL DEFAULT ''");
+        addColumnIfMissing(db, table, "has_source_rows", "INTEGER NOT NULL DEFAULT 1");
+    }
     // 实体没有来源行号，只需要知道名字与别名从哪来
-    return addColumnIfMissing(db, "memory_entities", "origin", "TEXT NOT NULL DEFAULT ''");
+    addColumnIfMissing(db, "memory_entities", "origin", "TEXT NOT NULL DEFAULT ''");
+}
+
+void createTables(sqlite3 *db)
+{
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS memories ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " user_id INTEGER NOT NULL,"
+               " memory_key TEXT NOT NULL,"
+               " memory_type TEXT NOT NULL,"
+               " canonical_text TEXT NOT NULL,"
+               " search_text TEXT NOT NULL,"
+               " importance REAL NOT NULL DEFAULT 0.5,"
+               " confidence REAL NOT NULL DEFAULT 0.5,"
+               " source_start_id INTEGER NOT NULL DEFAULT 0,"
+               " source_end_id INTEGER NOT NULL DEFAULT 0,"
+               " active INTEGER NOT NULL DEFAULT 1,"
+               " created_at INTEGER NOT NULL,"
+               " updated_at INTEGER NOT NULL,"
+               " origin TEXT NOT NULL DEFAULT '',"
+               " has_source_rows INTEGER NOT NULL DEFAULT 1,"
+               " UNIQUE(user_id, memory_key));");
+    executeSql(db,
+               "CREATE INDEX IF NOT EXISTS idx_memories_user_active "
+               "ON memories(user_id, active, updated_at);");
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS memory_entities ("
+               " user_id INTEGER NOT NULL,"
+               " entity_key TEXT NOT NULL,"
+               " entity_type TEXT NOT NULL,"
+               " canonical_name TEXT NOT NULL,"
+               " aliases TEXT NOT NULL DEFAULT '',"
+               " created_at INTEGER NOT NULL,"
+               " updated_at INTEGER NOT NULL,"
+               " origin TEXT NOT NULL DEFAULT '',"
+               " PRIMARY KEY(user_id, entity_key));"
+               "CREATE TABLE IF NOT EXISTS memory_current_facts ("
+               " user_id INTEGER NOT NULL,"
+               " memory_key TEXT NOT NULL,"
+               " subject_key TEXT NOT NULL,"
+               " predicate TEXT NOT NULL,"
+               " value_text TEXT NOT NULL,"
+               " memory_type TEXT NOT NULL,"
+               " canonical_text TEXT NOT NULL,"
+               " search_text TEXT NOT NULL,"
+               " importance REAL NOT NULL DEFAULT 0.5,"
+               " confidence REAL NOT NULL DEFAULT 0.5,"
+               " source_start_id INTEGER NOT NULL DEFAULT 0,"
+               " source_end_id INTEGER NOT NULL DEFAULT 0,"
+               " updated_at INTEGER NOT NULL,"
+               " active INTEGER NOT NULL DEFAULT 1,"
+               " origin TEXT NOT NULL DEFAULT '',"
+               " has_source_rows INTEGER NOT NULL DEFAULT 1,"
+               " PRIMARY KEY(user_id, subject_key, predicate));"
+               "CREATE TABLE IF NOT EXISTS memory_fact_history ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " user_id INTEGER NOT NULL,"
+               " memory_key TEXT NOT NULL,"
+               " subject_key TEXT NOT NULL,"
+               " predicate TEXT NOT NULL,"
+               " value_text TEXT NOT NULL,"
+               " memory_type TEXT NOT NULL,"
+               " canonical_text TEXT NOT NULL,"
+               " search_text TEXT NOT NULL,"
+               " importance REAL NOT NULL DEFAULT 0.5,"
+               " confidence REAL NOT NULL DEFAULT 0.5,"
+               " source_start_id INTEGER NOT NULL DEFAULT 0,"
+               " source_end_id INTEGER NOT NULL DEFAULT 0,"
+               " valid_from_source_id INTEGER NOT NULL DEFAULT 0,"
+               " valid_to_source_id INTEGER,"
+               " status TEXT NOT NULL,"
+               " created_at INTEGER NOT NULL,"
+               " origin TEXT NOT NULL DEFAULT '',"
+               " has_source_rows INTEGER NOT NULL DEFAULT 1);"
+               "CREATE INDEX IF NOT EXISTS idx_memory_current_fact_lookup "
+               "ON memory_current_facts(user_id, subject_key, predicate, active);"
+               "CREATE INDEX IF NOT EXISTS idx_memory_fact_history_lookup "
+               "ON memory_fact_history(user_id, subject_key, predicate, valid_from_source_id);");
+    addOriginColumns(db);
 }
 
 // 够不着实体的来源时，事实只剩 subject_key 可说，和没有实体行时一样
@@ -74,126 +154,8 @@ void dropEntityNames(StructuredFactResult &fact)
 }
 
 MemoryStore::MemoryStore(const std::string &dbPath, WallClock clock)
-    : clock(orSystemClock(std::move(clock)))
+    : clock(orSystemClock(std::move(clock))), db(openStore(dbPath, "memory", {createTables}, "长期记忆不可用"))
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("长期记忆数据库打开失败：" + std::string(sqlite3_errmsg(db)));
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS memories ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " user_id INTEGER NOT NULL,"
-        " memory_key TEXT NOT NULL,"
-        " memory_type TEXT NOT NULL,"
-        " canonical_text TEXT NOT NULL,"
-        " search_text TEXT NOT NULL,"
-        " importance REAL NOT NULL DEFAULT 0.5,"
-        " confidence REAL NOT NULL DEFAULT 0.5,"
-        " source_start_id INTEGER NOT NULL DEFAULT 0,"
-        " source_end_id INTEGER NOT NULL DEFAULT 0,"
-        " active INTEGER NOT NULL DEFAULT 1,"
-        " created_at INTEGER NOT NULL,"
-        " updated_at INTEGER NOT NULL,"
-        " origin TEXT NOT NULL DEFAULT '',"
-        " has_source_rows INTEGER NOT NULL DEFAULT 1,"
-        " UNIQUE(user_id, memory_key));";
-    char *error = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &error) != SQLITE_OK)
-    {
-        LOG_ERROR("长期记忆建表失败：" + std::string(error ? error : "?"));
-        sqlite3_free(error);
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-
-    sqlite3_exec(db,
-                 "CREATE INDEX IF NOT EXISTS idx_memories_user_active "
-                 "ON memories(user_id, active, updated_at);",
-                 nullptr, nullptr, nullptr);
-
-    const char *structuredDdl =
-        "CREATE TABLE IF NOT EXISTS memory_entities ("
-        " user_id INTEGER NOT NULL,"
-        " entity_key TEXT NOT NULL,"
-        " entity_type TEXT NOT NULL,"
-        " canonical_name TEXT NOT NULL,"
-        " aliases TEXT NOT NULL DEFAULT '',"
-        " created_at INTEGER NOT NULL,"
-        " updated_at INTEGER NOT NULL,"
-        " origin TEXT NOT NULL DEFAULT '',"
-        " PRIMARY KEY(user_id, entity_key));"
-        "CREATE TABLE IF NOT EXISTS memory_current_facts ("
-        " user_id INTEGER NOT NULL,"
-        " memory_key TEXT NOT NULL,"
-        " subject_key TEXT NOT NULL,"
-        " predicate TEXT NOT NULL,"
-        " value_text TEXT NOT NULL,"
-        " memory_type TEXT NOT NULL,"
-        " canonical_text TEXT NOT NULL,"
-        " search_text TEXT NOT NULL,"
-        " importance REAL NOT NULL DEFAULT 0.5,"
-        " confidence REAL NOT NULL DEFAULT 0.5,"
-        " source_start_id INTEGER NOT NULL DEFAULT 0,"
-        " source_end_id INTEGER NOT NULL DEFAULT 0,"
-        " updated_at INTEGER NOT NULL,"
-        " active INTEGER NOT NULL DEFAULT 1,"
-        " origin TEXT NOT NULL DEFAULT '',"
-        " has_source_rows INTEGER NOT NULL DEFAULT 1,"
-        " PRIMARY KEY(user_id, subject_key, predicate));"
-        "CREATE TABLE IF NOT EXISTS memory_fact_history ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " user_id INTEGER NOT NULL,"
-        " memory_key TEXT NOT NULL,"
-        " subject_key TEXT NOT NULL,"
-        " predicate TEXT NOT NULL,"
-        " value_text TEXT NOT NULL,"
-        " memory_type TEXT NOT NULL,"
-        " canonical_text TEXT NOT NULL,"
-        " search_text TEXT NOT NULL,"
-        " importance REAL NOT NULL DEFAULT 0.5,"
-        " confidence REAL NOT NULL DEFAULT 0.5,"
-        " source_start_id INTEGER NOT NULL DEFAULT 0,"
-        " source_end_id INTEGER NOT NULL DEFAULT 0,"
-        " valid_from_source_id INTEGER NOT NULL DEFAULT 0,"
-        " valid_to_source_id INTEGER,"
-        " status TEXT NOT NULL,"
-        " created_at INTEGER NOT NULL,"
-        " origin TEXT NOT NULL DEFAULT '',"
-        " has_source_rows INTEGER NOT NULL DEFAULT 1);"
-        "CREATE INDEX IF NOT EXISTS idx_memory_current_fact_lookup "
-        "ON memory_current_facts(user_id, subject_key, predicate, active);"
-        "CREATE INDEX IF NOT EXISTS idx_memory_fact_history_lookup "
-        "ON memory_fact_history(user_id, subject_key, predicate, valid_from_source_id);";
-    error = nullptr;
-    if (sqlite3_exec(db, structuredDdl, nullptr, nullptr, &error) != SQLITE_OK)
-    {
-        LOG_ERROR("结构化记忆建表失败：" + std::string(error ? error : "?"));
-        sqlite3_free(error);
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    if (!addOriginColumns(db))
-    {
-        sqlite3_close(db);
-        db = nullptr;
-    }
-}
-
-MemoryStore::~MemoryStore()
-{
-    std::lock_guard<std::mutex> lock(dbMutex);
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 bool MemoryStore::isOpen() const

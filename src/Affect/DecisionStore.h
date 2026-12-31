@@ -2,6 +2,7 @@
 #define AFFECT_DECISION_STORE_H
 
 #include "DecisionRecord.h"
+#include "../Persistence/SqliteConnection.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -9,8 +10,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-
-struct sqlite3;
 
 namespace affect
 {
@@ -24,7 +23,6 @@ class DecisionStore
 {
 public:
     explicit DecisionStore(std::string dbPath);
-    ~DecisionStore();
 
     DecisionStore(const DecisionStore &) = delete;
     DecisionStore &operator=(const DecisionStore &) = delete;
@@ -79,7 +77,7 @@ public:
 
 private:
     const std::string path;
-    sqlite3 *db = nullptr;      // 只在 open() 里由空变非空一次，之后到析构不变
+    SqliteConnection db;        // 只在 open() 里由空变非空一次，之后到析构不变
     bool openAttempted = false; // 受 mutex 保护
     mutable std::mutex mutex;
 };

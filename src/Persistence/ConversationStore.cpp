@@ -1,8 +1,8 @@
 #include "ConversationStore.h"
-#include "SqliteColumns.h"
+#include "SchemaUpgrade.h"
+#include "SqliteStatement.h"
 #include "../Log/Log.h"
 #include "../Memory/TextRecall.h"
-#include "../utils/FsUtil.h"
 #include <algorithm>
 #include <unordered_map>
 #include <utility>
@@ -33,70 +33,37 @@ TimestampedMessage readMessage(sqlite3_stmt *stmt)
     message.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
     return message;
 }
+
+void createTables(sqlite3 *db)
+{
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS conversations ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " user_id INTEGER NOT NULL,"
+               " role TEXT NOT NULL,"
+               " content TEXT NOT NULL,"
+               " timestamp INTEGER NOT NULL,"
+               " origin TEXT NOT NULL DEFAULT '');");
+    // 来源（ADR-049）：之前建的表没有这一列，旧行补成“不知道来源”
+    addColumnIfMissing(db, "conversations", "origin", "TEXT NOT NULL DEFAULT ''");
+    executeSql(db, "CREATE INDEX IF NOT EXISTS idx_user_time ON conversations(user_id, timestamp);");
+    // 上下文起点表：#重置对话 轻重置的持久化边界，只影响冷启动加载，不删历史行
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS context_state ("
+               " user_id INTEGER PRIMARY KEY,"
+               " context_start_id INTEGER NOT NULL DEFAULT 0);");
+    // 用户人格表：#设置人格 的持久化，重启后还原；clearUser 不动这张表，
+    // #重置上下文 删历史但保留人格的语义由调用方保证
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS user_persona ("
+               " user_id INTEGER PRIMARY KEY,"
+               " prompt TEXT NOT NULL);");
+}
 }
 
 ConversationStore::ConversationStore(const std::string &dbPath)
+    : db(openStore(dbPath, "conversation", {createTables}, "对话将仅存内存"))
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("SQLite 打开失败，对话将仅存内存：" + std::string(sqlite3_errmsg(db)));
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    // WAL 提升并发写稳定性
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS conversations ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " user_id INTEGER NOT NULL,"
-        " role TEXT NOT NULL,"
-        " content TEXT NOT NULL,"
-        " timestamp INTEGER NOT NULL,"
-        " origin TEXT NOT NULL DEFAULT '');";
-    char *err = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
-    {
-        LOG_ERROR("SQLite 建表失败，对话将仅存内存：" + std::string(err ? err : "?"));
-        sqlite3_free(err);
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    // 来源（ADR-049）：之前建的表没有这一列，旧行补成“不知道来源”
-    if (!addColumnIfMissing(db, "conversations", "origin", "TEXT NOT NULL DEFAULT ''"))
-    {
-        LOG_ERROR("会话表缺来源列，对话将仅存内存");
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_exec(db,
-        "CREATE INDEX IF NOT EXISTS idx_user_time ON conversations(user_id, timestamp);",
-        nullptr, nullptr, nullptr);
-    // 上下文起点表：#重置对话 轻重置的持久化边界，只影响冷启动加载，不删历史行
-    sqlite3_exec(db,
-        "CREATE TABLE IF NOT EXISTS context_state ("
-        " user_id INTEGER PRIMARY KEY,"
-        " context_start_id INTEGER NOT NULL DEFAULT 0);",
-        nullptr, nullptr, nullptr);
-    // 用户人格表：#设置人格 的持久化，重启后还原；clearUser 不动这张表，
-    // #重置上下文 删历史但保留人格的语义由调用方保证
-    sqlite3_exec(db,
-        "CREATE TABLE IF NOT EXISTS user_persona ("
-        " user_id INTEGER PRIMARY KEY,"
-        " prompt TEXT NOT NULL);",
-        nullptr, nullptr, nullptr);
-}
-
-ConversationStore::~ConversationStore()
-{
-    std::lock_guard<std::mutex> lock(dbMutex);
-    if (db)
-        sqlite3_close(db);
 }
 
 int64_t ConversationStore::append(uint64_t user_id, const std::string &role,

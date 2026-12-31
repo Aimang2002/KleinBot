@@ -12,6 +12,8 @@
  * 机制不懂各种学习：kind 区分种类、owner 是群号或 QQ 号，怎么重发、怎么处理结果由各自的服务决定。
  * 两个服务各自的线程都会用它，表操作都在自己的锁里。
  */
+#include "SqliteConnection.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -47,7 +49,6 @@ public:
     using Clock = std::function<std::int64_t()>; // 秒；空 = 系统时钟
 
     explicit LearningBacklog(const std::string &dbPath, Clock clock = {});
-    ~LearningBacklog();
     LearningBacklog(const LearningBacklog &) = delete;
     LearningBacklog &operator=(const LearningBacklog &) = delete;
 
@@ -77,7 +78,7 @@ public:
 private:
     std::int64_t now() const;
 
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     std::mutex dbMutex;
     Clock clock;
 };

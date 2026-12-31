@@ -5,6 +5,7 @@
 #include "StructuredFact.h"
 #include "../Port/RecallReach.h"
 #include "../utils/WallClock.h"
+#include "../Persistence/SqliteConnection.h"
 #include <cstddef>
 #include <mutex>
 #include <optional>
@@ -52,7 +53,6 @@ class MemoryStore
 public:
     // clock：记忆的写入时间按它记（召回时同分的新的在前）；空 = 系统时钟
     explicit MemoryStore(const std::string &dbPath, WallClock clock = {});
-    ~MemoryStore();
 
     MemoryStore(const MemoryStore &) = delete;
     MemoryStore &operator=(const MemoryStore &) = delete;
@@ -168,7 +168,7 @@ private:
     // 当前值要撤的退回最近的一版；reopened 里现在没有值的也是
     void restoreStructuredFactsBefore(uint64_t user_id, int64_t firstSourceId, const std::vector<FactId> &reopened);
     const WallClock clock;
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     mutable std::mutex dbMutex;
 };
 

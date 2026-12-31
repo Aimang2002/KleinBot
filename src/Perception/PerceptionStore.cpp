@@ -1,75 +1,36 @@
 #include "PerceptionStore.h"
 #include "../Log/Log.h"
-#include "../utils/FsUtil.h"
+#include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 
 #include <sqlite3.h>
 
 namespace
 {
-// 旧版本以加盐哈希伪名列 speaker_id 存 speaker（T7b 的伪名化）——哈希不可逆、
-// 旧行无法还原为 QQ，且该结构从未发布（用户定规 2026-09-15 改存原始 QQ），
-// 检测到即整表重建（观察计数是可再生数据，成本可忽略）
-bool hasLegacySpeakerColumn(sqlite3 *db, const char *table)
+void createTables(sqlite3 *db)
 {
-    sqlite3_stmt *statement = nullptr;
-    const std::string pragma = std::string("PRAGMA table_info(") + table + ");";
-    if (sqlite3_prepare_v2(db, pragma.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return false;
-    bool legacy = false;
-    while (sqlite3_step(statement) == SQLITE_ROW)
+    // 旧版本以加盐哈希伪名列 speaker_id 存 speaker（T7b 的伪名化）——哈希不可逆、
+    // 旧行无法还原为 QQ，且该结构从未发布（用户定规 2026-09-15 改存原始 QQ），
+    // 检测到即整表重建（观察计数是可再生数据，成本可忽略）
+    if (hasColumn(db, "affinity", "speaker_id"))
     {
-        const unsigned char *name = sqlite3_column_text(statement, 1);
-        if (name != nullptr && std::string(reinterpret_cast<const char *>(name)) == "speaker_id")
-            legacy = true;
+        LOG_WARNING("affinity 旧伪名化结构已废弃（改存原始 QQ），整表重建");
+        executeSql(db, "DROP TABLE affinity;");
     }
-    sqlite3_finalize(statement);
-    return legacy;
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS affinity ("
+               " user_id INTEGER NOT NULL,"
+               " group_id INTEGER NOT NULL,"
+               " observed_count INTEGER NOT NULL DEFAULT 0,"
+               " interaction_count INTEGER NOT NULL DEFAULT 0,"
+               " last_seen_ts INTEGER NOT NULL,"
+               " PRIMARY KEY (user_id, group_id));");
 }
 }
 
 PerceptionStore::PerceptionStore(const std::string &dbPath)
+    : db(openStore(dbPath, "affinity", {createTables}, "亲密度将仅存内存"))
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("观察通道 SQLite 打开失败，亲密度将仅存内存：" +
-                  std::string(db ? sqlite3_errmsg(db) : "?"));
-        if (db != nullptr)
-            sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-
-    if (hasLegacySpeakerColumn(db, "affinity"))
-    {
-        LOG_WARNING("affinity 旧伪名化结构已废弃（改存原始 QQ），整表重建");
-        sqlite3_exec(db, "DROP TABLE IF EXISTS affinity;", nullptr, nullptr, nullptr);
-    }
-
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS affinity ("
-        " user_id INTEGER NOT NULL,"
-        " group_id INTEGER NOT NULL,"
-        " observed_count INTEGER NOT NULL DEFAULT 0,"
-        " interaction_count INTEGER NOT NULL DEFAULT 0,"
-        " last_seen_ts INTEGER NOT NULL,"
-        " PRIMARY KEY (user_id, group_id));";
-    char *err = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
-    {
-        LOG_ERROR("观察通道建表失败，亲密度将仅存内存：" + std::string(err ? err : "?"));
-        sqlite3_free(err);
-        sqlite3_close(db);
-        db = nullptr;
-    }
-}
-
-PerceptionStore::~PerceptionStore()
-{
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 void PerceptionStore::upsertBatch(const std::vector<AffinityDelta> &deltas)

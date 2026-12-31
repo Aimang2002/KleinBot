@@ -3,6 +3,7 @@
 
 #include "../Port/RecallReach.h"
 #include "../Port/TimestampedMessage.h"
+#include "SqliteConnection.h"
 #include <sqlite3.h>
 #include <string>
 #include <vector>
@@ -17,7 +18,6 @@ class ConversationStore
 {
 public:
     explicit ConversationStore(const std::string &dbPath);
-    ~ConversationStore();
 
     ConversationStore(const ConversationStore &) = delete;
     ConversationStore &operator=(const ConversationStore &) = delete;
@@ -80,7 +80,7 @@ public:
     bool removeFrom(uint64_t user_id, int64_t firstId);
 
 private:
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     mutable std::mutex dbMutex;
 };
 

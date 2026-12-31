@@ -1,13 +1,13 @@
 #include "GroupContextStore.h"
 #include "../Log/Log.h"
-#include "../utils/FsUtil.h"
+#include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 
 #include <sqlite3.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
-#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -44,81 +44,49 @@ bool hasGroupMessages(sqlite3 *db)
     return sqlite3_table_column_metadata(db, nullptr, "group_messages", nullptr, nullptr, nullptr,
                                          nullptr, nullptr, nullptr) == SQLITE_OK;
 }
-}
 
-GroupContextStore::GroupContextStore(const std::string &dbPath)
+void createTables(sqlite3 *db)
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("群内容库打开失败，群上下文仅存内存（重启即失）：" +
-                  std::string(db ? sqlite3_errmsg(db) : "?"));
-        if (db != nullptr)
-            sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-
     // 旧版本以加盐哈希伪名列 speaker_id 存发言人（T7b 的伪名化）——哈希不可逆、
     // 旧行无法还原为 QQ，且该结构从未发布（用户定规 2026-09-15 改存原始 QQ），
     // 检测到即整表重建（群内容本身是 24h 短时缓冲，成本可忽略）
+    if (hasColumn(db, "group_messages", "speaker_id"))
     {
-        sqlite3_stmt *probe = nullptr;
-        bool legacy = false;
-        if (sqlite3_prepare_v2(db, "PRAGMA table_info(group_messages);", -1, &probe,
-                              nullptr) == SQLITE_OK)
-        {
-            while (sqlite3_step(probe) == SQLITE_ROW)
-            {
-                const unsigned char *name = sqlite3_column_text(probe, 1);
-                if (name != nullptr &&
-                    std::string(reinterpret_cast<const char *>(name)) == "speaker_id")
-                    legacy = true;
-            }
-            sqlite3_finalize(probe);
-        }
-        if (legacy)
-        {
-            LOG_WARNING("group_messages 旧伪名化结构已废弃（改存原始 QQ），整表重建");
-            sqlite3_exec(db, "DROP TABLE IF EXISTS group_messages;", nullptr, nullptr, nullptr);
-        }
+        LOG_WARNING("group_messages 旧伪名化结构已废弃（改存原始 QQ），整表重建");
+        executeSql(db, "DROP TABLE group_messages;");
     }
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS perception_meta ("
+               " key TEXT PRIMARY KEY,"
+               " value TEXT NOT NULL);"
+               "CREATE TABLE IF NOT EXISTS group_messages ("
+               " seq INTEGER PRIMARY KEY,"
+               " group_id INTEGER NOT NULL,"
+               " user_id INTEGER NOT NULL,"
+               " nickname TEXT NOT NULL,"
+               " text TEXT NOT NULL,"
+               " ts INTEGER NOT NULL,"
+               " mentions_bot INTEGER NOT NULL DEFAULT 0,"
+               " is_self INTEGER NOT NULL DEFAULT 0,"
+               " message_id TEXT NOT NULL DEFAULT '',"
+               " reply_to_message_id TEXT NOT NULL DEFAULT '');"
+               "CREATE INDEX IF NOT EXISTS idx_group_messages_group"
+               " ON group_messages(group_id, seq);"
+               "CREATE TABLE IF NOT EXISTS engagement_cold ("
+               " group_id INTEGER PRIMARY KEY,"
+               " hourly_ema REAL NOT NULL DEFAULT -1,"
+               " armed_ts INTEGER NOT NULL DEFAULT 0,"
+               " day_anchor INTEGER NOT NULL DEFAULT 0,"
+               " cold_today INTEGER NOT NULL DEFAULT 0,"
+               " cooldown_until INTEGER NOT NULL DEFAULT 0);");
+}
+}
 
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS perception_meta ("
-        " key TEXT PRIMARY KEY,"
-        " value TEXT NOT NULL);"
-        "CREATE TABLE IF NOT EXISTS group_messages ("
-        " seq INTEGER PRIMARY KEY,"
-        " group_id INTEGER NOT NULL,"
-        " user_id INTEGER NOT NULL,"
-        " nickname TEXT NOT NULL,"
-        " text TEXT NOT NULL,"
-        " ts INTEGER NOT NULL,"
-        " mentions_bot INTEGER NOT NULL DEFAULT 0,"
-        " is_self INTEGER NOT NULL DEFAULT 0,"
-        " message_id TEXT NOT NULL DEFAULT '',"
-        " reply_to_message_id TEXT NOT NULL DEFAULT '');"
-        "CREATE INDEX IF NOT EXISTS idx_group_messages_group"
-        " ON group_messages(group_id, seq);"
-        "CREATE TABLE IF NOT EXISTS engagement_cold ("
-        " group_id INTEGER PRIMARY KEY,"
-        " hourly_ema REAL NOT NULL DEFAULT -1,"
-        " armed_ts INTEGER NOT NULL DEFAULT 0,"
-        " day_anchor INTEGER NOT NULL DEFAULT 0,"
-        " cold_today INTEGER NOT NULL DEFAULT 0,"
-        " cooldown_until INTEGER NOT NULL DEFAULT 0);";
-    char *err = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
-    {
-        LOG_ERROR("群内容库建表失败，群上下文仅存内存：" + std::string(err ? err : "?"));
-        sqlite3_free(err);
-        sqlite3_close(db);
-        db = nullptr;
+GroupContextStore::GroupContextStore(const std::string &dbPath)
+    : db(openStore(dbPath, "group_context", {createTables}, "群上下文仅存内存（重启即失）"))
+{
+    if (db == nullptr)
         return;
-    }
 
     // 冷启动重建镜像：按 seq 升序读回全部存活行，nextSeq 接续
     sqlite3_stmt *statement = nullptr;
@@ -147,12 +115,6 @@ GroupContextStore::GroupContextStore(const std::string &dbPath)
         sqlite3_finalize(statement);
         LOG_INFO("群内容库镜像重建：群 " + std::to_string(mirrors.size()) + " 个");
     }
-}
-
-GroupContextStore::~GroupContextStore()
-{
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 std::int64_t GroupContextStore::append(const GroupMessageRecord &record)
@@ -329,16 +291,11 @@ void GroupContextStore::prune(std::int64_t now)
 
 void pruneStoredGroupMessages(const std::string &dbPath, std::int64_t now)
 {
-    sqlite3 *opened = nullptr;
-    const int result = sqlite3_open_v2(dbPath.c_str(), &opened, SQLITE_OPEN_READWRITE, nullptr);
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(opened, sqlite3_close);
-    if (result == SQLITE_CANTOPEN && !std::filesystem::exists(dbPath))
+    if (!std::filesystem::exists(dbPath))
         return;
-    if (result != SQLITE_OK)
-        throw std::runtime_error("打不开群内容库：" + std::string(sqlite3_errstr(result)));
-    sqlite3_busy_timeout(db.get(), 5000);
-    if (hasGroupMessages(db.get()))
-        deleteBefore(db.get(), now - kTtlSeconds);
+    const SqliteConnection db = SqliteConnection::openExisting(dbPath);
+    if (hasGroupMessages(db))
+        deleteBefore(db, now - kTtlSeconds);
 }
 
 std::vector<GroupMessageRecord> GroupContextStore::snapshot(std::uint64_t groupId) const

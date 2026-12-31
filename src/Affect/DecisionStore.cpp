@@ -2,7 +2,8 @@
 
 #include "../Log/Log.h"
 #include "../Log/LogText.h"
-#include "../utils/FsUtil.h"
+#include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <sqlite3.h>
@@ -78,20 +79,46 @@ DecisionStore::DecisionStore(std::string dbPath) : path(std::move(dbPath))
 
 namespace
 {
-bool hasColumn(sqlite3 *db, const char *table, const char *column)
+void createTables(sqlite3 *db)
 {
-    const std::string sql = std::string("PRAGMA table_info(") + table + ");";
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return false;
-    bool found = false;
-    while (!found && sqlite3_step(statement) == SQLITE_ROW)
-    {
-        const unsigned char *name = sqlite3_column_text(statement, 1);
-        found = name != nullptr && std::string(reinterpret_cast<const char *>(name)) == column;
-    }
-    sqlite3_finalize(statement);
-    return found;
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS affect_decisions ("
+               " decision_id TEXT PRIMARY KEY,"
+               " created_at INTEGER NOT NULL,"
+               " source TEXT NOT NULL,"
+               " group_id INTEGER NOT NULL DEFAULT 0,"
+               " user_id INTEGER NOT NULL DEFAULT 0,"
+               " trigger_message_id TEXT NOT NULL DEFAULT '',"
+               " plan_json TEXT NOT NULL,"
+               " policy_version TEXT NOT NULL DEFAULT '',"
+               " plan_version TEXT NOT NULL DEFAULT '',"
+               " state_json TEXT NOT NULL DEFAULT '{}',"
+               " fallback_reason TEXT NOT NULL DEFAULT '');"
+               "CREATE INDEX IF NOT EXISTS idx_affect_decisions_group_time"
+               " ON affect_decisions(group_id, created_at);"
+               "CREATE TABLE IF NOT EXISTS affect_executions ("
+               " execution_id TEXT PRIMARY KEY,"
+               " decision_id TEXT NOT NULL,"
+               " created_at INTEGER NOT NULL,"
+               " status TEXT NOT NULL,"
+               " actual_text TEXT NOT NULL DEFAULT '',"
+               " outbound_message_id TEXT NOT NULL DEFAULT '',"
+               " deviation_reason TEXT NOT NULL DEFAULT '',"
+               " recall_json TEXT NOT NULL DEFAULT '{}');"
+               "CREATE INDEX IF NOT EXISTS idx_affect_executions_decision"
+               " ON affect_executions(decision_id);"
+               "CREATE TABLE IF NOT EXISTS affect_feedback ("
+               " feedback_id TEXT PRIMARY KEY,"
+               " decision_id TEXT NOT NULL,"
+               " created_at INTEGER NOT NULL,"
+               " source TEXT NOT NULL,"
+               " status TEXT NOT NULL,"
+               " confidence REAL NOT NULL DEFAULT 0,"
+               " evidence_json TEXT NOT NULL DEFAULT '{}');"
+               "CREATE INDEX IF NOT EXISTS idx_affect_feedback_decision"
+               " ON affect_feedback(decision_id);");
+    // 可追溯（S3d，ADR-039）：之前建的执行表没有 recall_json，补上这一列（旧行是 '{}'）
+    addColumnIfMissing(db, "affect_executions", "recall_json", "TEXT NOT NULL DEFAULT '{}'");
 }
 } // namespace
 
@@ -104,83 +131,8 @@ bool DecisionStore::open()
         return false; // 打开失败过：降级为不记录，不反复重试、不反复打日志
     openAttempted = true;
 
-    utils::ensureParentDirectories(path);
-    if (sqlite3_open(path.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("决策记录 SQLite 打开失败：" +
-                  std::string(db ? sqlite3_errmsg(db) : "?"));
-        if (db != nullptr)
-            sqlite3_close(db);
-        db = nullptr;
-        return false;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS affect_decisions ("
-        " decision_id TEXT PRIMARY KEY,"
-        " created_at INTEGER NOT NULL,"
-        " source TEXT NOT NULL,"
-        " group_id INTEGER NOT NULL DEFAULT 0,"
-        " user_id INTEGER NOT NULL DEFAULT 0,"
-        " trigger_message_id TEXT NOT NULL DEFAULT '',"
-        " plan_json TEXT NOT NULL,"
-        " policy_version TEXT NOT NULL DEFAULT '',"
-        " plan_version TEXT NOT NULL DEFAULT '',"
-        " state_json TEXT NOT NULL DEFAULT '{}',"
-        " fallback_reason TEXT NOT NULL DEFAULT '');"
-        "CREATE INDEX IF NOT EXISTS idx_affect_decisions_group_time"
-        " ON affect_decisions(group_id, created_at);"
-        "CREATE TABLE IF NOT EXISTS affect_executions ("
-        " execution_id TEXT PRIMARY KEY,"
-        " decision_id TEXT NOT NULL,"
-        " created_at INTEGER NOT NULL,"
-        " status TEXT NOT NULL,"
-        " actual_text TEXT NOT NULL DEFAULT '',"
-        " outbound_message_id TEXT NOT NULL DEFAULT '',"
-        " deviation_reason TEXT NOT NULL DEFAULT '',"
-        " recall_json TEXT NOT NULL DEFAULT '{}');"
-        "CREATE INDEX IF NOT EXISTS idx_affect_executions_decision"
-        " ON affect_executions(decision_id);"
-        "CREATE TABLE IF NOT EXISTS affect_feedback ("
-        " feedback_id TEXT PRIMARY KEY,"
-        " decision_id TEXT NOT NULL,"
-        " created_at INTEGER NOT NULL,"
-        " source TEXT NOT NULL,"
-        " status TEXT NOT NULL,"
-        " confidence REAL NOT NULL DEFAULT 0,"
-        " evidence_json TEXT NOT NULL DEFAULT '{}');"
-        "CREATE INDEX IF NOT EXISTS idx_affect_feedback_decision"
-        " ON affect_feedback(decision_id);";
-    char *error = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &error) != SQLITE_OK)
-    {
-        LOG_ERROR("决策记录建表失败：" + std::string(error ? error : "?"));
-        sqlite3_free(error);
-        sqlite3_close(db);
-        db = nullptr;
-        return false;
-    }
-    // 可追溯（S3d，ADR-039）：之前建的执行表没有 recall_json，补上这一列（旧行是 '{}'）
-    error = nullptr;
-    if (!hasColumn(db, "affect_executions", "recall_json") &&
-        sqlite3_exec(db,
-                     "ALTER TABLE affect_executions ADD COLUMN recall_json TEXT NOT NULL DEFAULT '{}';",
-                     nullptr, nullptr, &error) != SQLITE_OK)
-    {
-        LOG_ERROR("决策记录补列失败：" + std::string(error ? error : "?"));
-        sqlite3_free(error);
-        sqlite3_close(db);
-        db = nullptr;
-    }
+    db = openStore(path, "decision", {createTables}, "决策不会被记录");
     return db != nullptr;
-}
-
-DecisionStore::~DecisionStore()
-{
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 bool DecisionStore::isOpen() const

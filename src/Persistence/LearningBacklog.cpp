@@ -1,6 +1,7 @@
 #include "LearningBacklog.h"
+#include "SchemaUpgrade.h"
+#include "SqliteStatement.h"
 #include "../Log/Log.h"
-#include "../utils/FsUtil.h"
 
 #include <ctime>
 #include <utility>
@@ -42,47 +43,28 @@ LearningBacklogEntry readEntry(sqlite3_stmt *stmt)
     entry.retryAfter = sqlite3_column_int64(stmt, 8);
     return entry;
 }
+
+void createTables(sqlite3 *db)
+{
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS learning_backlog ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " kind TEXT NOT NULL,"
+               " owner INTEGER NOT NULL,"
+               " system_prompt TEXT NOT NULL,"
+               " user_prompt TEXT NOT NULL,"
+               " context_json TEXT NOT NULL DEFAULT '{}',"
+               " stored_at INTEGER NOT NULL,"
+               " failures INTEGER NOT NULL DEFAULT 1,"
+               " retry_after INTEGER NOT NULL DEFAULT 0);"
+               "CREATE INDEX IF NOT EXISTS idx_learning_backlog_due ON learning_backlog(kind, retry_after);"
+               "CREATE INDEX IF NOT EXISTS idx_learning_backlog_owner ON learning_backlog(kind, owner);");
+}
 } // namespace
 
-LearningBacklog::LearningBacklog(const std::string &dbPath, Clock clock) : clock(std::move(clock))
+LearningBacklog::LearningBacklog(const std::string &dbPath, Clock clock)
+    : db(openStore(dbPath, "learning_backlog", {createTables}, "没做成的学习不会留下来补做")), clock(std::move(clock))
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("学习积压打不开：" + std::string(sqlite3_errmsg(db)));
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS learning_backlog ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " kind TEXT NOT NULL,"
-        " owner INTEGER NOT NULL,"
-        " system_prompt TEXT NOT NULL,"
-        " user_prompt TEXT NOT NULL,"
-        " context_json TEXT NOT NULL DEFAULT '{}',"
-        " stored_at INTEGER NOT NULL,"
-        " failures INTEGER NOT NULL DEFAULT 1,"
-        " retry_after INTEGER NOT NULL DEFAULT 0);"
-        "CREATE INDEX IF NOT EXISTS idx_learning_backlog_due ON learning_backlog(kind, retry_after);"
-        "CREATE INDEX IF NOT EXISTS idx_learning_backlog_owner ON learning_backlog(kind, owner);";
-    char *error = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &error) != SQLITE_OK)
-    {
-        LOG_ERROR("学习积压建表失败：" + std::string(error ? error : "?"));
-        sqlite3_free(error);
-        sqlite3_close(db);
-        db = nullptr;
-    }
-}
-
-LearningBacklog::~LearningBacklog()
-{
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 std::int64_t LearningBacklog::now() const

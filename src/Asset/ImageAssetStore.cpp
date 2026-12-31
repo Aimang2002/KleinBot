@@ -1,8 +1,9 @@
 #include "ImageAssetStore.h"
 #include "../Log/Log.h"
 #include "../ModelApiCaller/ImageMimeType.h"
+#include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 #include "../utils/CurlRequestControl.h"
-#include "../utils/FsUtil.h"
 #include "../utils/Utils.hpp"
 #include <curl/curl.h>
 #include <sqlite3.h>
@@ -158,6 +159,22 @@ ImageAsset readAssetForUse(sqlite3_stmt *statement)
     asset.mime_type = mimeTypeOf(readFileHead(asset.local_path), asset.mime_type);
     return asset;
 }
+
+void createTable(sqlite3 *db, const std::string &table)
+{
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS " + table + " ("
+               " asset_id TEXT PRIMARY KEY,"
+               " user_id INTEGER NOT NULL,"
+               " source TEXT NOT NULL,"
+               " local_path TEXT NOT NULL,"
+               " mime_type TEXT NOT NULL,"
+               " prompt TEXT NOT NULL DEFAULT '',"
+               " source_message_id INTEGER NOT NULL DEFAULT 0,"
+               " created_at INTEGER NOT NULL);"
+               "CREATE INDEX IF NOT EXISTS idx_" + table + "_user_time "
+               "ON " + table + "(user_id, created_at DESC);");
+}
 }
 
 ImageAssetStore::ImageAssetStore(const std::string &dbPath, const std::string &directory,
@@ -165,43 +182,8 @@ ImageAssetStore::ImageAssetStore(const std::string &dbPath, const std::string &d
     : assetDirectory(directory), table(std::move(tableName)), idPrefix(std::move(prefix))
 {
     std::filesystem::create_directories(assetDirectory);
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("图片资源 SQLite 打开失败：" + std::string(sqlite3_errmsg(db)));
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    const std::string ddl =
-        "CREATE TABLE IF NOT EXISTS " + table + " ("
-        " asset_id TEXT PRIMARY KEY,"
-        " user_id INTEGER NOT NULL,"
-        " source TEXT NOT NULL,"
-        " local_path TEXT NOT NULL,"
-        " mime_type TEXT NOT NULL,"
-        " prompt TEXT NOT NULL DEFAULT '',"
-        " source_message_id INTEGER NOT NULL DEFAULT 0,"
-        " created_at INTEGER NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS idx_" + table + "_user_time "
-        "ON " + table + "(user_id, created_at DESC);";
-    char *error = nullptr;
-    if (sqlite3_exec(db, ddl.c_str(), nullptr, nullptr, &error) != SQLITE_OK)
-    {
-        LOG_ERROR("图片资源建表失败：" + std::string(error == nullptr ? "?" : error));
-        sqlite3_free(error);
-        sqlite3_close(db);
-        db = nullptr;
-    }
-}
-
-ImageAssetStore::~ImageAssetStore()
-{
-    std::lock_guard<std::mutex> lock(mutex);
-    if (db != nullptr)
-        sqlite3_close(db);
+    // 个人库与群库是同一个文件里的两张表，各升各的，所以用表名记版本
+    db = openStore(dbPath, table, {[this](sqlite3 *opened) { createTable(opened, table); }}, "图片资源不可用");
 }
 
 std::optional<ImageAsset> ImageAssetStore::importFromUrl(uint64_t user_id, const std::string &url,

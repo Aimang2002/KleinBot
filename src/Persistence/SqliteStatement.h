@@ -56,6 +56,9 @@ private:
     int bound = 0;
 };
 
+// 执行一条或几条不带参数、不取结果的 SQL；哪一条没成就抛 SqliteError，后面的不再执行
+void executeSql(sqlite3 *db, const std::string &sql);
+
 // 在一个事务里做完 write；其中抛出 SqliteError 就整串撤销、记 ERROR（“<purpose>没成：…”）、返回假
 bool writeTogether(sqlite3 *db, const std::string &purpose, const std::function<void()> &write);
 

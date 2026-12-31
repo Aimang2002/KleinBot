@@ -10,11 +10,6 @@ void require(sqlite3 *db, bool ok)
         throw SqliteError(db);
 }
 
-void execute(sqlite3 *db, const char *sql)
-{
-    require(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
-}
-
 // 离开时事务还开着就撤销：没走到提交、提交没成、中途抛了别的异常都算
 struct RollbackIfOpen
 {
@@ -76,14 +71,19 @@ void SqliteStatement::bindOne(int index, const std::optional<std::int64_t> &valu
         require(db, sqlite3_bind_null(stmt, index) == SQLITE_OK);
 }
 
+void executeSql(sqlite3 *db, const std::string &sql)
+{
+    require(db, sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+}
+
 bool writeTogether(sqlite3 *db, const std::string &purpose, const std::function<void()> &write)
 {
     const RollbackIfOpen rollback{db};
     try
     {
-        execute(db, "BEGIN IMMEDIATE;");
+        executeSql(db, "BEGIN IMMEDIATE;");
         write();
-        execute(db, "COMMIT;");
+        executeSql(db, "COMMIT;");
         return true;
     }
     catch (const SqliteError &error)

@@ -33,6 +33,7 @@
  * 条数与 id，不写正文。
  */
 #include "../../Library/nlohmann/json.hpp"
+#include "../Persistence/SqliteConnection.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -42,8 +43,6 @@
 #include <set>
 #include <string>
 #include <vector>
-
-struct sqlite3;
 
 namespace affect
 {
@@ -217,7 +216,6 @@ class KnowledgeLedger
 {
 public:
     explicit KnowledgeLedger(std::string dbPath, std::function<std::int64_t()> clock = {});
-    ~KnowledgeLedger();
 
     KnowledgeLedger(const KnowledgeLedger &) = delete;
     KnowledgeLedger &operator=(const KnowledgeLedger &) = delete;
@@ -277,7 +275,7 @@ private:
 
     const std::string path;
     const std::function<std::int64_t()> clock;
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     bool openAttempted = false;
     mutable std::mutex mutex;
 };

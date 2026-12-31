@@ -2,7 +2,8 @@
 
 #include "KnowledgeGuard.h"
 #include "../Log/Log.h"
-#include "../utils/FsUtil.h"
+#include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 #include "../utils/StoredText.h"
 #include "../utils/UniqueId.h"
 
@@ -319,6 +320,49 @@ bool sameState(const KnowledgeEntry &entry, const KnowledgeHistoryRow &row)
     return entry.text == row.text && entry.searchText == row.searchText &&
            entry.status == row.status && std::fabs(entry.strength - row.strength) < 1e-9;
 }
+
+void createTables(sqlite3 *db)
+{
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS affect_knowledge ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " kind TEXT NOT NULL,"
+               " scope_group INTEGER NOT NULL DEFAULT 0,"
+               " scope_user INTEGER NOT NULL DEFAULT 0,"
+               " key TEXT NOT NULL,"
+               " text TEXT NOT NULL,"
+               " search_text TEXT NOT NULL DEFAULT '',"
+               " strength REAL NOT NULL,"
+               " status TEXT NOT NULL,"
+               " version INTEGER NOT NULL,"
+               " created_at INTEGER NOT NULL,"
+               " updated_at INTEGER NOT NULL,"
+               " last_confirmed_at INTEGER NOT NULL,"
+               " UNIQUE(kind, scope_group, scope_user, key));"
+               "CREATE INDEX IF NOT EXISTS idx_affect_knowledge_scope"
+               " ON affect_knowledge(scope_group, scope_user, status);"
+               "CREATE TABLE IF NOT EXISTS affect_knowledge_history ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " knowledge_id INTEGER NOT NULL,"
+               " version INTEGER NOT NULL,"
+               " text TEXT NOT NULL,"
+               " search_text TEXT NOT NULL DEFAULT '',"
+               " strength REAL NOT NULL,"
+               " status TEXT NOT NULL,"
+               " change TEXT NOT NULL,"
+               " origin TEXT NOT NULL,"
+               " evidence_json TEXT NOT NULL DEFAULT '{}',"
+               " run_id TEXT NOT NULL DEFAULT '',"
+               " created_at INTEGER NOT NULL);"
+               "CREATE INDEX IF NOT EXISTS idx_affect_knowledge_history_entry"
+               " ON affect_knowledge_history(knowledge_id, id);"
+               "CREATE INDEX IF NOT EXISTS idx_affect_knowledge_history_run"
+               " ON affect_knowledge_history(run_id);"
+               // 回想进度（E3）：与观察通道同一张键值表（同一 DDL，幂等），不新增表
+               "CREATE TABLE IF NOT EXISTS perception_meta ("
+               " key TEXT PRIMARY KEY,"
+               " value TEXT NOT NULL);");
+}
 } // namespace
 
 KnowledgeLedger::KnowledgeLedger(std::string dbPath, std::function<std::int64_t()> clock)
@@ -326,12 +370,6 @@ KnowledgeLedger::KnowledgeLedger(std::string dbPath, std::function<std::int64_t(
       clock(clock ? std::move(clock)
                   : [] { return static_cast<std::int64_t>(std::time(nullptr)); })
 {
-}
-
-KnowledgeLedger::~KnowledgeLedger()
-{
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 bool KnowledgeLedger::open()
@@ -343,62 +381,7 @@ bool KnowledgeLedger::open()
         return false; // 打开失败过：不反复重试、不反复打日志
     openAttempted = true;
 
-    utils::ensureParentDirectories(path);
-    if (sqlite3_open(path.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("认识账本 SQLite 打开失败：" + std::string(db ? sqlite3_errmsg(db) : "?"));
-        if (db != nullptr)
-            sqlite3_close(db);
-        db = nullptr;
-        return false;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS affect_knowledge ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " kind TEXT NOT NULL,"
-        " scope_group INTEGER NOT NULL DEFAULT 0,"
-        " scope_user INTEGER NOT NULL DEFAULT 0,"
-        " key TEXT NOT NULL,"
-        " text TEXT NOT NULL,"
-        " search_text TEXT NOT NULL DEFAULT '',"
-        " strength REAL NOT NULL,"
-        " status TEXT NOT NULL,"
-        " version INTEGER NOT NULL,"
-        " created_at INTEGER NOT NULL,"
-        " updated_at INTEGER NOT NULL,"
-        " last_confirmed_at INTEGER NOT NULL,"
-        " UNIQUE(kind, scope_group, scope_user, key));"
-        "CREATE INDEX IF NOT EXISTS idx_affect_knowledge_scope"
-        " ON affect_knowledge(scope_group, scope_user, status);"
-        "CREATE TABLE IF NOT EXISTS affect_knowledge_history ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " knowledge_id INTEGER NOT NULL,"
-        " version INTEGER NOT NULL,"
-        " text TEXT NOT NULL,"
-        " search_text TEXT NOT NULL DEFAULT '',"
-        " strength REAL NOT NULL,"
-        " status TEXT NOT NULL,"
-        " change TEXT NOT NULL,"
-        " origin TEXT NOT NULL,"
-        " evidence_json TEXT NOT NULL DEFAULT '{}',"
-        " run_id TEXT NOT NULL DEFAULT '',"
-        " created_at INTEGER NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS idx_affect_knowledge_history_entry"
-        " ON affect_knowledge_history(knowledge_id, id);"
-        "CREATE INDEX IF NOT EXISTS idx_affect_knowledge_history_run"
-        " ON affect_knowledge_history(run_id);"
-        // 回想进度（E3）：与观察通道同一张键值表（同一 DDL，幂等），不新增表
-        "CREATE TABLE IF NOT EXISTS perception_meta ("
-        " key TEXT PRIMARY KEY,"
-        " value TEXT NOT NULL);";
-    if (!exec(db, ddl))
-    {
-        sqlite3_close(db);
-        db = nullptr;
-    }
+    db = openStore(path, "knowledge", {createTables}, "认识账本不可用");
     return db != nullptr;
 }
 

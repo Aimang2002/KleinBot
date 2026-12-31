@@ -1,6 +1,7 @@
 #include "GroupListService.h"
 #include "../Log/Log.h"
-#include "../utils/FsUtil.h"
+#include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 #include "../utils/JsonRead.h"
 
 #include <algorithm>
@@ -28,64 +29,41 @@ bool execute(sqlite3 *db, const std::string &sql)
 {
     return sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
 }
+
+void createTables(sqlite3 *db)
+{
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS perception_meta ("
+               " key TEXT PRIMARY KEY,"
+               " value TEXT NOT NULL);"
+               "CREATE TABLE IF NOT EXISTS group_cache ("
+               " group_id INTEGER PRIMARY KEY,"
+               " name TEXT NOT NULL DEFAULT '',"
+               " member_count INTEGER NOT NULL DEFAULT 0,"
+               " avatar_url TEXT NOT NULL DEFAULT '',"
+               " monitored INTEGER NOT NULL DEFAULT 0," // 给旧程序看的副本，真值在 monitored_groups
+               " refreshed_ts INTEGER NOT NULL DEFAULT 0);"
+               "CREATE TABLE IF NOT EXISTS monitored_groups ("
+               " group_id INTEGER PRIMARY KEY);");
+}
 }
 
 GroupListService::GroupListService(const std::string &dbPath, OneBotApiChannel &api)
-    : api(api)
+    : db(openStore(dbPath, "group_list", {createTables}, "观察通道与面板群列表不可用")), api(api)
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("观察状态库打开失败，观察通道与面板群列表不可用：" +
-                  std::string(db ? sqlite3_errmsg(db) : "?"));
-        if (db != nullptr)
-            sqlite3_close(db);
-        db = nullptr;
+    if (db == nullptr)
         return;
-    }
-    sqlite3_busy_timeout(db, 5000);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-
-    const char *ddl =
-        "CREATE TABLE IF NOT EXISTS perception_meta ("
-        " key TEXT PRIMARY KEY,"
-        " value TEXT NOT NULL);"
-        "CREATE TABLE IF NOT EXISTS group_cache ("
-        " group_id INTEGER PRIMARY KEY,"
-        " name TEXT NOT NULL DEFAULT '',"
-        " member_count INTEGER NOT NULL DEFAULT 0,"
-        " avatar_url TEXT NOT NULL DEFAULT '',"
-        " monitored INTEGER NOT NULL DEFAULT 0," // 给旧程序看的副本，真值在 monitored_groups
-        " refreshed_ts INTEGER NOT NULL DEFAULT 0);"
-        "CREATE TABLE IF NOT EXISTS monitored_groups ("
-        " group_id INTEGER PRIMARY KEY);";
-    char *err = nullptr;
-    if (sqlite3_exec(db, ddl, nullptr, nullptr, &err) != SQLITE_OK)
-    {
-        LOG_ERROR("观察状态库建表失败：" + std::string(err ? err : "?"));
-        sqlite3_free(err);
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
     // 并不成就不能往下走：监控集读不全，下次刷新会按这份不全的写回缓存
     if (!mergeMonitoredFromCache())
     {
         LOG_ERROR("监控群没能读出来，观察通道与面板群列表不可用");
-        sqlite3_close(db);
-        db = nullptr;
+        db = SqliteConnection();
         return;
     }
     loadStateFromDisk();
     rebuildMirrorFromDisk();
     LOG_INFO("观察通道状态（数据库）：" + std::string(enabled_ ? "已启用" : "未启用") +
              "，监控群 " + std::to_string(monitored_.size()) + " 个");
-}
-
-GroupListService::~GroupListService()
-{
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 bool GroupListService::writeInTransaction(const char *purpose, const std::function<bool()> &write)

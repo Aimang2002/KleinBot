@@ -9,6 +9,8 @@
  * 仅 write-through 落盘供重启恢复；写发生在 worker 观察路径。
  */
 
+#include "../Persistence/SqliteConnection.h"
+
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -16,8 +18,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-
-struct sqlite3;
 
 // 一条群消息记录（内存镜像与落库行同构）
 struct GroupMessageRecord
@@ -52,7 +52,6 @@ class GroupContextStore
 {
 public:
     explicit GroupContextStore(const std::string &dbPath);
-    ~GroupContextStore();
 
     GroupContextStore(const GroupContextStore &) = delete;
     GroupContextStore &operator=(const GroupContextStore &) = delete;
@@ -87,7 +86,7 @@ public:
     void saveEngagementCold(std::uint64_t groupId, const EngagementColdRow &row);
 
 private:
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
     mutable std::mutex mutex;
     std::map<std::uint64_t, std::deque<GroupMessageRecord>> mirrors;
     std::int64_t nextSeq = 1;

@@ -544,6 +544,7 @@ flowchart TB
 | [ADR-054](adr/ADR-054.md) | 一项事实只有一个身份；说得更晚的算现在的，忘掉的不会被旧话写回来 |
 | [ADR-055](adr/ADR-055.md) | 定时线程不等模型，要等的交给有上限的执行器 |
 | [ADR-056](adr/ADR-056.md) | 群聊的上下文只往后接，写过的不再成立时才重开 |
+| [ADR-057](adr/ADR-057.md) | 表结构按模块记版本，打开时在事务里逐步升级 |
 
 ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
@@ -571,7 +572,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
 - `.config.json`：必须存在且必须是合法 JSON，否则进程退出；
 - `ModelsName.json`：模型注册失败时记录错误，后续模型请求可能无法执行；
-- SQLite 对话表和长期记忆表：表不存在时自动建表；
+- SQLite 各模块的表：不存在时自动建，结构旧了自动升级（§10.5）；
 - `logs/` 和当日日志文件：由日志单例初始化；
 - 帮助文本等运行时资源：路径由配置提供；默认人格固定读取工作目录 `source/soul.md`，不提供配置项；同目录的部署者事实 `source/facts.md` 是可选文件，启动时不读，`affect.enabled` 为真时群聊每次用到才现读（ADR-026）。
 
@@ -934,12 +935,12 @@ CREATE TABLE conversations (
 
 `origin` 是这一行在哪个会话里说的（ADR-050）：不透明的会话标识，写入时由调用方给，空 = 不知道。只给召回判断可不可见、怎么称呼，不影响上下文。给已有的表加这一列，按 §22.6 逐条回答：
 
-- 版本与升级：没有版本号，打开库时查有没有这一列，没有才 `ALTER TABLE conversations ADD COLUMN origin TEXT NOT NULL DEFAULT ''`，可以反复启动。旧行因此是“不知道来源”；
+- 版本与升级：会话模块的第 1 步（§10.5）：查有没有这一列，没有才 `ALTER TABLE conversations ADD COLUMN origin TEXT NOT NULL DEFAULT ''`。旧行因此是“不知道来源”；
 - 回滚：旧程序能直接打开新库，它的读写都写明列名，写进去的行来源为空；
 - 索引：不加。按人取的行本来就要逐行打分，来源在读出之后判断；
 - 数据库不可用：补列失败记 ERROR，对话仅存内存，与建表失败相同；
 - 重置、撤回与删除：都是整行删，来源随行走；
-- 多连接：补列在构造时做，沿用 5 秒 busy timeout 与 WAL。
+- 多连接：在升级的写事务里补，同时打开时只有一个连接去做（§10.5）。
 
 ### 10.3 context_state 表（上下文起点）
 
@@ -971,7 +972,15 @@ CREATE TABLE user_persona (
 
 `ConversationStore` 自身使用 `dbMutex`，确保数据库连接访问串行化。`UserSessionService::appendMessage` 在同一把会话锁中先修改内存，再调用 `store.append`，因此正常路径下内存和 SQLite 具有 write-through 语义。
 
-SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WAL journal mode。当前没有 schema 版本表、迁移框架或自动备份机制；DDL 通过 `CREATE TABLE IF NOT EXISTS` 完成兼容性最低的初始化；给已有的表加列时，打开库先查有没有这一列，没有才 `ALTER TABLE … ADD COLUMN`（执行记录的 `recall_json`、会话表的来源列、长期记忆的来源列，§11.4；后两处共用 `Persistence/SqliteColumns.h`）。
+SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WAL journal mode。没有自动备份。
+
+各模块打开库、建表、升级走同一份代码（ADR-057）：`Persistence/SqliteConnection` 拥有连接，析构时关闭；`Persistence/SchemaUpgrade` 的 `openStore` 打开库，再把这个模块的表升到最新。版本记在 `schema_meta(component TEXT PRIMARY KEY, version INTEGER NOT NULL)`，一个模块一行：
+
+- 已经是最新：只读一次版本，不写库、不等写锁；
+- 不是最新：逐步升，每一步连同版本号在一个 `BEGIN IMMEDIATE` 事务里提交，拿到锁后先再读一次版本；
+- 没有版本记录的旧库算第 0 版，从第 1 步开始；第 1 步只建缺的表、补缺的列，已有的行不动；只有带 `speaker_id` 列的废弃结构（`affinity`、`group_messages`）整表重建；
+- 一步没成：这一步撤销，记 ERROR，这个模块按打不开降级，别的模块照常；
+- 库比程序新：不动表，照常使用，记 WARNING。
 
 ### 10.6 图片资源存储
 
@@ -1049,8 +1058,8 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 按 §22.6 逐条回答：
 
-- 版本与升级：两张全新的表，用 `CREATE TABLE IF NOT EXISTS` 建，旧库启动时补上，不改任何已有的表，也没有旧数据要迁移。以后要加列，得另写 `ALTER TABLE`；
-- 回滚：退回旧版本时旧程序不读它们，留着无害，也可以直接 `DROP TABLE`；
+- 版本与升级：两张全新的表，用 `CREATE TABLE IF NOT EXISTS` 建，旧库启动时补上，不改任何已有的表，也没有旧数据要迁移。以后要加列，在步骤末尾接一步（§10.5）；
+- 回滚：退回旧版本时旧程序不读它们，留着无害。手工 `DROP TABLE` 的话，`schema_meta` 里 `model_usage` 那一行要一起删，否则换回新版本时不会重建；
 - 索引：`model_usage` 的主键 `(local_date, model, label)` 就是写入时定位那一行、读取时按日期范围取的索引；`model_calls` 有 `(conversation_id, called_at)` 索引供按会话查询，每小时一次的清理走全表扫描；
 - 数据库不可用：打不开时不记，写不了时两份一起丢掉那一次的数，都只记日志，模型调用照常；
 - 重置与删除：都不涉及它们。`model_usage` 没有任何人的内容；`model_calls` 的会话标识能对应到群或人，目前靠 14 天保留期自然过期，没有接进 `#重置上下文` 与按群清除；
@@ -1132,12 +1141,12 @@ CREATE TABLE memories (
 
 这次给已有的表加列，按 §22.6 逐条回答：
 
-- 版本与升级：没有版本号，打开库时逐列查，缺哪列补哪列，可以反复启动，中途失败下次接着补。`memories`、`memory_current_facts`、`memory_fact_history` 各执行 `ALTER TABLE <表> ADD COLUMN origin TEXT NOT NULL DEFAULT ''` 与 `ALTER TABLE <表> ADD COLUMN has_source_rows INTEGER NOT NULL DEFAULT 1`，`memory_entities` 只加 `origin`。旧行因此是“不知道来源、有原文行”；
+- 版本与升级：长期记忆模块的第 1 步（§10.5）：逐列查，缺哪列补哪列，有一列没补成就整步撤销，下次启动重来。`memories`、`memory_current_facts`、`memory_fact_history` 各执行 `ALTER TABLE <表> ADD COLUMN origin TEXT NOT NULL DEFAULT ''` 与 `ALTER TABLE <表> ADD COLUMN has_source_rows INTEGER NOT NULL DEFAULT 1`，`memory_entities` 只加 `origin`。旧行因此是“不知道来源、有原文行”；
 - 回滚：旧程序能直接打开新库，它的读写都写明列名，多出来的列取默认值。它改写已有的行时不更新来源，那一行会留着上一次的来源；
 - 索引：不加。按人取的行本来就要逐行打分，来源在读出之后判断；
 - 数据库不可用：补列失败记 ERROR，长期记忆降级为不可用，与建表失败相同，聊天照常；
 - 重置、撤回与删除：`#重置上下文` 与按主体清除整行删，来源随行走；`#删除上条对话` 只撤有原文行的（§11.7）；
-- 多连接：补列在构造时做，沿用 5 秒 busy timeout 与 WAL。
+- 多连接：在升级的写事务里补，同时打开时只有一个连接去做（§10.5）。
 
 ### 11.5 结构化事实表
 
@@ -1411,7 +1420,7 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 
 `origin` 是不透明的会话标识，由 `set_reminder` 记下，空 = 不知道。会话拆分打开、在群里列提醒时用它说明每条在哪设的；其余时候输出不变。按 §22.6 逐条回答：
 
-- 版本与升级：没有版本号，打开库时查有没有这一列，没有才补，可以反复启动；旧行为空，算“以前设的”；
+- 版本与升级：不进升级步骤（ADR-057），每次打开时查有没有这一列，没有才补；旧行为空，算“以前设的”；
 - 回滚：旧程序的读写都写明列名，能直接用新库，写进去的行来源为空；
 - 索引：不加，不按它查；
 - 补列失败：记日志，读写都不碰这一列，提醒照常设、照常响，只是不知道在哪设的；
@@ -1747,7 +1756,7 @@ getChatHistory() → 复制整个 vector → push_back → updateChatHistory() �
 
 SQLite 是增强能力而不是机器人启动和回复的唯一命脉：
 
-- 开库或建表失败：记录错误，退化为纯内存；
+- 开库或升级表结构失败：记录错误，出问题的那个模块降级，对话退化为纯内存；
 - append 失败：内存回复继续，只损失该条持久化；
 - load 失败：当作空历史；
 - recall 失败：向模型返回未找到或工具错误文本；
@@ -1953,7 +1962,7 @@ Memory worker 的重要规则：
 | DEBT-007 | `Message` 同时做路由和输出策略 | 出现第二个消息平台或 Message 构造函数继续膨胀 | `MessageRouter` + QQ 入站适配器；输出策略由应用层结果或专用策略对象承载 | 先提取纯函数 `classify`、`dispatchTarget`；保持外部行为；最后迁移资源和命令注册 | 现在它仍然是明确的 QQ 适配器，直接拆分会制造更多对象 |
 | DEBT-010 | 长期记忆 pending 不持久化 | 记忆完整性成为产品承诺 | 可恢复的 `memory_jobs` 表或对话 offset 扫描 | 先保存 batch source ID 和状态；worker 幂等；启动恢复未完成任务；保留撤回时作废的语义 | 当前长期记忆是增强功能，原始历史仍可召回 |
 | DEBT-011 | 模型/语音设置只在内存 | 用户要求重启后保留个性化设置 | `user_settings` 表和版本化设置 DTO | 先定义 reset 的设置语义；写入成功后更新内存；启动懒加载；旧用户使用默认值 | 人格已由 `user_persona` 表持久化（见 10.4），模型和语音仍未持久化 |
-| DEBT-012 | SQLite 没有迁移版本 | 表结构需要新增字段或索引 | schema version + 事务迁移 | 增加 `schema_meta`；每次迁移备份/事务；失败停止迁移但保留旧库 | 当前表结构稳定，`IF NOT EXISTS` 足够启动新库但不能迁移旧库；加列用“先查再 `ALTER TABLE`”逐列补（§10.5），还没有需要改旧数据的迁移 |
+| DEBT-012 | SQLite 没有迁移版本 | 已还（ADR-057） | 每个模块在 `schema_meta` 里有自己的版本，升级逐步在事务里做，没成就撤销、保留旧库（§10.5） | 以后加列、加表在模块的步骤末尾接一步（卷 20 §7） | — |
 | DEBT-013 | 提醒使用 timestamp 作为 map key | 同一时间允许多个提醒 | 唯一 event ID + 按时间排序的容器 | 先把 value 加 ID；改为 `multimap` 或 priority queue；再决定是否持久化 | 当前提醒创建入口已经缺失，先恢复产品入口再扩展 |
 | DEBT-014 | HTTP 代码在两个 adapter 重复 | 第三个 HTTP 模型适配器出现 | `HttpClient` 只承载传输、代理、超时和响应 | 先锁定三个 adapter 的共同参数；抽纯传输 DTO；适配器继续负责供应商 JSON | 两个实现尚不足以确定稳定抽象 |
 | DEBT-015 | 图片下载缺少安全边界 | 开放公网图片、生产部署或出现恶意 URL | 下载策略对象：协议白名单、DNS/IP 限制、大小、超时、MIME 校验 | 响应大小和总时长已限（#41）；再做 URL/IP 校验；最后接入隔离下载器 | 当前功能已存在，但安全风险不能在公网场景下继续接受 |
@@ -2058,15 +2067,15 @@ Memory worker 的重要规则：
 
 必须提供：
 
-- schema version；
-- 从旧版本升级到新版本的 SQL；
-- 失败后的回滚或备份策略；
+- 在那个模块的升级步骤末尾接的新一步（§10.5），已有的步骤不改；
+- 这一步对旧数据做了什么；失败时会整步撤销，但没有自动备份，改或删旧数据的要另说怎么恢复；
+- 换回旧程序还能不能读写；
 - 索引和查询计划考虑；
 - 数据库不可用时的降级行为；
 - reset/undo/用户删除的同步规则；
 - WAL、busy timeout 和多连接行为验证。
 
-禁止只修改 `CREATE TABLE IF NOT EXISTS` 并假设现有表会自动增加字段。SQLite 不会因为 DDL 字符串变化自动迁移旧表。
+禁止去改已有步骤里的 `CREATE TABLE IF NOT EXISTS`：升过的库不会再跑它，没升过的库里表已经在了，这一句也不会给它加字段。
 
 ### 22.7 新增后台线程或异步任务
 

@@ -1,6 +1,7 @@
 #include "ModelUsageStore.h"
+#include "SchemaUpgrade.h"
+#include "SqliteStatement.h"
 #include "../Log/Log.h"
-#include "../utils/FsUtil.h"
 #include "../utils/LocalDate.h"
 
 #include <ctime>
@@ -11,28 +12,31 @@ namespace
 // 比别的库短（它们是 5 秒）：有人在等模型的回复，不值得为一次统计等那么久
 constexpr int kBusyTimeoutMs = 1000;
 
-constexpr const char *kCreateTables =
-    "CREATE TABLE IF NOT EXISTS model_usage ("
-    " local_date TEXT NOT NULL,"
-    " model TEXT NOT NULL,"
-    " label TEXT NOT NULL,"
-    " calls INTEGER NOT NULL DEFAULT 0,"
-    " failures INTEGER NOT NULL DEFAULT 0,"
-    " input_tokens INTEGER NOT NULL DEFAULT 0,"
-    " cached_input_tokens INTEGER NOT NULL DEFAULT 0,"
-    " output_tokens INTEGER NOT NULL DEFAULT 0,"
-    " PRIMARY KEY (local_date, model, label));"
-    "CREATE TABLE IF NOT EXISTS model_calls ("
-    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-    " called_at INTEGER NOT NULL,"
-    " conversation_id TEXT NOT NULL,"
-    " model TEXT NOT NULL,"
-    " label TEXT NOT NULL,"
-    " ok INTEGER NOT NULL,"
-    " input_tokens INTEGER NOT NULL,"
-    " cached_input_tokens INTEGER NOT NULL,"
-    " output_tokens INTEGER NOT NULL);"
-    "CREATE INDEX IF NOT EXISTS idx_model_calls_conversation ON model_calls(conversation_id, called_at);";
+void createTables(sqlite3 *db)
+{
+    executeSql(db,
+               "CREATE TABLE IF NOT EXISTS model_usage ("
+               " local_date TEXT NOT NULL,"
+               " model TEXT NOT NULL,"
+               " label TEXT NOT NULL,"
+               " calls INTEGER NOT NULL DEFAULT 0,"
+               " failures INTEGER NOT NULL DEFAULT 0,"
+               " input_tokens INTEGER NOT NULL DEFAULT 0,"
+               " cached_input_tokens INTEGER NOT NULL DEFAULT 0,"
+               " output_tokens INTEGER NOT NULL DEFAULT 0,"
+               " PRIMARY KEY (local_date, model, label));"
+               "CREATE TABLE IF NOT EXISTS model_calls ("
+               " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+               " called_at INTEGER NOT NULL,"
+               " conversation_id TEXT NOT NULL,"
+               " model TEXT NOT NULL,"
+               " label TEXT NOT NULL,"
+               " ok INTEGER NOT NULL,"
+               " input_tokens INTEGER NOT NULL,"
+               " cached_input_tokens INTEGER NOT NULL,"
+               " output_tokens INTEGER NOT NULL);"
+               "CREATE INDEX IF NOT EXISTS idx_model_calls_conversation ON model_calls(conversation_id, called_at);");
+}
 
 constexpr const char *kAddUsage =
     "INSERT INTO model_usage "
@@ -87,32 +91,9 @@ std::vector<ModelUsageTotal> readRows(sqlite3_stmt *stmt)
 }
 } // namespace
 
-ModelUsageStore::ModelUsageStore(const std::string &dbPath, Clock clock) : clock(std::move(clock))
+ModelUsageStore::ModelUsageStore(const std::string &dbPath, Clock clock)
+    : db(openStore(dbPath, "model_usage", {createTables}, "模型用量不会被记录", kBusyTimeoutMs)), clock(std::move(clock))
 {
-    utils::ensureParentDirectories(dbPath);
-    if (sqlite3_open(dbPath.c_str(), &db) != SQLITE_OK)
-    {
-        LOG_ERROR("模型用量库打不开，用量不会被记录：" + std::string(sqlite3_errmsg(db)));
-        sqlite3_close(db);
-        db = nullptr;
-        return;
-    }
-    sqlite3_busy_timeout(db, kBusyTimeoutMs);
-    sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    char *error = nullptr;
-    if (sqlite3_exec(db, kCreateTables, nullptr, nullptr, &error) != SQLITE_OK)
-    {
-        LOG_ERROR("模型用量建表失败，用量不会被记录：" + std::string(error ? error : "?"));
-        sqlite3_free(error);
-        sqlite3_close(db);
-        db = nullptr;
-    }
-}
-
-ModelUsageStore::~ModelUsageStore()
-{
-    if (db != nullptr)
-        sqlite3_close(db);
 }
 
 std::int64_t ModelUsageStore::now() const

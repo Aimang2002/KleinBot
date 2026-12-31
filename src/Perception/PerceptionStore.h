@@ -6,11 +6,11 @@
  * （用户定规 2026-09-15：不做伪名化，直接存原文）。
  * 自建连接但共用会话库文件；写只来自 pollingThread 的 flushDue，无并发写。
  */
+#include "../Persistence/SqliteConnection.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
-
-struct sqlite3;
 
 struct AffinityDelta
 {
@@ -25,7 +25,6 @@ class PerceptionStore
 {
 public:
     explicit PerceptionStore(const std::string &dbPath);
-    ~PerceptionStore();
 
     PerceptionStore(const PerceptionStore &) = delete;
     PerceptionStore &operator=(const PerceptionStore &) = delete;
@@ -36,7 +35,7 @@ public:
     void upsertBatch(const std::vector<AffinityDelta> &deltas);
 
 private:
-    sqlite3 *db = nullptr;
+    SqliteConnection db;
 };
 
 #endif // PERCEPTION_STORE_H
