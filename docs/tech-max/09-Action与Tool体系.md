@@ -122,7 +122,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 `parseToolArguments(args).dump()`；**解析失败时原样返回**——保证回灌给网关的内容"不会比收到的更差"（Anthropic 转换器对无法解析的 tool_use 参数亦有"退回空对象"的兜底，构成双重保险机制，见[卷11 §5](11-模型调用层.md#5-openaistandard-逐函数openaistandardcpp)）。
 
-## 6. 全部 14 个模型工具详解
+## 6. 模型工具逐个详解
 
 > 本节标题里的个数是数到 6.14 为止的；6.15–6.18 是经历层加的工具（ADR-028、ADR-030、ADR-032、ADR-036）。
 
