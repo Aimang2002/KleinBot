@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """scripts/affect_eval/outcomes.py 与 evallib.py 的回归测试：临时库 + 与生产库相同的 DDL。
 
-测三样东西：接话窗口的结算（含窗口完整性）、群友基线、数据边界（不写生产库、eval 库不存原文与群号）。
+测四样东西：接话窗口的结算（含窗口完整性）、群友基线、有没有人接着说（两边同口径、旧库升级、周报），
+以及数据边界（不写生产库、eval 库不存原文与群号）。
 另外把 WP2 分组要用的 FNV-1a 64 位固定向量钉在这里，C++ 侧实现必须与之一致。
 """
 
@@ -680,6 +681,449 @@ class ReportTimeRangeTest(unittest.TestCase):
         day = self.evallib.local_date(self.new_week)
         until = self.module.parse_until(day)
         self.assertEqual(until, self.evallib.local_day_bounds(day)[1])
+
+
+class FollowCase(unittest.TestCase):
+    """“有没有人接着说”的公共造数。时刻都写成相对 self.base 的秒数。
+
+    base 是一个窗口早已走完的本地小时的第 10 分钟；更早处垫一条消息，保证开口前 2 分钟都在缓冲里。
+    """
+
+    BOT = 9000
+
+    def setUp(self):
+        self.module = load_module("affect_eval_outcomes", SCRIPT)
+        self.evallib = self.module.evallib
+        self.directory = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.directory.name, "test.db")
+        self.eval_db = os.path.join(self.directory.name, "eval.sqlite")
+        self.connection = sqlite3.connect(self.db)
+        self.connection.executescript(DDL)
+        self.hour, _ = self.evallib.local_hour_bounds(NOW - 3 * 3600)
+        self.base = self.hour + 600
+        self.seq = 0
+        self.say(1999, -2000)
+
+    def tearDown(self):
+        self.connection.close()
+        self.directory.cleanup()
+
+    def say(self, user, offset, message_id="", group=GROUP_A):
+        self.seq += 1
+        self.connection.execute(
+            "INSERT INTO group_messages (seq, group_id, user_id, nickname, text, ts, is_self,"
+            " message_id) VALUES (?,?,?,'群友','群聊原文',?,?,?)",
+            (self.seq, group, user, self.base + offset, int(user == self.BOT), message_id))
+
+    def she_says(self, name, offset, message_ids="", status="sent"):
+        self.connection.execute(
+            "INSERT INTO affect_decisions (decision_id, created_at, source, group_id, plan_json)"
+            " VALUES (?,?,'engagement_turn',?,'{}')", (name, self.base + offset, GROUP_A))
+        self.connection.execute(
+            "INSERT INTO affect_executions (execution_id, decision_id, created_at, status,"
+            " actual_text, outbound_message_id) VALUES (?,?,?,?,?,?)",
+            ("e_" + name, name, self.base + offset, status,
+             "" if status == "skipped" else "这是一句话", message_ids))
+
+    def run_main(self, now=NOW):
+        self.connection.commit()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.module.main(
+                ["--db", self.db, "--out", self.eval_db, "--now", str(now)]), 0)
+
+    def query(self, sql):
+        connection = sqlite3.connect(self.eval_db)
+        try:
+            return connection.execute(sql).fetchall()
+        finally:
+            connection.close()
+
+    def follow_up(self, name):
+        return self.query("SELECT next_gap, busy FROM outcomes WHERE decision_id = '{}'"
+                          .format(name))[0]
+
+    def baseline(self):
+        """{busy 档: (轮数, 有人接着说的轮数)}，只看 base 所在的那个小时。"""
+        return {band: (turns, followed) for band, turns, followed in self.query(
+            "SELECT busy_band, n_turns, n_followed FROM follow_baseline WHERE hour = {}"
+            .format(self.hour))}
+
+
+class FollowHerSideTest(FollowCase):
+    """她这边的 next_gap 与 busy。"""
+
+    def test_plain_follow_up_without_quote_is_counted(self):
+        self.she_says("d", 0, "m1")
+        self.say(self.BOT, 0, "m1")
+        self.say(2001, 30)
+        self.run_main()
+        self.assertEqual(self.follow_up("d"), (30, 0))
+        self.assertEqual(self.query("SELECT quoted, called FROM outcomes"), [(0, 0)])
+
+    def test_nobody_speaks_within_twenty_minutes(self):
+        self.she_says("d", 0, "m1")
+        self.say(self.BOT, 0, "m1")
+        self.say(2001, 1201)
+        self.run_main()
+        self.assertEqual(self.follow_up("d"), (None, 0))
+
+    def test_gap_starts_from_last_segment(self):
+        self.she_says("d", 0, "m1,m2")
+        self.say(self.BOT, 2, "m1")
+        self.say(self.BOT, 20, "m2")
+        self.say(2001, 50)
+        self.run_main()
+        self.assertEqual(self.follow_up("d"), (30, 0))
+
+    def test_created_at_is_used_when_segments_are_not_in_buffer(self):
+        self.say(2001, -10)
+        self.she_says("d", 0)
+        self.say(2002, 45)
+        self.run_main()
+        self.assertEqual(self.follow_up("d"), (45, 1))
+
+    def test_her_own_messages_do_not_count(self):
+        self.say(self.BOT, -90, "m0")
+        self.she_says("d", 0, "m1")
+        self.say(self.BOT, 0, "m1")
+        self.say(self.BOT, 100, "m2")
+        self.say(2001, 110)
+        self.run_main()
+        self.assertEqual(self.follow_up("d"), (110, 0))
+
+    def test_busy_counts_only_the_two_minutes_before(self):
+        for offset in (-121, -120, -60, -1):
+            self.say(2001, offset)
+        self.she_says("d", 0, "m1")
+        self.say(self.BOT, 0, "m1")
+        self.say(2002, 10)
+        self.run_main()
+        self.assertEqual(self.follow_up("d"), (10, 3))
+
+    def test_silent_and_missing_scene_stay_empty(self):
+        self.she_says("silent", 0, status="skipped")
+        self.she_says("gone", -5000)
+        self.say(2001, 10)
+        self.run_main()
+        self.assertEqual(self.follow_up("silent"), (None, None))
+        self.assertEqual(self.follow_up("gone"), (None, None))
+
+    def test_busy_window_outside_buffer_is_not_measured(self):
+        """现场在、但开口前 2 分钟不全：与群友那边一样不算，免得分错档。"""
+        self.she_says("d", -1950)
+        self.run_main()
+        self.assertEqual(self.query("SELECT complete FROM outcomes"), [(1,)])
+        self.assertEqual(self.follow_up("d"), (None, None))
+
+    def test_waits_until_window_after_last_segment_is_over(self):
+        self.she_says("d", 0, "m1,m2")
+        self.say(self.BOT, 0, "m1")
+        self.say(self.BOT, 40, "m2")
+        self.run_main(now=self.base + 1210)
+        self.assertEqual(self.follow_up("d"), (None, None))
+        self.run_main(now=self.base + 1240)
+        self.assertEqual(self.follow_up("d"), (None, 0))
+
+
+class FollowBaselineTest(FollowCase):
+    """群友基线：与她同一把尺子。"""
+
+    def test_consecutive_messages_are_one_turn_measured_from_the_last(self):
+        for offset in (0, 60, 120):
+            self.say(2001, offset)
+        self.say(2002, 240)     # 离最后一条正好 120 秒；这一轮自己没人接
+        self.run_main()
+        # 2002 那一轮开口前 2 分钟内有 2001 的一条（120 秒前）
+        self.assertEqual(self.baseline(), {"0": (1, 1), "1-3": (1, 0)})
+
+    def test_long_pause_splits_a_turn_and_own_messages_are_not_others(self):
+        self.say(2001, 0)
+        self.say(2001, 61)
+        self.run_main()
+        # 两轮都没人接；自己前一轮的话不算进自己的 busy
+        self.assertEqual(self.baseline(), {"0": (2, 0)})
+
+    def test_interruption_splits_a_turn(self):
+        self.say(2001, 0)
+        self.say(2002, 10)
+        self.say(2001, 20)
+        self.run_main()
+        self.assertEqual(self.baseline(), {"0": (1, 1), "1-3": (2, 1)})
+
+    def test_her_words_are_neither_a_reply_nor_a_turn(self):
+        self.say(2001, 0)
+        self.say(self.BOT, 10, "m1")
+        self.run_main()
+        self.assertEqual(self.baseline(), {"0": (1, 0)})
+
+    def test_same_scene_gives_her_and_a_human_the_same_numbers(self):
+        """同样的现场换成群友来说，量出来的数必须一样。"""
+        self.say(1999, -2000, group=GROUP_B)
+        for group, speaker in ((GROUP_A, self.BOT), (GROUP_B, 2005)):
+            for user, offset in ((2001, -100), (2002, -50), (speaker, 0), (speaker, 30),
+                                 (2001, 75)):
+                self.say(user, offset, group=group)
+        self.connection.commit()
+        connection = self.evallib.open_readonly(self.db)
+        try:
+            buffers = self.module.load_buffers(connection)
+        finally:
+            connection.close()
+        measured = []
+        for group, speaker in ((GROUP_A, self.module.SELF), (GROUP_B, 2005)):
+            buffer = buffers[group]
+            turn = [turn for turn in buffer.turns if turn.speaker == speaker][0]
+            measured.append(self.module.measure_turn(buffer, turn))
+        self.assertEqual(measured, [(45, 2), (45, 2)])
+
+    def test_busy_bands(self):
+        bands = [self.evallib.busy_band(busy) for busy in (0, 1, 3, 4, 50)]
+        self.assertEqual(bands, ["0", "1-3", "1-3", "4+", "4+"])
+
+    def test_turn_is_counted_once_its_two_minutes_are_over(self):
+        self.say(2001, 0)
+        self.run_main(now=self.base + 119)
+        self.assertEqual(self.baseline(), {})
+        self.run_main(now=self.base + 120)
+        self.assertEqual(self.baseline(), {"0": (1, 0)})
+
+    def test_turns_on_both_sides_of_the_cutoff_are_counted_once(self):
+        self.say(2001, 0)       # 正好落在第一次的截止时刻上
+        self.say(2002, 1)       # 晚一秒，留给第二次
+        self.run_main(now=self.base + 120)
+        self.assertEqual(self.baseline(), {"0": (1, 1)})
+        self.run_main(now=self.base + 121)
+        self.assertEqual(self.baseline(), {"0": (1, 1), "1-3": (1, 0)})
+        self.run_main()
+        self.assertEqual(self.baseline(), {"0": (1, 1), "1-3": (1, 0)})
+
+    def test_buffer_shorter_than_an_hour_still_adds_up(self):
+        self.connection.execute("DELETE FROM group_messages")
+        for minute in range(0, 30, 5):
+            self.say(2001 + minute, minute * 60)
+        self.run_main(now=self.base + 1800)
+        # 6 轮里最早那一轮开口前 2 分钟不全
+        self.assertEqual(self.baseline(), {"0": (5, 0)})
+
+    def test_turn_cut_by_the_buffer_is_skipped(self):
+        for offset in (0, 50, 100, 150, 200):
+            self.say(2001, offset)
+        self.say(2002, 210)
+        self.say(2003, 500)
+        # 前两条滚掉，剩下的看上去像一轮从 100 开始的发言；2002 开口前 2 分钟也不全
+        self.connection.execute("DELETE FROM group_messages WHERE ts < ?", (self.base + 100,))
+        self.run_main()
+        self.assertEqual(self.baseline(), {"0": (1, 0)})
+
+    def test_two_runs_with_rolling_buffer_equal_one_full_run(self):
+        # 30 分钟的群聊，间隔有长有短，凑出连发、插话与冷场
+        offset = 0
+        for index in range(60):
+            offset += (5, 20, 70, 10, 130, 8)[index % 6]
+            self.say((2001, 2001, 2002, 2003, 2001, self.BOT, 2002)[index % 7], offset)
+        self.run_main()
+        whole = self.baseline()
+        self.assertGreater(sum(turns for turns, _ in whole.values()), 20)
+
+        os.remove(self.eval_db)
+        middle = self.base + offset // 2
+        future = self.connection.execute(
+            "SELECT * FROM group_messages WHERE ts > ?", (middle,)).fetchall()
+        self.connection.execute("DELETE FROM group_messages WHERE ts > ?", (middle,))
+        self.run_main(now=middle)
+        first = self.baseline()
+        self.assertNotEqual(first, whole)
+        # 第二次运行前，旧消息滚到只剩截止时刻前几分钟
+        self.connection.execute("DELETE FROM group_messages WHERE ts < ?", (middle - 600,))
+        self.connection.executemany(
+            "INSERT INTO group_messages VALUES (?,?,?,?,?,?,?,?,?,?)", future)
+        self.run_main()
+        self.assertEqual(self.baseline(), whole)
+
+    def test_same_or_earlier_moment_changes_nothing(self):
+        self.say(2001, 0)
+        self.say(2002, 300)
+        self.run_main()
+        first = (self.baseline(), self.query("SELECT * FROM meta ORDER BY key"))
+        self.run_main()
+        self.run_main(now=self.base + 200)      # 时钟回拨
+        self.assertEqual(first, (self.baseline(), self.query("SELECT * FROM meta ORDER BY key")))
+        self.run_main()
+        self.assertEqual(first[0], {"0": (2, 0)})
+        self.assertEqual(first[0], self.baseline())
+
+    def test_failure_halfway_neither_repeats_nor_loses_turns(self):
+        """写计数时失败、写截止时刻时失败，都要整个退回，下次重来。"""
+        self.say(2001, 0)
+        self.evallib.open_eval(self.eval_db).close()
+        for table, condition in (("follow_baseline", "1"),
+                                 ("meta", "NEW.key LIKE 'follow_cutoff:%'")):
+            connection = sqlite3.connect(self.eval_db)
+            connection.execute("CREATE TRIGGER fail BEFORE INSERT ON {} WHEN {}"
+                               " BEGIN SELECT RAISE(ABORT, '故意失败'); END".format(table, condition))
+            connection.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.run_main()
+            connection.execute("DROP TRIGGER fail")
+            connection.commit()
+            connection.close()
+            self.assertEqual(self.baseline(), {}, table)
+        self.run_main()
+        self.assertEqual(self.baseline(), {"0": (1, 0)})
+
+    def test_cutoff_is_stored_under_group_hash(self):
+        self.say(2001, 0)
+        self.run_main()
+        salt = self.query("SELECT value FROM meta WHERE key = 'salt'")[0][0]
+        self.assertEqual(
+            self.query("SELECT key, value FROM meta WHERE key LIKE 'follow%'"),
+            [("follow_cutoff:" + self.evallib.group_hash(salt, GROUP_A), str(NOW - 120))])
+
+
+# 加 next_gap / busy 之前的 eval.sqlite
+OLD_EVAL_SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE outcomes (
+    decision_id TEXT NOT NULL, execution_id TEXT NOT NULL DEFAULT '', group_hash TEXT NOT NULL,
+    ts INTEGER NOT NULL, chars INTEGER NOT NULL, quoted INTEGER, called INTEGER,
+    window_msgs INTEGER, complete INTEGER NOT NULL, PRIMARY KEY (decision_id, execution_id));
+CREATE TABLE human_baseline (
+    group_hash TEXT NOT NULL, hour INTEGER NOT NULL, n_msgs INTEGER NOT NULL,
+    n_quoted INTEGER NOT NULL, PRIMARY KEY (group_hash, hour));
+CREATE TABLE labels (
+    decision_id TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL,
+    labeled_at INTEGER NOT NULL, PRIMARY KEY (decision_id, kind));
+INSERT INTO meta VALUES ('schema_version', '1'), ('salt', 'abc');
+INSERT INTO human_baseline VALUES ('old', 3600, 7, 2);
+INSERT INTO labels VALUES ('kept', 'spoke', 'g', 5);
+"""
+
+OLD_COLUMNS = "decision_id, execution_id, group_hash, ts, chars, quoted, called, window_msgs, complete"
+OLD_INSERT = "INSERT OR IGNORE INTO outcomes (" + OLD_COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?)"
+
+
+class FollowUpgradeTest(FollowCase):
+    """线上已有的 eval.sqlite 就地升级。"""
+
+    def setUp(self):
+        super().setUp()
+        self.she_says("kept", 0, "m1")
+        self.say(self.BOT, 0, "m1")
+        self.say(2001, 30)
+        self.she_says("rolled", -9000, "x1")
+        self.she_says("gone", -9500)
+        self.she_says("silent", 5, status="skipped")
+        # 旧行的计数故意与现场对不上：升级后仍是这些数，才说明没有重算
+        self.old_rows = [
+            ("gone", "e_gone", "old", self.base - 9500, 5, None, None, None, 0),
+            ("kept", "e_kept", "old", self.base, 5, 7, 8, 9, 1),
+            ("rolled", "e_rolled", "old", self.base - 9000, 5, 1, 1, 1, 1),
+            ("silent", "", "old", self.base + 5, 0, None, 3, 4, 1),
+        ]
+        connection = sqlite3.connect(self.eval_db)
+        connection.executescript(OLD_EVAL_SCHEMA)
+        connection.executemany(OLD_INSERT, self.old_rows)
+        connection.commit()
+        connection.close()
+
+    def old_part(self):
+        return self.query("SELECT {} FROM outcomes ORDER BY decision_id".format(OLD_COLUMNS))
+
+    def test_old_rows_are_kept_and_filled_when_scene_is_still_there(self):
+        self.run_main()
+        self.assertEqual(self.old_part(), self.old_rows)
+        self.assertEqual(self.query("SELECT * FROM human_baseline WHERE group_hash = 'old'"),
+                         [("old", 3600, 7, 2)])
+        self.assertEqual(self.query("SELECT * FROM labels"), [("kept", "spoke", "g", 5)])
+        self.assertEqual(self.follow_up("kept"), (30, 0))
+        for name in ("rolled", "gone", "silent"):
+            self.assertEqual(self.follow_up(name), (None, None), name)
+
+    def test_running_again_changes_nothing(self):
+        self.run_main()
+        tables = ("outcomes", "human_baseline", "follow_baseline", "labels", "meta")
+        first = [self.query("SELECT * FROM " + table) for table in tables]
+        self.run_main()
+        self.run_main()
+        self.assertEqual(first, [self.query("SELECT * FROM " + table) for table in tables])
+
+    def test_old_script_can_still_write_the_new_database(self):
+        self.run_main()
+        self.assertEqual(self.query("SELECT value FROM meta WHERE key = 'schema_version'"),
+                         [("1",)])
+        connection = sqlite3.connect(self.eval_db)
+        connection.execute(OLD_INSERT, ("later", "", "old", 1, 0, None, 0, 0, 1))
+        connection.commit()
+        connection.close()
+        self.assertEqual(self.follow_up("later"), (None, None))
+
+
+class ReportFollowTest(unittest.TestCase):
+    """周报里“有没有人接着说”的预期、差值与样本不够时的说法。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_module("affect_eval_report", SCRIPT.replace("outcomes.py", "report.py"))
+
+    @staticmethod
+    def row(group, busy, next_gap):
+        return {"decision_id": "d", "group_hash": group, "ts": NOW, "chars": 5, "quoted": 0,
+                "called": 0, "window_msgs": 1, "complete": 1, "next_gap": next_gap, "busy": busy}
+
+    def test_expected_rate_is_weighted_by_her_own_distribution(self):
+        baseline = {("a", "0"): (200, 40), ("a", "4+"): (100, 90), ("b", "0"): (50, 50)}
+        rows = ([self.row("a", 0, 120)] * 30 + [self.row("a", 0, 121)] * 30
+                + [self.row("a", 0, None)] * 30 + [self.row("a", 6, 5)] * 30
+                + [self.row("c", 0, 5)] * 2 + [self.row("a", None, None)] * 3)
+        signal = self.module.follow_signal(rows, baseline)
+        self.assertEqual((signal["n"], signal["followed"]), (120, 60))
+        # 90 条在 20% 那一档、30 条在 90% 那一档：(90×0.2 + 30×0.9) / 120
+        self.assertAlmostEqual(signal["expected"], 0.375)
+        self.assertEqual(signal["human_turns"], 300)
+        text = "\n".join(self.module.render_follow(signal))
+        self.assertIn("50.0%（60/120）", text)
+        self.assertIn("37.5%", text)
+        self.assertIn("+12.5 个百分点", text)
+        self.assertIn("另有 2 条找不到同群同档的群友基线", text)
+        self.assertIn("另有 3 条没算过", text)
+        self.assertNotIn("样本不够", text)
+        weekly = "\n".join(self.module.render_weekly_signal(rows, baseline))
+        self.assertIn("| +12.5 个百分点（120 条） |", weekly)
+
+    def test_too_few_samples_gives_no_difference(self):
+        for count, turns in ((99, 100), (100, 99)):
+            signal = self.module.follow_signal([self.row("a", 0, 5)] * count,
+                                               {("a", "0"): (turns, 10)})
+            text = "\n".join(self.module.render_follow(signal))
+            self.assertIn("样本不够，不下结论", text)
+            self.assertNotIn("个百分点", text)
+
+    def test_no_sample_at_all(self):
+        text = "\n".join(self.module.render_follow(self.module.follow_signal([], {})))
+        self.assertIn("n/a（0 条）", text)
+        self.assertIn("样本不够", text)
+
+    def test_baseline_hours_are_summed_and_shown_in_full_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = os.path.join(directory, "test.db")
+            eval_db = os.path.join(directory, "eval.sqlite")
+            connection = sqlite3.connect(db)
+            connection.executescript(DDL)
+            connection.close()
+            connection = self.module.evallib.open_eval(eval_db)
+            connection.executemany("INSERT INTO follow_baseline VALUES (?,?,?,?,?)",
+                                   [("a", 0, "0", 60, 10), ("a", 3600, "0", 60, 50)])
+            connection.executemany(
+                "INSERT INTO outcomes VALUES (?,'e','a',?,5,0,0,1,1,10,0)",
+                [("d{}".format(index), NOW) for index in range(100)])
+            connection.commit()
+            connection.close()
+            args = argparse.Namespace(db=db, out=eval_db, events=None, holdout_start=None,
+                                      since=None, until=None, md=None)
+            text = self.module.build_report(args, NOW)
+        self.assertIn("### 有没有人接着说（不依赖引用）", text)
+        self.assertIn("| 50.0% | 120 轮 |", text)
+        self.assertIn("+50.0 个百分点", text)
 
 
 if __name__ == "__main__":

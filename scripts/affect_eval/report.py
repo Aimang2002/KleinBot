@@ -24,6 +24,10 @@ import style
 SPOKE_LABELS = (("g", "接住"), ("a", "没人接"), ("b", "被怼或被纠正"), ("u", "看不出"))
 SILENT_LABELS = (("y", "该说"), ("n", "不该说"), ("u", "看不出"))
 
+# “有人接着说”与群友比时，两边各至少要这么多样本才给差值。
+# 100 条时单是抽样误差就有约 ±10 个百分点，再少就分不清是差别还是运气
+MIN_FOLLOW_SAMPLES = 100
+
 
 def parse_until(text):
     """直到某时刻（不含）。只给日期时含那一天：取次日零点。"""
@@ -46,15 +50,18 @@ def in_range(moment, since, until):
 def load_outcomes(eval_connection, since=None, until=None):
     rows = [{
         "decision_id": row["decision_id"],
+        "group_hash": row["group_hash"],
         "ts": int(row["ts"]),
         "chars": int(row["chars"]),
         "quoted": row["quoted"],
         "called": row["called"],
         "window_msgs": row["window_msgs"],
         "complete": int(row["complete"]),
+        "next_gap": row["next_gap"],
+        "busy": row["busy"],
     } for row in eval_connection.execute(
-        "SELECT decision_id, ts, chars, quoted, called, window_msgs, complete"
-        " FROM outcomes ORDER BY ts")]
+        "SELECT decision_id, group_hash, ts, chars, quoted, called, window_msgs, complete,"
+        " next_gap, busy FROM outcomes ORDER BY ts")]
     return [row for row in rows if in_range(row["ts"], since, until)]
 
 
@@ -79,6 +86,14 @@ def load_baseline(eval_connection):
     return [{"n_msgs": int(row["n_msgs"]), "n_quoted": int(row["n_quoted"])}
             for row in eval_connection.execute(
                 "SELECT n_msgs, n_quoted FROM human_baseline")]
+
+
+def load_follow_baseline(eval_connection):
+    """（群，busy 档）→ (轮数, 有人接着说的轮数)，各小时加在一起。"""
+    return {(row["group_hash"], row["busy_band"]): (row["turns"], row["followed"])
+            for row in eval_connection.execute(
+                "SELECT group_hash, busy_band, SUM(n_turns) AS turns, SUM(n_followed) AS followed"
+                " FROM follow_baseline GROUP BY group_hash, busy_band")}
 
 
 def load_style_entries(connection, since=None, until=None):
@@ -148,6 +163,77 @@ def baseline_signal(rows):
     }
 
 
+def follow_signal(rows, baseline):
+    """她说完 2 分钟内有人开口的比例，与同群同档群友的预期。
+
+    她的每一条都换成所在（群，busy 档）的群友比例再取平均，所以预期按她自己的分布加权。
+    """
+    spoken = [row for row in rows if row["complete"] == 1 and row["chars"] > 0]
+    measured = [row for row in spoken if row["busy"] is not None]
+    followed = 0
+    expected = 0.0
+    compared = 0
+    used = set()
+    for row in measured:
+        key = (row["group_hash"], evallib.busy_band(row["busy"]))
+        if key not in baseline:
+            continue
+        human_turns, human_followed = baseline[key]
+        compared += 1
+        expected += human_followed / human_turns
+        used.add(key)
+        if row["next_gap"] is not None and row["next_gap"] <= evallib.FOLLOW_SECONDS:
+            followed += 1
+    human_turns = sum(baseline[key][0] for key in used)
+    return {
+        "n": compared,
+        "followed": followed,
+        "expected": expected / compared if compared else None,
+        "human_turns": human_turns,
+        "no_baseline": len(measured) - compared,
+        "unmeasured": len(spoken) - len(measured),
+        "enough": min(compared, human_turns) >= MIN_FOLLOW_SAMPLES,
+    }
+
+
+def follow_difference_text(signal):
+    if not signal["enough"]:
+        return "样本不够"
+    difference = signal["followed"] / signal["n"] - signal["expected"]
+    return "{:+.1f} 个百分点".format(100.0 * difference)
+
+
+def render_follow(signal):
+    expected = "n/a" if signal["expected"] is None else "{:.1f}%".format(100.0 * signal["expected"])
+    lines = ["| 说完 2 分钟内有群友开口 | 比例 | 样本 |", "| --- | ---: | ---: |",
+             "| 她 | {} | {} 条 |".format(
+                 evallib.ratio_text(signal["followed"], signal["n"]), signal["n"]),
+             "| 预期（同群、同样热闹时的群友） | {} | {} 轮 |".format(
+                 expected, signal["human_turns"]),
+             "| 差 | {} | — |".format(follow_difference_text(signal)),
+             ""]
+    if signal["enough"]:
+        lines.append("样本刚过 {} 时，单是抽样误差就有约 ±10 个百分点，差得比这小就当看不出差别。"
+                     .format(MIN_FOLLOW_SAMPLES))
+    else:
+        lines.append("样本不够，不下结论：她的条数和群友的轮数都到 {} 才给差值。"
+                     .format(MIN_FOLLOW_SAMPLES))
+    lines.append("")
+    if signal["no_baseline"]:
+        lines.append("另有 {} 条找不到同群同档的群友基线，没有进比较。".format(signal["no_baseline"]))
+        lines.append("")
+    if signal["unmeasured"]:
+        lines.append("另有 {} 条没算过（现场已经滚出缓冲，或窗口还没走完），没有进比较。"
+                     .format(signal["unmeasured"]))
+        lines.append("")
+    lines.append("局限：这里只看有没有人开口，不等于在接她的话，所以单看她的比例没有意义，只看与预期的差。"
+                 "预期按她开口前 2 分钟内群友发了几条（0、1–3、4 条以上）分档，"
+                 "用库里全部的群友基线，不随 --since / --until 收窄。"
+                 "群友说完要等“另一个群友”，她说完谁开口都算，能开口的人多一个，所以她天然略占便宜，"
+                 "群里活跃的人越少越明显：差值略高于零不能当成她更受欢迎。")
+    return lines
+
+
 def render_signal(spoke, silent, baseline, incomplete):
     lines = ["| 信号 | 她 | 群友 |", "| --- | ---: | ---: |",
              "| 被引用回复率（之后 20 分钟里有人引用这一句） | {} | {} |".format(
@@ -171,14 +257,14 @@ def render_signal(spoke, silent, baseline, incomplete):
         lines.append("另有 {} 条经历结算时现场已经滚出群缓冲（complete = 0），没有计入上面的分母。"
                      .format(incomplete))
         lines.append("")
-    lines.append("口径：群友之间的“被叫名字”程序数不出来，所以她与群友可比的只有“被引用回复率”一项；"
+    lines.append("口径：群友之间的“被叫名字”程序数不出来，所以这张表里她与群友可比的只有“被引用回复率”一项；"
                  "她的被找率不能拿去和群友比。群友基线覆盖 {} 个（群，小时）桶、{} 条消息。"
                  .format(baseline["buckets"], baseline["n"]))
     return lines
 
 
-def render_weekly_signal(outcomes):
-    """接话信号按周：周、开口数、被引用回复率、被找率。"""
+def render_weekly_signal(outcomes, follow_baseline):
+    """接话信号按周：周、开口数、被引用回复率、被找率、有人开口与预期的差。"""
     grouped = {}
     for row in outcomes:
         if row["complete"] != 1 or row["chars"] == 0:
@@ -186,17 +272,19 @@ def render_weekly_signal(outcomes):
         key, monday = evallib.iso_week(row["ts"])
         bucket = grouped.setdefault(key, {"week": key, "monday": monday, "rows": []})
         bucket["rows"].append(row)
-    lines = ["| 周（周一起） | 开口数 | 被引用回复率 | 被找率 |",
-             "| --- | ---: | ---: | ---: |"]
+    lines = ["| 周（周一起） | 开口数 | 被引用回复率 | 被找率 | 2 分钟内有人开口，与预期的差 |",
+             "| --- | ---: | ---: | ---: | ---: |"]
     for key in sorted(grouped):
         rows = grouped[key]["rows"]
         signal = spoke_signal(rows)
-        lines.append("| {}（{}） | {} | {} | {} |".format(
+        follow = follow_signal(rows, follow_baseline)
+        lines.append("| {}（{}） | {} | {} | {} | {}（{} 条） |".format(
             key, grouped[key]["monday"], signal["n"],
             evallib.ratio_text(signal["quoted"], signal["quoted_known"]),
-            evallib.ratio_text(signal["called"], signal["n"])))
+            evallib.ratio_text(signal["called"], signal["n"]),
+            follow_difference_text(follow), follow["n"]))
     if len(lines) == 2:
-        lines.append("| —— | 0 | n/a | n/a |")
+        lines.append("| —— | 0 | n/a | n/a | n/a |")
     lines.append("")
     lines.append("被引用回复率的分母只数有消息编号可比的经历，与上面那一节同口径。")
     return lines
@@ -238,6 +326,7 @@ def build_report(args, now):
         outcomes = load_outcomes(eval_connection, since, until)
         labels = filter_labels(load_labels(eval_connection), meta, since, until)
         baseline = baseline_signal(load_baseline(eval_connection))
+        follow_baseline = load_follow_baseline(eval_connection)
     finally:
         eval_connection.close()
 
@@ -264,9 +353,13 @@ def build_report(args, now):
     lines.append("")
     lines.extend(render_signal(spoke, silent, baseline, incomplete))
     lines.append("")
+    lines.append("### 有没有人接着说（不依赖引用）")
+    lines.append("")
+    lines.extend(render_follow(follow_signal(outcomes, follow_baseline)))
+    lines.append("")
     lines.append("### 按周")
     lines.append("")
-    lines.extend(render_weekly_signal(outcomes))
+    lines.extend(render_weekly_signal(outcomes, follow_baseline))
     lines.append("")
     lines.append("## 3. 人工标注")
     lines.append("")
@@ -330,7 +423,7 @@ def build_report(args, now):
     lines.append("- 每句之后看 20 分钟；现场滚出群缓冲（24 小时、每群 300 条）的经历记 complete = 0，不计入分母。")
     lines.append("- 缺消息编号（投递回执未回）的经历，被引用回复率的分母里不算它。")
     lines.append("- 人工标注只有部署者一个人的判断，样本小；每组两三百句只能看出大差别。")
-    lines.append("- 她与群友只有“被引用回复率”可以并排比；“被叫名字”只对她数得出来。")
+    lines.append("- 她与群友能比的是“被引用回复率”和“2 分钟内有人开口”（后者只看差）；“被叫名字”只对她数得出来。")
     lines.append("- 所有数都是只读算出来的，脚本不写生产库；派生数据只在 eval.sqlite 里。")
     return "\n".join(lines) + "\n"
 

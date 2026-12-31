@@ -22,10 +22,31 @@
   引用回复的比例；自己引用自己的不算。
   群友之间的“被叫名字”程序数不出来，所以与她可比的只有“被引用回复率”一项；
   ``called`` 只对她有，不拿去和群友比。
+
+有没有人接着说（不依赖引用）
+----------------------------
+``quoted`` 与 ``called`` 数不到“不引用、不叫名字，直接接着聊”。这里只看她说完之后有没有人
+开口，再与群友说完之后的情形比。它不等于在接她的话，所以只有与基线的差有意义。
+
+- 一轮发言：同一个人连着发、中间没有别人插话、相邻间隔不超过 60 秒的几条。她和群友用同一个
+  函数切轮（``split_turns``）、同一个函数量（``measure_turn``）。
+- 她这一句：取最后一段（``outbound_message_id`` 在缓冲里找得到的最靠后一条）所在的那一轮；
+  一段都找不到时，拿 ``created_at`` 当作只有一条的一轮。
+- ``next_gap``：这一轮最后一条之后，到下一条别的群友消息隔了几秒；20 分钟内没有则为空。
+- ``busy``：这一轮第一条之前 2 分钟内，别的群友发了几条。
+- “别的群友”不含说话人自己，也不含她。
+- ``busy`` 非空而 ``next_gap`` 为空：算过，20 分钟内没人说话。两列都空：没算——沉默的那次、
+  现场不在（``complete = 0``）、开口前 2 分钟已经滚出缓冲，或者最后一段之后还没满 20 分钟
+  （下次运行会补上）。
+- 基线 ``follow_baseline``：按（群，这一轮最后一条所在的本地小时，busy 档）记轮数，以及之后
+  2 分钟内有别的群友开口的轮数。每一轮说完满 2 分钟就记一次、累加，不要求整小时都在缓冲里；
+  每个群算到哪一刻记在 ``meta`` 的 ``follow_cutoff:<群哈希>``，下次从那里接着算，不会重复。
+  开口前 2 分钟不全的轮跳过，被缓冲截掉开头的那一轮也因此不算。
 """
 
 import argparse
 import bisect
+import collections
 import os
 import sys
 import time
@@ -38,6 +59,32 @@ PRODUCTION_TABLES = ("affect_decisions", "affect_executions", "group_messages")
 # 与 ReflectionService::spokenExecution 一致：这才是“说出去了”
 SPEAK_EXCLUDED_STATUS = ("skipped", "failed")
 
+# 同一个人连着发，间隔不超过这么久算同一轮
+TURN_GAP_SECONDS = 60
+
+# 她在切轮时的说话人标识；群友用 user_id
+SELF = "self"
+
+# 一轮发言。records[:first] 是这一轮之前的消息，records[after:] 是之后的
+Turn = collections.namedtuple("Turn", "speaker start end first after")
+
+
+def speaker_of(record):
+    return SELF if record["is_self"] else record["user_id"]
+
+
+def split_turns(records):
+    """把按时间排好的消息切成一轮一轮的发言。"""
+    turns = []
+    for index, record in enumerate(records):
+        speaker, ts = speaker_of(record), record["ts"]
+        last = turns[-1] if turns else None
+        if last and last.speaker == speaker and ts - last.end <= TURN_GAP_SECONDS:
+            turns[-1] = last._replace(end=ts, after=index + 1)
+        else:
+            turns.append(Turn(speaker, ts, ts, index, index + 1))
+    return turns
+
 
 class GroupBuffer:
     """一个群 24 小时缓冲的只读视图。只取算指标要的列，不读正文与昵称。"""
@@ -48,6 +95,7 @@ class GroupBuffer:
         self.self_message_ids = {
             item["message_id"] for item in self.records
             if item["is_self"] and item["message_id"]}
+        self.turns = split_turns(self.records)
 
     def earliest(self):
         return self.timestamps[0] if self.timestamps else None
@@ -60,7 +108,7 @@ class GroupBuffer:
 
 
 def load_buffers(connection):
-    """按群读入 24 小时缓冲。只取 8 列，正文与昵称不进内存；user_id 只用来排除自引。"""
+    """按群读入 24 小时缓冲。正文与昵称不进内存；user_id 只用来分清是不是同一个人。"""
     grouped = {}
     for row in connection.execute(
             "SELECT group_id, user_id, ts, mentions_bot, is_self, message_id, reply_to_message_id"
@@ -238,6 +286,114 @@ def rebuild_baseline(eval_connection, buffers, now):
     return len(rows)
 
 
+def measure_turn(buffer, turn):
+    """这一轮的 (next_gap, busy)。她和群友都由这里量，口径才一致。
+
+    开口前的 2 分钟没有完整留在缓冲里时返回 None：busy 会偏小，分错档。
+    """
+    if turn.start - evallib.BUSY_SECONDS < buffer.earliest():
+        return None
+
+    busy = 0
+    for record in reversed(buffer.records[:turn.first]):
+        if record["ts"] < turn.start - evallib.BUSY_SECONDS:
+            break
+        if speaker_of(record) not in (SELF, turn.speaker):
+            busy += 1
+
+    for record in buffer.records[turn.after:]:
+        gap = record["ts"] - turn.end
+        if gap > evallib.WINDOW_SECONDS:
+            break
+        if speaker_of(record) not in (SELF, turn.speaker):
+            return gap, busy
+    return None, busy
+
+
+def her_turn(buffer, spoken):
+    """她这一句所在的那一轮：以最后一段为准。"""
+    her_ids = outbound_message_ids(spoken)
+    for turn in reversed(buffer.turns):
+        if turn.speaker == SELF and any(
+                record["message_id"] in her_ids
+                for record in buffer.records[turn.first:turn.after]):
+            return turn
+    # 没有消息编号，或那几段不在缓冲里：只知道执行记录的时刻
+    moment = spoken["created_at"]
+    position = bisect.bisect_right(buffer.timestamps, moment)
+    return Turn(SELF, moment, moment, position, position)
+
+
+def fill_follow_up(connection, buffers, eval_connection, now):
+    """给已结算、还没有 next_gap / busy 的发言补上这两列，返回补了几条。
+
+    单独走一遍而不并进 settle：刚结算的行、升级前结算的旧行、最后一段晚于 created_at 而当时
+    还没满 20 分钟的行，都由这里补。现场不在的留空。
+    """
+    missing = {(row["decision_id"], row["execution_id"]) for row in eval_connection.execute(
+        "SELECT decision_id, execution_id FROM outcomes"
+        " WHERE complete = 1 AND execution_id <> '' AND busy IS NULL")}
+    rows = []
+    for experience in load_experiences(connection):
+        spoken = spoken_execution(experience["executions"])
+        key = experience_key(experience, spoken)
+        buffer = buffers.get(experience["group_id"])
+        if key not in missing or buffer is None:
+            continue
+        if spoken["created_at"] < buffer.earliest():
+            continue  # 早就滚出缓冲的旧行，不必再去找
+        turn = her_turn(buffer, spoken)
+        if turn.end + evallib.WINDOW_SECONDS > now:
+            continue
+        measured = measure_turn(buffer, turn)
+        if measured is not None:
+            rows.append(measured + key)
+    eval_connection.executemany(
+        "UPDATE outcomes SET next_gap = ?, busy = ? WHERE decision_id = ? AND execution_id = ?",
+        rows)
+    eval_connection.commit()
+    return len(rows)
+
+
+def update_follow_baseline(eval_connection, buffers, now):
+    """群友基线：一轮发言之后 2 分钟内，有没有别的群友开口。返回这次新算的轮数。
+
+    每一轮只记一次，累加进桶里，所以不要求整小时都在缓冲里：活跃的群 300 条装不下一小时。
+    每个群记着算到哪一刻，只算上次之后、且 2 分钟窗口已经走完的轮。
+    """
+    salt = evallib.ensure_salt(eval_connection)
+    cutoff = now - evallib.FOLLOW_SECONDS
+    added = 0
+    # 计数与截止时刻一起提交：中途失败不会重复算或漏算。
+    # 先拿写锁再读截止时刻，两个进程撞在一起也不会各算一遍
+    eval_connection.commit()
+    eval_connection.execute("BEGIN IMMEDIATE")
+    with eval_connection:
+        for group, buffer in buffers.items():
+            group_hash = evallib.group_hash(salt, group)
+            cutoff_key = "follow_cutoff:" + group_hash
+            previous = int(evallib.meta_get(eval_connection, cutoff_key) or 0)
+            if cutoff <= previous:
+                continue  # 截止时刻不能往回走，否则下次会把算过的再算一遍
+            for turn in buffer.turns:
+                if turn.speaker == SELF or not previous < turn.end <= cutoff:
+                    continue
+                measured = measure_turn(buffer, turn)
+                if measured is None:
+                    continue
+                next_gap, busy = measured
+                followed = next_gap is not None and next_gap <= evallib.FOLLOW_SECONDS
+                hour_start, _ = evallib.local_hour_bounds(turn.end)
+                eval_connection.execute(
+                    "INSERT INTO follow_baseline (group_hash, hour, busy_band, n_turns, n_followed)"
+                    " VALUES (?,?,?,1,?) ON CONFLICT(group_hash, hour, busy_band) DO UPDATE SET"
+                    " n_turns = n_turns + 1, n_followed = n_followed + excluded.n_followed",
+                    (group_hash, hour_start, evallib.busy_band(busy), int(followed)))
+                added += 1
+            evallib.meta_set(eval_connection, cutoff_key, str(cutoff))
+    return added
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="接话信号：她每句话之后有没有人冲着她来（只读生产库，写库外 eval.sqlite）")
@@ -255,6 +411,8 @@ def main(argv=None):
         try:
             added, incomplete, pending = settle(production, buffers, eval_connection, now)
             buckets = rebuild_baseline(eval_connection, buffers, now)
+            filled = fill_follow_up(production, buffers, eval_connection, now)
+            turns = update_follow_baseline(eval_connection, buffers, now)
             total = eval_connection.execute("SELECT COUNT(*) FROM outcomes").fetchone()[0]
         finally:
             eval_connection.close()
@@ -264,6 +422,7 @@ def main(argv=None):
     print("接话信号已结算：新增 {} 条，窗口不在 {} 条，未到 20 分钟 {} 条；库中共 {} 条"
           .format(added, incomplete, pending, total))
     print("群友基线：{} 个（群，小时）桶；本次覆盖 {} 个群的缓冲".format(buckets, len(buffers)))
+    print("有没有人接着说：给她的 {} 条发言算了间隔；群友基线新算 {} 轮发言".format(filled, turns))
     if not buffers:
         print("注意：群内容库是空的。观察通道（perception）关着时不会积累群聊，指标也没有意义。")
     return 0

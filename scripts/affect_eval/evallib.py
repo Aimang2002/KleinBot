@@ -17,11 +17,16 @@ import sqlite3
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
-# eval.sqlite 的结构版本：表有改动时加一，旧库直接报错、不猜
+# eval.sqlite 的结构版本：旧脚本读不了的改动才加一，旧库直接报错、不猜。
+# 只加可空的列或新表时不加：旧库就地补齐，旧脚本也照样能跑新库
 SCHEMA_VERSION = "1"
 
 # 接话窗口：她那一句之后 20 分钟（与 ReflectionRules::kAftermathSeconds 一致）
 WINDOW_SECONDS = 20 * 60
+
+# 有没有人接着说：说完之后看 2 分钟；开口之前的 2 分钟用来量群里当时有多热闹
+FOLLOW_SECONDS = 2 * 60
+BUSY_SECONDS = 2 * 60
 
 EVAL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -38,6 +43,8 @@ CREATE TABLE IF NOT EXISTS outcomes (
     called       INTEGER,
     window_msgs  INTEGER,
     complete     INTEGER NOT NULL,
+    next_gap     INTEGER,
+    busy         INTEGER,
     PRIMARY KEY (decision_id, execution_id)
 );
 CREATE TABLE IF NOT EXISTS human_baseline (
@@ -47,6 +54,14 @@ CREATE TABLE IF NOT EXISTS human_baseline (
     n_quoted   INTEGER NOT NULL,
     PRIMARY KEY (group_hash, hour)
 );
+CREATE TABLE IF NOT EXISTS follow_baseline (
+    group_hash TEXT NOT NULL,
+    hour       INTEGER NOT NULL,
+    busy_band  TEXT NOT NULL,
+    n_turns    INTEGER NOT NULL,
+    n_followed INTEGER NOT NULL,
+    PRIMARY KEY (group_hash, hour, busy_band)
+);
 CREATE TABLE IF NOT EXISTS labels (
     decision_id TEXT NOT NULL,
     kind        TEXT NOT NULL,
@@ -55,6 +70,9 @@ CREATE TABLE IF NOT EXISTS labels (
     PRIMARY KEY (decision_id, kind)
 );
 """
+
+# outcomes 后来加的列：CREATE TABLE IF NOT EXISTS 不会给已有的表补列，旧库要逐个 ALTER
+OUTCOMES_ADDED_COLUMNS = ("next_gap", "busy")
 
 
 def open_readonly(path):
@@ -91,9 +109,18 @@ def open_eval(path):
     elif version != SCHEMA_VERSION:
         raise SystemExit("eval 库的结构版本是 {}，脚本要 {}；请换一个 --out 路径重来"
                          .format(version, SCHEMA_VERSION))
+    add_missing_columns(connection)
     ensure_salt(connection)
     connection.commit()
     return connection
+
+
+def add_missing_columns(connection):
+    """给旧库的 outcomes 补上后来加的列，已有的行不动（新列为空）。"""
+    present = {row["name"] for row in connection.execute("PRAGMA table_info(outcomes)")}
+    for column in OUTCOMES_ADDED_COLUMNS:
+        if column not in present:
+            connection.execute("ALTER TABLE outcomes ADD COLUMN {} INTEGER".format(column))
 
 
 def meta_get(connection, key):
@@ -176,6 +203,13 @@ def percentile(values, fraction):
         return None
     index = max(0, min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1)))))
     return ordered[index]
+
+
+def busy_band(busy):
+    """开口前的热闹程度分三档。她与群友只在同一档里比，免得把“群里本来就热闹”算成有人接话。"""
+    if busy == 0:
+        return "0"
+    return "1-3" if busy <= 3 else "4+"
 
 
 def ratio_text(numerator, denominator):
