@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "Persistence/LearningBacklog.h"
+#include "TestTempPath.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -19,8 +20,7 @@ class TempDatabase
 {
 public:
     TempDatabase()
-        : dir(std::filesystem::temp_directory_path() /
-              ("kleinbot-learning-backlog-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
+        : dir(testTempPath("learning-backlog-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
     {
         std::filesystem::create_directories(dir);
     }

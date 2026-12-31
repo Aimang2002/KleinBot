@@ -3,6 +3,7 @@
 #include "Memory/MemoryExtractor.h"
 #include "ModelApiCaller/ModelFailover.h"
 #include "ModelRegistry/ModelRegistry.h"
+#include "TestTempPath.h"
 
 #include <cstddef>
 #include <filesystem>
@@ -38,7 +39,7 @@ ChatResponse failed(int code)
 class EmptyRegistry
 {
 public:
-    EmptyRegistry() : path(std::filesystem::temp_directory_path() / "kleinbot-failover-registry.json")
+    EmptyRegistry() : path(testTempPath("failover-registry.json"))
     {
         std::ofstream(path) << R"({"Models":[]})";
     }

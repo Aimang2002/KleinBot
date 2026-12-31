@@ -8,6 +8,7 @@
 #include "Tool/GenerateImageTool.h"
 #include "Tool/Tool.h"
 #include "utils/LocalDate.h"
+#include "TestTempPath.h"
 
 #include <cstdint>
 #include <ctime>
@@ -33,8 +34,7 @@ class TempDatabase
 {
 public:
     TempDatabase()
-        : dir(std::filesystem::temp_directory_path() /
-              ("kleinbot-model-usage-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
+        : dir(testTempPath("model-usage-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
     {
         std::filesystem::create_directories(dir);
     }

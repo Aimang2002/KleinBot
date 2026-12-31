@@ -10,6 +10,7 @@
 #include "Persistence/ConversationStore.h"
 #include "Port/RecallTrace.h"
 #include "utils/Live.h"
+#include "TestTempPath.h"
 
 #include <sqlite3.h>
 
@@ -30,8 +31,7 @@ class TempDir
 {
 public:
     TempDir()
-        : dir(std::filesystem::temp_directory_path() /
-              ("kleinbot-traceability-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
+        : dir(testTempPath("traceability-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
     {
         std::filesystem::create_directories(dir);
     }

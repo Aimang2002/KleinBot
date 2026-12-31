@@ -8,6 +8,7 @@
 #include "Persistence/ConversationStore.h"
 #include "Port/RecallTrace.h"
 #include "utils/Live.h"
+#include "TestTempPath.h"
 
 #include <sqlite3.h>
 
@@ -69,7 +70,7 @@ class TempDir
 {
 public:
     explicit TempDir(const std::string &name)
-        : dir(std::filesystem::temp_directory_path() / ("kleinbot-recall-bench-" + name))
+        : dir(testTempPath("recall-bench-" + name))
     {
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);

@@ -9,6 +9,7 @@
 #include "ModelRegistry/ModelRegistry.h"
 #include "Persistence/ConversationStore.h"
 #include "utils/Live.h"
+#include "TestTempPath.h"
 
 #include <algorithm>
 #include <atomic>
@@ -28,8 +29,7 @@ class TempDir
 {
 public:
     TempDir()
-        : dir(std::filesystem::temp_directory_path() /
-              ("kleinbot-write-quality-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
+        : dir(testTempPath("write-quality-" + std::to_string(reinterpret_cast<std::uintptr_t>(this))))
     {
         std::filesystem::create_directories(dir);
     }
