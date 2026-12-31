@@ -7,7 +7,8 @@ from pathlib import Path
 
 
 INCLUDE_PATTERN = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
-CORE_DIRECTORIES = {
+# 这些模块不得包含 Configuration，只收组合根给的选项（ADR-023）
+MODULES_WITHOUT_CONFIGURATION = {
     "ChatService",
     "Command",
     "Memory",
@@ -93,6 +94,89 @@ KNOWN_PLATFORM_INCLUDES = {
     ),
 }
 
+# 核心不认识具体功能（docs/design-philosophy.md）。
+# 核心照那份文档“核心与边缘”一节：消息路由 Message、对话编排 ChatService 与 Application、
+# 会话 UserSession、跨层数据 Port、配置链路 Configuration；平台插座 Platform 文档没点名，
+# 但它是每个平台都要经过的机制，一并算。配置链路里的 Bootstrap 不算：它的职责就是把配置
+# 分发给每个模块（ADR-023），必须认识它们的选项类型。任务调度在 utils，层次表已经管住
+CORE_MODULES = {
+    "Message",
+    "ChatService",
+    "Application",
+    "UserSession",
+    "Port",
+    "Configuration",
+    "Platform",
+}
+# 核心可以包含的通用机制。其余模块一律当作功能，新模块不用登记就受管。
+# ModelApiCaller 整个放行：里面的 Dock 是核心与供应商适配器之间的接口，适配器没有单独成目录；
+# Health、Outreach 按来源登记使用，自己不认识任何功能（ADR-043）
+CORE_ALLOWED_MODULES = CORE_MODULES | {
+    "Log",
+    "utils",
+    "Version",
+    "ModelRegistry",
+    "ModelApiCaller",
+    "Persistence",
+    "MessageQueue",
+    "MessageSender",
+    "Health",
+    "Outreach",
+}
+# 命令、动作、工具三个目录里既有框架也有具体功能：只放行框架的头文件
+CORE_ALLOWED_HEADERS = {
+    "Action/Action.h",
+    "Command/Command.h",
+    "Command/CommandRegistry.h",
+    "Tool/Tool.h",
+    "Tool/ToolArgumentParser.h",
+    "Tool/ToolContext.h",
+    "Tool/ToolRegistry.h",
+}
+# 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同，同样只减不增
+_AT_REPLY = "群里被 @ 的回复在路由层里直接装配群背景、卡片、认识与决策"
+_IMAGES = "图片的入库、占位与清除由核心直接调图片库"
+_MEMORY = "长期记忆的召回、提取与清除由核心直接调记忆服务"
+_DECISION = "决策层的计划、约束与记录直接用在编排里"
+_LEFTOVER = "路由层直接包含一项具体功能的头文件"
+KNOWN_CORE_FEATURE_INCLUDES = {
+    ("Message/Message.cpp", "Affect/BaselinePolicy.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Affect/DecisionRecord.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Affect/DecisionRecorder.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Affect/FactsCard.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Affect/KnowledgeRecall.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Affect/PlanTask.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Asset/ImageAssetStore.h"): _IMAGES,
+    ("Message/Message.cpp", "Asset/ImagePlaceholder.h"): _IMAGES,
+    ("Message/Message.cpp", "Memory/GroupCard.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Memory/PersonCard.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Perception/GroupContextService.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Perception/GroupLineFormat.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Perception/PerceptionChannel.h"): _AT_REPLY,
+    ("Message/Message.cpp", "submodules/CloudMusicID/CloudMusicID.h"): _LEFTOVER,
+    ("Message/Message.h", "Affect/AffectOptions.h"): _AT_REPLY,
+    ("Message/Message.h", "Asset/ImageAssetStore.h"): _IMAGES,
+    ("Message/Message.h", "ComputerStatus/ComputerStatus.h"): _LEFTOVER,
+    ("Message/ReplyMaterial.h", "Affect/KnowledgeRecall.h"): _AT_REPLY,
+    ("Message/ContinuousAtReply.cpp", "Memory/GroupCard.h"): _AT_REPLY,
+    ("Message/ContinuousAtReply.cpp", "Memory/PersonCard.h"): _AT_REPLY,
+    ("Message/ContinuousAtReply.cpp", "Perception/GroupContextService.h"): _AT_REPLY,
+    ("Message/ContinuousAtReply.cpp", "Perception/GroupContinuity.h"): _AT_REPLY,
+    ("Message/ContinuousAtReply.cpp", "Perception/GroupLineFormat.h"): _AT_REPLY,
+    ("Message/ContinuousAtReply.cpp", "Perception/GroupTurnMaterial.h"): _AT_REPLY,
+    ("Message/ConversationReach.h", "Memory/MemoryService.h"): _MEMORY,
+    ("ChatService/ChatService.cpp", "Affect/ReplyCheck.h"): _DECISION,
+    ("ChatService/ChatService.cpp", "Memory/MemoryService.h"): _MEMORY,
+    ("Application/AtReplySituation.h", "Affect/SituationCard.h"): _DECISION,
+    ("Application/ReplyConstraints.h", "Affect/BehaviorPlan.h"): _DECISION,
+    ("Application/ShadowDecision.h", "Affect/DecisionPolicy.h"): _DECISION,
+    ("Application/ShadowDecision.h", "Affect/DecisionRecord.h"): _DECISION,
+    ("Application/ShadowDecision.h", "Affect/DecisionRecorder.h"): _DECISION,
+    ("Application/ToolPolicyFilter.h", "Affect/BehaviorPlan.h"): _DECISION,
+    ("UserSession/UserSessionService.cpp", "Asset/ImageAssetStore.h"): _IMAGES,
+    ("UserSession/UserSessionService.cpp", "Memory/MemoryService.h"): _MEMORY,
+}
+
 
 # 这几个函数返回进程内共享的静态缓冲，多线程同时调用是数据竞争。取本地时间统一走
 # utils/LocalDate 的 localTimeOf；带 _r / _s 后缀的版本由调用方给缓冲，不在此列
@@ -126,7 +210,7 @@ def scan(source_root: Path):
                 continue
 
             target = included_module(match.group(1))
-            if owner in CORE_DIRECTORIES and target == "Configuration":
+            if owner in MODULES_WITHOUT_CONFIGURATION and target == "Configuration":
                 violations.append(
                     f"{relative}:{line_number}: core module {owner} must not include Configuration"
                 )
@@ -275,6 +359,34 @@ def scan_platform(source_root: Path, platform_modules, allowed_owners, known_pla
     )
 
 
+def scan_core_features(source_root: Path, core_modules, allowed_modules, allowed_headers, known_includes):
+    violations = []
+    used_exceptions = set()
+    for relative, line_number, target_path in project_includes(
+        source_root, project_source_files(source_root)
+    ):
+        owner = module_of(relative)
+        if (
+            owner not in core_modules
+            or module_of(target_path) in allowed_modules
+            or target_path.as_posix() in allowed_headers
+        ):
+            continue
+        key = (relative.as_posix(), target_path.as_posix())
+        if key in known_includes:
+            used_exceptions.add(key)
+            continue
+        violations.append(
+            f"{relative}:{line_number}: core module {owner} must not include feature code {target_path}"
+            "（核心不认识具体功能，见 docs/design-philosophy.md。把这段逻辑挪回功能自己的目录；"
+            "核心确实缺能力时，加一个与功能无关的接口，由 main.cpp 接线。不要往 "
+            "KNOWN_CORE_FEATURE_INCLUDES 里加；被包含的若是通用机制，登记进 CORE_ALLOWED_MODULES 并写明理由）"
+        )
+    return violations + stale_exceptions(
+        known_includes, used_exceptions, "KNOWN_CORE_FEATURE_INCLUDES"
+    )
+
+
 def self_test():
     """不依赖真实源码树：在临时目录里造几个小模块，核对各条规则放行与报错的各种情形。"""
     layers = (("Low",), ("High",))
@@ -347,6 +459,53 @@ def self_test():
     )
     expect(run_platform({}, known), "stale known exception Brandnew/Core.h -> Plug/Plug.h")
 
+    # 核心不认识具体功能：没列为机制的模块都算功能，包括从没登记过的；四种写法都要报出来
+    def run_core(files, known=None):
+        return check(
+            {"Feature/Feature.h": "\n", "Kit/Kit.h": "\n", "Kit/Gadget.h": "\n", "Base/Base.h": "\n", **files},
+            lambda source_root: scan_core_features(
+                source_root, {"Heart"}, {"Heart", "Base"}, {"Kit/Kit.h"}, known or {}
+            ),
+        )
+
+    known = {("Heart/Heart.cpp", "Feature/Feature.h"): "self-test"}
+    for include in ("../Feature/Feature.h", "Feature/Feature.h", "src/Feature/Feature.h", "Feature.h"):
+        source = {"Heart/Heart.cpp": f'#include "{include}"\n'}
+        expect(run_core(source), "Heart/Heart.cpp:1: core module Heart must not include feature code Feature/Feature.h")
+        # 登记过的放行
+        expect(run_core(source, known))
+    # 例外按“哪个文件包含哪个头文件”算：同一个文件多包含一个、别的文件包含同一个，照样报
+    expect(
+        run_core(
+            {
+                "Heart/Heart.cpp": '#include "../Feature/Feature.h"\n#include "../Feature/Second.h"\n',
+                "Heart/Other.cpp": '#include "../Feature/Feature.h"\n',
+                "Feature/Second.h": "\n",
+            },
+            known,
+        ),
+        "Heart/Heart.cpp:2: ",
+        "Heart/Other.cpp:1: ",
+    )
+    # 过期的例外
+    expect(run_core({}, known), "stale known exception Heart/Heart.cpp -> Feature/Feature.h")
+    # 框架与具体功能同目录：只放行列出来的框架头文件
+    expect(
+        run_core({"Heart/Heart.cpp": '#include "../Kit/Kit.h"\n#include "../Kit/Gadget.h"\n'}),
+        "Heart/Heart.cpp:2: core module Heart must not include feature code Kit/Gadget.h",
+    )
+    # 不受影响：核心包含自己与机制，非核心包含功能
+    expect(
+        run_core(
+            {
+                "Heart/Heart.h": "#include <string>\n",
+                "Heart/Heart.cpp": '#include "Heart.h"\n#include "../Base/Base.h"\n',
+                "Edge/Edge.cpp": '#include "../Feature/Feature.h"\n#include "../Kit/Gadget.h"\n',
+                "main.cpp": '#include "Feature/Feature.h"\n',
+            }
+        )
+    )
+
     # 返回静态缓冲的取时间函数：带不带 std:: 都要报出来
     for call in ("std::localtime(&now)", "localtime (&now)", "gmtime(&now)", "ctime(&now)", "asctime(tm)"):
         expect(
@@ -385,6 +544,14 @@ def main():
         + scan_layers(source_root, LAYERS, KNOWN_UPWARD_INCLUDES)
         + scan_platform(
             source_root, PLATFORM_MODULES, PLATFORM_ALLOWED_OWNERS, KNOWN_PLATFORM_INCLUDES
+        )
+        + scan_core_features(
+            source_root,
+            CORE_MODULES,
+            # 平台目录由上面那条单独管，这里不重复报
+            CORE_ALLOWED_MODULES | PLATFORM_MODULES,
+            CORE_ALLOWED_HEADERS,
+            KNOWN_CORE_FEATURE_INCLUDES,
         )
         + scan_time_calls(source_root)
         + scan_curl_calls(source_root)

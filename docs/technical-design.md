@@ -389,6 +389,8 @@ flowchart TB
 
 平台的代码（`Network/`、`Protocol/`、`Console/`）只许边缘模块包含，其余模块默认禁止，同样机检；现有三处例外登记在 `KNOWN_PLATFORM_INCLUDES`（ADR-051）。
 
+核心模块不得包含具体功能的头文件（[设计哲学](design-philosophy.md)），同样机检：核心与通用机制的名单在 `tests/architecture_dependency_test.py`，没列进去的模块一律当作功能；已有的包含逐条登记在 `KNOWN_CORE_FEATURE_INCLUDES`，只减不增（#52）。
+
 更一般的约束是下层模块不得包含上层模块，同层可以互相包含，同样由 `ArchitectureDependencyPython` 机检（ADR-045）。模块属于哪一层，以 `tests/architecture_dependency_test.py` 里的 `LAYERS` 为准，新增模块必须登记；暂时没理顺的反向包含逐条登记在同一文件的 `KNOWN_UPWARD_INCLUDES`，现有一条：`Persistence/ConversationStore.cpp` 包含 `Memory/TextRecall.h`。
 
 取本地时间统一走 `utils/LocalDate.h` 的 `localTimeOf`（线程安全）。`src/` 里直接调用 `localtime`、`gmtime`、`ctime`、`asctime` 会被同一项检查拒绝：它们返回进程内共享的静态缓冲，多线程同时调用是数据竞争（#44）。
