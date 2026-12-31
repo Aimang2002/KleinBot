@@ -98,7 +98,7 @@ ToolResult ActionTool::execute(args, ctx) {
 - JSON 库的“类型不符”“缺了键”：“错误：参数缺失或类型不对，工具没有完成。”；
 - 其他异常：“错误：工具执行时出错。”。
 
-异常原文只进日志。想告诉模型缺了哪个参数，就在工具里检查并返回说明，或抛 `ToolFailure`。`leave_topic` 自己接参数错误：参数坏了也照常离场。
+异常原文只进日志，写之前经 `HealthAggregator::sanitizeDetail` 抹掉疑似密钥并截短。外面的服务报错时对人怎么说由 `Health/ServiceFailure` 的 `reasonFor(状态码)` 给，看图、生图、联网搜索共用。想告诉模型缺了哪个参数，就在工具里检查并返回说明，或抛 `ToolFailure`。`leave_topic` 自己接参数错误：参数坏了也照常离场。
 
 ## 5. ToolArgumentParser：畸形参数归一化（本卷核心算法之一）
 
@@ -137,7 +137,7 @@ ToolResult ActionTool::execute(args, ctx) {
 `src/Tool/SendVoiceTool.h`（仅头文件，原生 Tool）。参数 `{text}` required——要说出口的话本身。项目规则：没有手动开关，用不用语音由她决定，对方明确要求才用语音、平时以文字为主；schema 与使用规则因此写得严格（“只在对方明确要求你用语音时调用……没有明确要求时一律用文字回复，不要调用”）。
 
 - 开放（`available`）：管理员语音总开关 `liveSettings.globalVoice` 为真（每次列工具时取，L1.c），且组合根给的可达性 seam（`Voice::reachable`，带缓存的一次 TCP 探测，[卷11 §7](11-模型调用层.md)）为真；否则工具表与使用规则都没有它。私聊与群聊都开放。
-- 执行：合成 seam（`Voice::toAudio`）成功 → 出站 `VoiceMessage{audio_path, transcript=原话}`；失败 → 出站原话 `TextMessage` 并记 WARNING。两种都 `terminal=true`、`suppress_text_reply=true`，`model_content` 就是原话——对话路径写进历史的回复是原话。text 为空回灌错误、不终止。
+- 执行：合成 seam（`Voice::toAudio`）成功 → 出站 `VoiceMessage{audio_path, transcript=原话}`；失败 → 出站原话 `TextMessage` 并记 WARNING。语音不能引用或 @ 人。历史与群缓冲都只存原话、不存音频：几张表都没有消息类型字段可打标签。两种都 `terminal=true`、`suppress_text_reply=true`，`model_content` 就是原话——对话路径写进历史的回复是原话。text 为空回灌错误、不终止。
 - 话题会话轮：同名定案动词（[卷23](23-观察通道与话题会话.md)），由 `EngagementService` 定案后调用这个工具的 `execute` 送达，语音入群缓冲存原话。
 - 规则文本：Conversation 场景排在布局里原 `set_voice_mode` 的位置；GroupTurn 场景接在最后，带 `[系统注]` 前缀。
 - 已删除：`VoiceModeAction`、`VoiceSwitchCommand`、`USS::voiceSwitch/isVoiceMode`、`Person::isOpenVoiceMode`、`Message` 的语音分支与 `textToVoice`、`Application/SpokenForm.h`（失败退回文字的规则移进本工具）。
