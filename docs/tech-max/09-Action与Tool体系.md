@@ -124,8 +124,6 @@ ToolResult ActionTool::execute(args, ctx) {
 
 ## 6. 模型工具逐个详解
 
-> 本节标题里的个数是数到 6.14 为止的；6.15–6.18 是经历层加的工具（ADR-028、ADR-030、ADR-032、ADR-036）。
-
 ### 6.1 GetTimeTool `get_time`
 
 无参（`{"type":"object","properties":{}}`）；`strftime("%Y-%m-%d %H:%M:%S")` 本地时间，经线程安全的 `localTimeOf`（`utils/LocalDate.h`）取得。
@@ -138,15 +136,15 @@ ToolResult ActionTool::execute(args, ctx) {
 
 `src/Tool/SendVoiceTool.h`（仅头文件，原生 Tool）。参数 `{text}` required——要说出口的话本身。项目规则：没有手动开关，用不用语音由她决定，对方明确要求才用语音、平时以文字为主；schema 与使用规则因此写得严格（“只在对方明确要求你用语音时调用……没有明确要求时一律用文字回复，不要调用”）。
 
-- 开放（`available`）：管理员语音总开关 `liveSettings.globalVoice` 为真（每次列工具时取，L1.c），且组合根给的可达性 seam（`Voice::reachable`，60 秒缓存的一次 TCP 探测）为真；否则工具表与使用规则都没有它。私聊与群聊都开放。
+- 开放（`available`）：管理员语音总开关 `liveSettings.globalVoice` 为真（每次列工具时取，L1.c），且组合根给的可达性 seam（`Voice::reachable`，带缓存的一次 TCP 探测，[卷11 §7](11-模型调用层.md)）为真；否则工具表与使用规则都没有它。私聊与群聊都开放。
 - 执行：合成 seam（`Voice::toAudio`）成功 → 出站 `VoiceMessage{audio_path, transcript=原话}`；失败 → 出站原话 `TextMessage` 并记 WARNING。两种都 `terminal=true`、`suppress_text_reply=true`，`model_content` 就是原话——对话路径写进历史的回复是原话。text 为空回灌错误、不终止。
 - 话题会话轮：同名定案动词（[卷23](23-观察通道与话题会话.md)），由 `EngagementService` 定案后调用这个工具的 `execute` 送达，语音入群缓冲存原话。
-- 规则文本：Conversation 场景排在布局第 5 位（原 `set_voice_mode` 的位置）；GroupTurn 场景接在最后，带 `[系统注]` 前缀。
+- 规则文本：Conversation 场景排在布局里原 `set_voice_mode` 的位置；GroupTurn 场景接在最后，带 `[系统注]` 前缀。
 - 已删除：`VoiceModeAction`、`VoiceSwitchCommand`、`USS::voiceSwitch/isVoiceMode`、`Person::isOpenVoiceMode`、`Message` 的语音分支与 `textToVoice`、`Application/SpokenForm.h`（失败退回文字的规则移进本工具）。
 
 ### 6.4 AdminControlAction `admin_control`（requires_admin）
 
-参数 `{action:enum}` required，6 个枚举值。执行内容是改语音总开关的活值或调回调：
+参数 `{action:enum}` required，枚举值见下表。执行内容是改语音总开关的活值或调回调：
 
 | action | 效果 |
 | --- | --- |
@@ -198,10 +196,10 @@ ToolResult{
 ### 6.11–6.13 提醒三 Action
 
 **SetReminderAction `set_reminder`** 校验链（全部返回中文错误文本，terminal=false 便于模型自我纠正后重试）：
-1. 参数对象；`content` 非空 trim、≤1500 字节（≈500 汉字）；
+1. 参数对象；`content` 非空 trim、不超过长度上限（[卷15 §4](15-提醒系统.md#4-常量与上限)）；
 2. `time` 经 `parseIsoLocal`（**往返比对**防 mktime 静默归一化 2 月 30 日，[卷15 §2](15-提醒系统.md#2-remindertimeh三个纯函数全-inline可单测)）；必须晚于当前时间；
 3. `repeat` ∈ none/daily/weekly；
-4. `pendingCount >= 20`（kMaxPendingPerUser）→ 上限错误；
+4. `pendingCount >= kMaxPendingPerUser` → 上限错误；
 5. `reminders.add(...)` 落库+入队 → 0 → 写入失败；
 6. 成功："提醒已设置：YYYY-MM-DD HH:MM[，每天/每周重复]，编号 N。请向用户复述确认这条安排。"
 
@@ -211,7 +209,7 @@ ToolResult{
 
 ### 6.14 LeaveTopicTool `leave_topic`（2026-11-16，ADR-024）
 
-`src/Tool/LeaveTopicTool.h`（仅头文件，原生 Tool）。与话题会话轮的离场动词同名同义，两条群发言路径共用同一个离场动作：参数 `reason`（只进日志）、`step_back`（布尔，被请走时为 true，之后一段时间不主动接话，被 @ 仍会回答）。只在群聊开放（`offeredIn`）；组合根在 `EngagementService` 构造后 `bind` 到 `EngagementService::leaveTopic`，未接线时不可用（`available`）。非终止：结果回灌后她照常写回复（或按群聊收敛契约不回应）。私聊里被调（模型臆造）只回灌“这里是私聊……”，不动任何群。使用规则只在 Conversation 场景给出（群里被 @ 时），排在布局之外、接在最后。起因：2026-11-16 她在 @ 回复里答应“好，我退开了”，话题会话那边不知道，10 秒后照常接话（卷23 §4.4）。
+`src/Tool/LeaveTopicTool.h`（仅头文件，原生 Tool）。与话题会话轮的离场动词同名同义，两条群发言路径共用同一个离场动作：参数 `reason`（只进日志）、`step_back`（布尔，被请走时为 true，之后一段时间不主动接话，被 @ 仍会回答）。只在群聊开放（`offeredIn`）；组合根在 `EngagementService` 构造后 `bind` 到 `EngagementService::leaveTopic`，未接线时不可用（`available`）。非终止：结果回灌后她照常写回复（或按群聊收敛契约不回应）。私聊里被调（模型臆造）只回灌“这里是私聊……”，不动任何群。使用规则只在 Conversation 场景给出（群里被 @ 时），排在布局之外、接在最后。起因：2026-11-16 她在 @ 回复里答应“好，我退开了”，话题会话那边不知道，随后照常接话（卷23 §4.4）。
 
 ### 6.15 认识账本三工具 `remember_guidance` / `review_guidance` / `forget_guidance`（经历层 E2，ADR-028）
 
@@ -219,14 +217,14 @@ ToolResult{
 
 - 开放：`managerPrivateOnly()` 为真，只在管理员私聊（`ToolVenue::ManagerPrivate`）出现；`requires_admin` 也为真，工具循环再按调用者核对一道；`affect.enabled` 当前为假时 `available()` 为假，工具表里没有它们、账本不打开。没有使用规则。
 - 每次调用先打开账本（幂等）。账本没有遗忘（ADR-034），调用前不再跑任何维护。
-- `remember_guidance {text, search_text?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）。行为模板化（ADR-035）：`text` 是一行“当<一类情况>时，我<怎么做>。”，可再接“例：<一句例子>”（“例：”之前至多 80 字、例子至多 40 字），不写哪个群、哪个人，不写群号、QQ 号；新记的一律是全局的习惯（`kind=habit`，不挂群和人）；说话方式（`kind=style`，ADR-044）不由这个工具新增，但可按编号改写已有的那一种：改写按那一条自己的 kind 查，正文里仍要有用中文引号括起的词或符号，不核对群聊证据。`search_text` 是这类情况的检索词（关键词与常见说法，空格分隔），不填就用正文里“例：”之前的部分。旧的 `scope` 参数已从 schema 去掉：仍给 `global` 照常记；给了 `group:<群号>` / `user:<QQ号>`（或写不对）不记，回一句“新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。”，不悄悄当成全局记。`replaces` 填编号即改写那一条（改写同样要写成模板，条目保留它原来的范围），同一句再记一次算再确认。记下的算教导：回想改不了、只有部署者能让她忘掉。
+- `remember_guidance {text, search_text?, replaces?}`：用她自己的话记一句（`origin=teaching`，经账本的代码校验）。行为模板化（ADR-035）：`text` 是一行“当<一类情况>时，我<怎么做>。”，可再接“例：<一句例子>”（长度上限见[卷13 附：认识账本](13-持久化层.md#附认识账本-affect_knowledge--affect_knowledge_history经历层-e2adr-028)），不写哪个群、哪个人，不写群号、QQ 号；新记的一律是全局的习惯（`kind=habit`，不挂群和人）；说话方式（`kind=style`，ADR-044）不由这个工具新增，但可按编号改写已有的那一种：改写按那一条自己的 kind 查，正文里仍要有用中文引号括起的词或符号，不核对群聊证据。`search_text` 是这类情况的检索词（关键词与常见说法，空格分隔），不填就用正文里“例：”之前的部分。旧的 `scope` 参数已从 schema 去掉：仍给 `global` 照常记；给了 `group:<群号>` / `user:<QQ号>`（或写不对）不记，回一句“新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。”，不悄悄当成全局记。`replaces` 填编号即改写那一条（改写同样要写成模板，条目保留它原来的范围），同一句再记一次算再确认。记下的算教导：回想改不了、只有部署者能让她忘掉。
 - `review_guidance {scope?, id?}`：不给参数列出全部范围的条目（至多 30 条，`kMaxListedEntries`），给 `scope` 只看那个范围，给 `id` 看那一条和它最近的变化（至多 10 行，`kMaxHistoryRows`）；每条有编号、范围、原文、强度、来源、最后确认时间。说话方式（`kind=style`，ADR-044）的范围一栏写“说话方式”，`scope=global` 时也列得出来。
 - `forget_guidance {id | scope}`：给 `id` 撤回那一条，变化记录保留；给 `scope`（`group:<群号>` 或 `user:<QQ号>`）把那个群或那个人的全部条目连同变化记录删掉（`forgetGroup` / `forgetPerson`），不可恢复；按群删时，组合根经 `setGroupEraser` 接到 `ReflectionService::forgetGroup`：那个群的群卡连同历史（ADR-036）、等着重发的回想积压（ADR-037）也删掉，正在进行的回想作废，回复里另说“群卡 N 项也删了。”“等着重新回想的 N 份旧群聊也删了。”。没删成时不说“本来就没有”，说清没删掉的是账本里的条目、群卡还是等着重新回想的旧群聊，再说一次会接着删。两者只给一个。
 - 回滚（`rollbackTo` / `rollbackBefore`）不对外。回复是给模型看的短文本（`terminal=false`），由她用自己的话说；日志里没有认识正文。
 
 ### 6.16 ReflectAction `reflect_now`（经历层 E3，ADR-030）
 
-`src/Action/ReflectAction.h/.cpp`。参数 `{group?}`：群号；不填或 0 = 所有有待回想经历的群。开放规则与账本三工具相同（`managerPrivateOnly`、`requires_admin`、`affect.enabled` 当前为真）；另要求回想服务已由组合根 `bind`（它构造得比工具表晚），未 bind 时不可用。执行只调 `ReflectionService::requestNow` 把群排进回想队列，回想在后台线程上跑（[卷23 附：回想](23-观察通道与话题会话.md#附回想经历层-e3adr-030)），手动回想不受自动回想的间隔、批量与退避限制，但它同样记下 `last_run`，会推迟下一次自动回想；“有没有待回想的经历”与自动调度同一判据（游标同样套 24 小时地板，只有更早的旧决策的群不安排）。同一个群已在队列里或正在回想时（已排队集合在 `runNow` 跑完后才清）不重复入队（还在队列里的那一次升级为手动），`requestNow` 返回的 `ReflectionRequest` 把它们分别计数，回复据此如实区分：
+`src/Action/ReflectAction.h/.cpp`。参数 `{group?}`：群号；不填或 0 = 所有有待回想经历的群。开放规则与账本三工具相同（`managerPrivateOnly`、`requires_admin`、`affect.enabled` 当前为真）；另要求回想服务已由组合根 `bind`（它构造得比工具表晚），未 bind 时不可用。执行只调 `ReflectionService::requestNow` 把群排进回想队列，回想在后台线程上跑（[卷23 附：回想](23-观察通道与话题会话.md#附回想经历层-e3adr-030)），手动回想不受自动回想的间隔、批量与退避限制，但它同样记下 `last_run`，会推迟下一次自动回想；“有没有待回想的经历”与自动调度同一判据（游标同样套地板，只有更早的旧决策的群不安排）。同一个群已在队列里或正在回想时（已排队集合在 `runNow` 跑完后才清）不重复入队（还在队列里的那一次升级为手动），`requestNow` 返回的 `ReflectionRequest` 把它们分别计数，回复据此如实区分：
 
 - 指定了群号：排上时“安排了 1 个群的回想，在后台进行。”；正在回想时“这个群正在回想，不用再安排；结果之后用 review_guidance 翻看。”；已在排队时“这个群的回想已经排上了，正在后台等着，不用再安排。”；都不是时“这个群眼下没有待回想的经历（最近 24 小时里在那的开口、沉默、离场都回想过了，或最近一次还不到 20 分钟）。”；
 - 没指定：“安排了 N 个群的回想，在后台进行。”，有群已在回想或排队时接一句“另有 M 个群已经在回想或排着队，不用再安排。”（一个也没新排上时开头是“没有新安排的群。”）；什么都没有时“眼下没有待回想的经历。”；
@@ -256,7 +254,7 @@ ToolResult{
 
 `src/Tool/UpdateGroupCardTool.h`（仅头文件，原生 Tool），名字常量 `KleinUpdateGroupCardToolName`。参数 `{attribute, value}` 都必填：`attribute` 是哪一项（几个字，至多 12 字）；`value` 是这一项现在的情况（一行，至多 40 字），留空 = 清掉这一项。描述只讲机制：群卡是关于这个群的几项事实，她在这个群里说话时都会看到；同一项写新的值就取代旧的；说的是已有的某一项就沿用它的名字；至多 8 项；只写群里多数人都知道的事，不写群号、QQ 号，不写针对某一个人的事（那些记在人物卡上）。
 
-工具描述里的“至多 12 字”“至多 8 项”说的是群卡的事实项。ADR-044 起代码对 `attribute` 的实际上限是 16 码点（`GroupCardRules::kMaxAttributeCodepoints`），另有“说话形态（<场合>）”类的项，每群至多 6 项，不占那 8 项（`src/Memory/GroupCardShape.h`）。工具描述没有跟着改：它是工具表的一部分，改了会让每一轮群聊请求都与之前不再逐字节相同；描述里的数字对事实项仍然成立，更宽的属性名上限只是给说话形态留的余量。
+工具描述里的“至多 12 字”“至多 8 项”说的是群卡的事实项。ADR-044 起代码对 `attribute` 的实际上限更宽（`GroupCardRules::kMaxAttributeCodepoints`），另有“说话形态（<场合>）”类的项，另算项数、不占事实项的名额（`src/Memory/GroupCardShape.h`，上限见[卷14 附](14-长期记忆系统.md#附群卡关于一个群的事实adr-036)）。工具描述没有跟着改：它是工具表的一部分，改了会让每一轮群聊请求都与之前不再逐字节相同；描述里的数字对事实项仍然成立，更宽的属性名上限只是给说话形态留的余量。
 
 - 接线：工具层不认识群卡模块，组合根在 `GroupCards` 构造后调 `bind(write, enabled)`（同 `leave_topic` 的接法）：`write` 调 `GroupCards::write`，成功时把改完之后的整张卡渲染成每项一行，失败时给一句原因；`enabled` 是 `GroupCards::enabled()`。
 - 开放：只在群聊开放（`offeredIn` 只认 `ToolVenue::Group`），不要求管理员；`available()` = 已 `bind` 且群卡可用（记忆库可用且 `memory.enabled` 为真），否则工具表里没有它。组合根也把它放进话题会话轮的注册表工具名单。
