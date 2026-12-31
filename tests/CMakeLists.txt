@@ -87,6 +87,10 @@ add_executable(kleinbot_tests
     ReplyClockTests.cpp
     ReplyConstraintsTests.cpp
     ReplyContextRoutingTests.cpp
+    ReplyDecisionTests.cpp
+    ReplyDeliveryTests.cpp
+    ReplyImageTests.cpp
+    ReplyMaterialTests.cpp
     SchemaUpgradeTests.cpp
     ShadowDecisionTests.cpp
     StepGuardTests.cpp

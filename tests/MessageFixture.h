@@ -133,7 +133,9 @@ public:
             texts.push_back(text->content);
             quotesTrigger.push_back(delivery.reply.has_value());
         }
+        deliveries.push_back(std::move(delivery));
     }
+    std::vector<OutboundDelivery> deliveries; // 每一条的全部内容，不只文字
     std::vector<std::string> texts;
     std::function<void()> beforeDeliver; // 可空；抛异常 = 这一条没发出去。发的线程起来之前设好
     std::vector<bool> quotesTrigger; // 与 texts 一一对应：这条有没有引用并 @ 发起人
