@@ -269,6 +269,16 @@ TEST(TextTokenizeTest, EstimateTokensCountsCjkPerCharAndAsciiPerFour)
     EXPECT_EQ(EngagementService::estimateTokens("你好abcdefgh"), utils::estimateTokens("你好abcdefgh"));
 }
 
+TEST(TextTokenizeTest, PrefixByTokensNeverSplitsACharacter)
+{
+    const std::string text = "你好abcdefgh再见\xF0\x9F\x98\x80";
+    EXPECT_EQ(utils::utf8PrefixByTokens(text, 0), 0U);
+    EXPECT_EQ(text.substr(0, utils::utf8PrefixByTokens(text, 1)), "你");
+    EXPECT_EQ(text.substr(0, utils::utf8PrefixByTokens(text, 3)), "你好abcdefg");
+    EXPECT_EQ(text.substr(0, utils::utf8PrefixByTokens(text, 6)), "你好abcdefgh再见");
+    EXPECT_EQ(utils::utf8PrefixByTokens(text, 7), text.size());
+}
+
 TEST(ContextDigestTest, MergeDigestBuildsPromptAndTrimsOutput)
 {
     std::string seenSystem;

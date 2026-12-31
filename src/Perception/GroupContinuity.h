@@ -3,7 +3,7 @@
 
 /*
  * 群聊的连续上下文（ADR-056）：每个群一份 Application/ContinuousContext，由组合根持有的这一个对象管。
- * 群的事都在这里：取哪些消息、怎么写成一行、带哪些资料、忘掉一个群或一个人时清哪些。
+ * 群的事都在这里：取哪些消息、怎么写成一行、她查过的怎么写、带哪些资料、忘掉一个群或一个人时清哪些。
  */
 #include "../Application/ContinuousContext.h"
 #include "../Port/BotIdentity.h"
@@ -52,6 +52,17 @@ private:
 };
 
 std::vector<ContextLine> groupContextLines(const BotIdentity &bot, const std::vector<GroupMessageRecord> &records);
+
+// 她在一轮里查过的一次
+struct GroupLookup
+{
+    std::int64_t at = 0;
+    std::string what; // 查的是什么，如“上网搜了‘X’”
+    std::string result;
+};
+
+// 写成留到以后几轮的说明，按先后。太长的按整行截短，一条与一轮合计都有上限
+std::vector<ContextNote> groupLookupNotes(const std::vector<GroupLookup> &lookups);
 
 // 群聊一轮带的资料：一条一个键。写的时候和核对的时候用同一个函数取现在的内容，所以不会对不上
 class GroupFacts

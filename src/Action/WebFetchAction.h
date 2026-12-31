@@ -43,6 +43,7 @@ public:
     {
         return webFetchUsageGuidance(scene);
     }
+    std::string lookedUp(const nlohmann::json &arguments) const override;
 
 private:
     struct FetchedPage

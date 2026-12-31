@@ -1,4 +1,5 @@
 #include "TextTokenize.h"
+#include "TextSplit.h"
 
 #include <algorithm>
 #include <cctype>
@@ -123,5 +124,20 @@ std::size_t estimateTokens(const std::string &text)
         }
     }
     return cjk + ascii / 4;
+}
+
+std::size_t utf8PrefixByTokens(const std::string &text, std::size_t maxTokens)
+{
+    std::size_t wide = 0;
+    std::size_t ascii = 0;
+    std::size_t index = 0;
+    while (index < text.size())
+    {
+        (static_cast<unsigned char>(text[index]) < 0x80 ? ascii : wide) += 1;
+        if (wide + ascii / 4 > maxTokens)
+            break;
+        index += utf8CharLength(text, index);
+    }
+    return index;
 }
 }

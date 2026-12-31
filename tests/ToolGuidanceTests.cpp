@@ -7,10 +7,12 @@
 #include "Action/SetReminderAction.h"
 #include "Tool/SendVoiceTool.h"
 #include "Action/WebFetchAction.h"
+#include "Action/PersonCardAction.h"
 #include "Action/WebSearchAction.h"
 #include "Application/ToolGuidance.h"
 #include "Asset/ImageAssetStore.h"
 #include "ComputerStatus/ComputerStatus.h"
+#include "Memory/PersonCard.h"
 #include "ModelApiCaller/Dock.hpp"
 #include "Persistence/ReminderStore.h"
 #include "Reminder/ReminderService.h"
@@ -21,6 +23,7 @@
 #include "Tool/RecallConversationTool.h"
 #include "Tool/SendImageTool.h"
 #include "Tool/ToolRegistry.h"
+#include "Tool/UpdateGroupCardTool.h"
 #include "WebSearch/SearchProvider.h"
 
 #include <algorithm>
@@ -371,4 +374,32 @@ TEST(ToolGuidanceTest, ToolsOutsideTheLayoutAppendInOfferedOrderAndIdenticalText
     // 对话场景：固定前导与固定非工具句总在，布局外的工具接在最后
     EXPECT_EQ(composeToolGuidance(registry, {"alpha", "zeta"}, GuidanceScene::Conversation, kContext),
               "\n\n不要把重置对话、重置上下文、设置人格或还原人格转换为工具调用。A。");
+}
+
+// 会话轮开放的工具（main.cpp 的 setTools 名单）里，只有查资料的三个把结果留到以后几轮（ADR-056）。
+// 卡片里可能有别人不能知道的，图与语音本来就在群聊记录里
+TEST(ToolGuidanceTest, OnlyLookupToolsKeepTheirResultsForLaterTurns)
+{
+    ProductionTools tools(true, true);
+    ASSERT_TRUE(tools.ready());
+    const std::string arguments =
+        R"({"query":"甲","url":"https://a.example/","asset_id":"g1","question":"乙","text":"丙","prompt":"丙",)"
+        R"("slot":"note","value":"丙","attribute":"丙","user":1})";
+    const auto lookedUp = [&](const std::string &name) { return tools.registry.find(name)->lookedUp(arguments); };
+    EXPECT_EQ(lookedUp("klein_web_search"), "上网搜了“甲”");
+    EXPECT_EQ(lookedUp("klein_web_fetch"), "打开了网页 https://a.example/，想知道“乙”");
+    EXPECT_EQ(lookedUp("inspect_image"), "看了一张图（asset_id=g1），想知道“乙”");
+    EXPECT_EQ(tools.registry.find("inspect_image")->lookedUp("{}"), "看了一张图");
+
+    Live<BotIdentity> identity{BotIdentity{}};
+    PersonCards cards{PersonCardBackend{}, identity};
+    UpdatePersonCardAction updateCard(cards, true);
+    EXPECT_EQ(ActionTool(updateCard).lookedUp(arguments), "");
+    EXPECT_EQ(UpdateGroupCardTool().lookedUp(arguments), "");
+    EXPECT_EQ(SendVoiceTool(tools.globalVoice, {}, {}).lookedUp(arguments), "");
+    EXPECT_EQ(lookedUp("generate_image"), "");
+    EXPECT_EQ(lookedUp("send_image"), "");
+    for (const std::string &name : tools.registry.registeredNames())
+        if (name != "klein_web_search" && name != "klein_web_fetch" && name != "inspect_image")
+            EXPECT_EQ(lookedUp(name), "") << name << " 默认不留";
 }

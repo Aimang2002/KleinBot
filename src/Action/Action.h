@@ -57,6 +57,8 @@ public:
     virtual bool managerPrivateOnly() const { return false; }
     // 暴露为工具时的使用规则（经 ActionTool::usageGuidance 转出，语义同 Tool::usageGuidance）
     virtual std::string usageGuidance(GuidanceScene, const GuidanceContext &) const { return {}; }
+    // 暴露为工具时这次调用查的是什么（经 ActionTool::lookedUp 转出，语义同 Tool::lookedUp）：默认为空 = 不留
+    virtual std::string lookedUp(const nlohmann::json &) const { return {}; }
 };
 
 #endif // ACTION_H

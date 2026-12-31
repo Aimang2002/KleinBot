@@ -148,6 +148,19 @@ ToolResult executeCall(const ResponseToolCall &call, const ToolRegistry *tools,
     }
 }
 
+// 要不要留、查的是什么。参数读不懂时说不出查了什么，不留
+std::string lookedUpBy(const ResponseToolCall &call, const ToolRegistry &tools)
+{
+    try
+    {
+        return tools.find(call.name)->lookedUp(normalizeToolArguments(call.arguments));
+    }
+    catch (const std::exception &)
+    {
+        return {};
+    }
+}
+
 bool logsDoneAfterCall(CallPath path, const ToolLoopLogText &log)
 {
     return log.doneLog == ToolDoneLog::AfterRegistryCall &&
@@ -248,6 +261,12 @@ ToolLoopResult runToolLoop(std::vector<ChatMessage> &history, ChatResponse first
             toolMsg.role = "tool";
             toolMsg.tool_call_id = call.id;
             toolMsg.content = utils::toValidUtf8(toolResult.model_content); // 工具带回来的是外部内容
+            if (path == CallPath::Executed || path == CallPath::Threw)
+            {
+                const std::string what = lookedUpBy(call, *tools);
+                if (!what.empty())
+                    result.lookups.push_back({what, toolMsg.content});
+            }
             history.push_back(std::move(toolMsg));
             if (!toolResult.context_content.empty())
                 result.context_annotations.push_back(toolResult.context_content);

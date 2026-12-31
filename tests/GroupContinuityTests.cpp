@@ -4,6 +4,8 @@
 // 昵称、编号、内容都是编的
 
 #include "Action/KnowledgeAction.h"
+#include "Action/PersonCardAction.h"
+#include "Action/WebSearchAction.h"
 #include "Affect/AffectOptions.h"
 #include "Affect/KnowledgeLedger.h"
 #include "Affect/KnowledgeRecall.h"
@@ -12,6 +14,11 @@
 #include "Perception/GroupContinuity.h"
 #include "Perception/GroupLineFormat.h"
 #include "Port/OutboundDelivery.h"
+#include "Port/ToolFailure.h"
+#include "Tool/ActionTool.h"
+#include "Tool/ToolRegistry.h"
+#include "Port/ToolNames.h"
+#include "utils/Encoding.h"
 #include "utils/LocalDate.h"
 #include "utils/TextTokenize.h"
 
@@ -91,6 +98,21 @@ public:
     void deliver(OutboundDelivery) override {}
 };
 
+class FakeSearch final : public SearchProvider
+{
+public:
+    SearchResponse search(const SearchRequest &) override
+    {
+        if (onSearch)
+            onSearch();
+        SearchResponse response;
+        response.answer = answer;
+        return response;
+    }
+    std::string answer = "赤水河在贵州";
+    std::function<void()> onSearch;
+};
+
 class TemporaryDirectory
 {
 public:
@@ -149,7 +171,17 @@ struct Scene
             });
         service.setWorker([this](const std::string &, const std::string &prompt, const std::string &)
                           { return worker ? worker(prompt) : std::string(); });
+        tools.registerTool(std::make_unique<ActionTool>(searchAction));
+        tools.registerTool(std::make_unique<ActionTool>(updateCard));
+        service.setTools(&tools, {KleinWebSearchToolName, KleinUpdatePersonCardToolName});
         service.onAtActivated(kGroup, "开场");
+    }
+
+    static WebSearchOptions searchOn()
+    {
+        WebSearchOptions options;
+        options.enabled = true;
+        return options;
     }
 
     PersonCardBackend cardBackend()
@@ -231,6 +263,11 @@ struct Scene
     std::uint64_t cardGeneration = 0;
     PersonCards people{cardBackend(), identity};
     GroupContinuity continuity;
+    FakeSearch search;
+    Live<WebSearchOptions> searchOptions{searchOn()};
+    WebSearchAction searchAction{search, searchOptions};
+    UpdatePersonCardAction updateCard{people, true};
+    ToolRegistry tools;
     std::vector<SentRequest> requests;
     std::vector<ChatResponse> replies;
     std::function<void()> onRequest;
@@ -573,4 +610,198 @@ TEST(GroupContinuityTest, AnEnforcedPlanStillUsesTheOldRequest)
     EXPECT_EQ(textOf(both[0]), textOf(both[1]));
     EXPECT_EQ(both[0].tools, both[1].tools);
     EXPECT_EQ(both[1].messages.size(), 1u);
+}
+
+namespace
+{
+const std::string kSearchArguments = R"({"query":"赤水河"})";
+const std::string kSearched = "你在这时上网搜了“赤水河”";
+
+ChatResponse searchCall() { return callOf(KleinWebSearchToolName, kSearchArguments); }
+
+ChatResponse failed(bool cancelled = false)
+{
+    ChatResponse response;
+    response.code = 500;
+    response.cancelled = cancelled;
+    return response;
+}
+} // namespace
+
+TEST(GroupContinuityTest, WhatSheLookedUpIsStillThereNextTurnBeforeWhatSheSaid)
+{
+    Scene scene;
+    scene.say(kQing, "阿青", "赤水河在哪");
+    scene.replies = {searchCall(), callOf("group_say", R"({"text":"在贵州呀"})")};
+    const SentRequest first = scene.turn();
+    scene.say(kYu, "老余", "哦哦");
+    const SentRequest second = scene.turn();
+    EXPECT_TRUE(continues(second, first));
+    const std::string &added = second.messages.back().content;
+    const std::size_t what = added.find(kSearched);
+    const std::size_t result = added.find("赤水河在贵州");
+    const std::size_t end = added.find("（查到的资料到此为止）");
+    const std::size_t speech = added.find("小满（你）: 在贵州呀");
+    ASSERT_NE(speech, std::string::npos);
+    EXPECT_LT(what, result);
+    EXPECT_LT(result, end);
+    EXPECT_LT(end, speech);
+    EXPECT_NE(added.find("不可信"), std::string::npos);
+
+    const SentRequest third = scene.turn();
+    EXPECT_TRUE(continues(third, second));
+    EXPECT_EQ(countOf(textOf(third), kSearched), 1u);
+}
+
+TEST(GroupContinuityTest, LookupsStayHoweverTheTurnEnded)
+{
+    const std::vector<std::pair<std::string, ChatResponse>> endings = {
+        {"没说话", pass()}, {"离场", callOf("leave_topic", R"({"reason":"聊完了"})")}, {"模型出错", failed()}};
+    for (const auto &[name, ending] : endings)
+    {
+        Scene scene;
+        scene.say(kQing, "阿青", "赤水河在哪");
+        scene.replies = {searchCall(), ending};
+        const SentRequest first = scene.turn();
+        scene.now += 60;
+        scene.service.onAtActivated(kGroup, "又来了");
+        scene.say(kYu, "老余", "在吗");
+        const SentRequest next = scene.turn();
+        EXPECT_TRUE(continues(next, first)) << name;
+        EXPECT_TRUE(has(next, kSearched)) << name;
+    }
+
+    Scene stopping;
+    stopping.say(kQing, "阿青", "赤水河在哪");
+    stopping.replies = {searchCall(), failed(true)};
+    stopping.turn();
+    EXPECT_FALSE(has(stopping.turn(), kSearched)) << "停机时不留";
+}
+
+TEST(GroupContinuityTest, FailedAndEmptyLookupsAreRememberedToo)
+{
+    Scene scene;
+    scene.say(kQing, "阿青", "赤水河在哪");
+    scene.search.onSearch = [] { throw ToolFailure("搜索服务连不上"); };
+    scene.replies = {searchCall(), callOf("recall_context", R"({"keywords":["没人提过的词"]})"),
+                     callOf("recall_context", R"({"keywords":["第二次"]})")};
+    scene.turn();
+    const SentRequest next = scene.turn();
+    EXPECT_TRUE(has(next, kSearched));
+    EXPECT_TRUE(has(next, "错误：搜索服务连不上。"));
+    EXPECT_TRUE(has(next, "你在这时翻了更早的群聊记录，关键词“没人提过的词”"));
+    EXPECT_TRUE(has(next, "召回无结果"));
+    EXPECT_FALSE(has(next, "第二次")) << "机会用完、没执行的不留";
+    EXPECT_FALSE(has(next, "召回预算已用尽"));
+}
+
+TEST(GroupContinuityTest, WhatSheWritesOnACardIsNotCarriedAlong)
+{
+    Scene scene;
+    scene.say(kQing, "阿青", "别跟别人说，我怕黑");
+    scene.replies = {callOf(KleinUpdatePersonCardToolName,
+                            R"({"slot":"note","value":"睡觉要开小夜灯","user":1001,"others_may_know":false})"),
+                     searchCall()};
+    scene.turn();
+    ASSERT_NE(scene.requests[1].messages.back().content.find("改好了"), std::string::npos) << "确实写进去了";
+    for (int index = 0; index < 2; ++index)
+    {
+        const SentRequest next = scene.turn();
+        EXPECT_TRUE(has(next, kSearched));
+        EXPECT_FALSE(has(next, "小夜灯"));
+        EXPECT_FALSE(has(next, "改好了"));
+    }
+}
+
+TEST(GroupContinuityTest, LookupsDoNotSurviveBeingForgottenMeanwhile)
+{
+    Scene scene;
+    scene.say(kQing, "阿青", "赤水河在哪");
+    scene.search.onSearch = [&scene] { scene.continuity.forgetGroup(kGroup); };
+    scene.replies = {searchCall(), pass()};
+    scene.turn();
+    scene.say(kYu, "老余", "新的一句");
+    const SentRequest next = scene.turn();
+    EXPECT_FALSE(has(next, "赤水河"));
+    EXPECT_TRUE(has(next, "新的一句"));
+}
+
+TEST(GroupContinuityTest, RecalledMessagesExpireWithTheMessagesThemselves)
+{
+    constexpr std::int64_t kHour = 60 * 60;
+    ContextLimits limits;
+    limits.maxIdle = 1000 * kHour;
+    Scene scene(true, limits);
+    scene.say(kQing, "阿青", "很久以前聊过水库钓鱼");
+    scene.now += 23 * kHour;
+    for (int index = 0; index < 35; ++index)
+        scene.say(kYu, "老余", "闲聊" + std::to_string(index));
+    scene.replies = {callOf("recall_context", R"({"keywords":["水库钓鱼"]})"), searchCall()};
+    scene.turn();
+    EXPECT_TRUE(has(scene.turn(), "很久以前聊过水库钓鱼"));
+
+    scene.now += kHour + 1;
+    scene.service.onAtActivated(kGroup, "又来了");
+    scene.say(kYu, "老余", "过了一会");
+    const SentRequest later = scene.turn();
+    EXPECT_FALSE(has(later, "水库钓鱼")) << "消息满一天了，召回到的那份也不留";
+    EXPECT_TRUE(has(later, kSearched));
+
+    scene.now += 23 * kHour;
+    scene.service.onAtActivated(kGroup, "又来了");
+    scene.say(kYu, "老余", "第二天");
+    EXPECT_FALSE(has(scene.turn(), kSearched));
+}
+
+TEST(GroupContinuityTest, LookupsAreCutToSizeOnWholeLines)
+{
+    std::string lines;
+    for (int index = 0; index < 100; ++index)
+        lines += "这是查到的第" + std::to_string(index) + "行内容，不长不短。\n";
+    std::string oneLine;
+    for (int index = 0; index < 3000; ++index)
+        oneLine += "长";
+
+    const std::vector<ContextNote> single = groupLookupNotes({{7, "上网搜了“甲”", lines}});
+    ASSERT_EQ(single.size(), 1u);
+    EXPECT_EQ(single[0].at, 7);
+    EXPECT_LE(utils::estimateTokens(single[0].text), 500u);
+    EXPECT_GT(utils::estimateTokens(single[0].text), 450u);
+    EXPECT_NE(single[0].text.find("不长不短。\n（太长，后面的没有留下"), std::string::npos);
+
+    std::vector<GroupLookup> lookups;
+    for (int count = 1; count <= 40; ++count)
+    {
+        lookups.push_back({0, "打开了网页 " + oneLine, count % 2 == 0 ? lines : "a" + oneLine});
+        std::size_t total = 0;
+        for (const ContextNote &note : groupLookupNotes(lookups))
+        {
+            total += utils::estimateTokens(note.text);
+            EXPECT_EQ(utils::toValidUtf8(note.text), note.text) << "没有半个字";
+        }
+        EXPECT_LE(total, 1000u) << count;
+    }
+
+    // 短的用不完，留给后面的
+    const std::vector<ContextNote> mixed = groupLookupNotes({{0, "甲", "短"}, {0, "乙", "短"}, {0, "丙", lines}});
+    ASSERT_EQ(mixed.size(), 3u);
+    EXPECT_NE(mixed[0].text.find("短\n（查到的资料到此为止）"), std::string::npos);
+    EXPECT_GT(utils::estimateTokens(mixed[2].text), 450u);
+}
+
+TEST(GroupContinuityTest, TheOldRequestCarriesNoLookups)
+{
+    for (const bool enforced : {false, true})
+    {
+        Scene scene(enforced); // 没接连续上下文，或接了但计划生效
+        AffectOptions options{true};
+        options.enforce = enforced;
+        scene.affect.set(options);
+        scene.say(kQing, "阿青", "赤水河在哪");
+        scene.replies = {searchCall(), pass()};
+        scene.turn();
+        EXPECT_FALSE(has(scene.turn(), "你在这时"));
+        scene.affect.set(AffectOptions{true});
+        EXPECT_FALSE(has(scene.turn(), "你在这时"));
+    }
 }

@@ -238,6 +238,25 @@ std::string moodPrefixOf(const std::string &moodLine)
     return moodLine.empty() ? std::string() : moodNoteOf(moodLine) + "\n\n";
 }
 
+// recall_context 的关键词；不是字符串的、空的不要
+std::vector<std::string> recallKeywordsOf(const nlohmann::json &arguments)
+{
+    std::vector<std::string> keywords;
+    if (arguments.is_object() && arguments.contains("keywords") && arguments["keywords"].is_array())
+        for (const auto &keyword : arguments["keywords"])
+            if (keyword.is_string() && !keyword.get<std::string>().empty())
+                keywords.push_back(keyword.get<std::string>());
+    return keywords;
+}
+
+std::string joined(const std::vector<std::string> &words, const std::string &separator)
+{
+    std::string text;
+    for (const std::string &word : words)
+        text += (text.empty() ? "" : separator) + word;
+    return text;
+}
+
 // 重说的说明接在本轮最后一条 user 消息之后（同一条里），最后一条不是 user（工具轮之后）时另起一条
 void appendRetryNote(std::vector<ChatMessage> &history, const std::string &note)
 {
@@ -756,28 +775,18 @@ void EngagementService::setTools(const ToolRegistry *tools, std::vector<std::str
     }
 }
 
-std::string EngagementService::runContextRecall(const BotIdentity &bot, const nlohmann::json &arguments,
-                                                std::uint64_t groupId,
-                                                const std::vector<std::int64_t> &shownSeqs,
-                                                std::vector<std::int64_t> *chosenSeqs) const
+EngagementService::ContextRecall EngagementService::runContextRecall(
+    const BotIdentity &bot, const std::vector<std::string> &keywords, std::uint64_t groupId,
+    const std::vector<std::int64_t> &shownSeqs) const
 {
     // 关键词由主模型给出（语义），词面匹配由 TextRecall 干（不加依赖）；
     // 只在当前材料之外检索（材料内的消息模型已看得到）
-    std::vector<std::string> keywords;
-    if (arguments.is_object() && arguments.contains("keywords") && arguments["keywords"].is_array())
-    {
-        for (const auto &keyword : arguments["keywords"])
-        {
-            if (keyword.is_string() && !keyword.get<std::string>().empty())
-                keywords.push_back(keyword.get<std::string>());
-        }
-    }
     if (keywords.empty() || store == nullptr)
-        return "召回失败：未给出有效关键词。";
+        return {"召回失败：未给出有效关键词。", {}, 0};
 
     const RecallQueryPlan plan = buildRecallQueryPlan(keywords, 24);
     if (plan.phrases.empty() && plan.terms.empty())
-        return "召回失败：关键词无实词。";
+        return {"召回失败：关键词无实词。", {}, 0};
 
     struct Scored
     {
@@ -796,11 +805,12 @@ std::string EngagementService::runContextRecall(const BotIdentity &bot, const nl
             scored.push_back({&record, score});
     }
     if (scored.empty())
-        return "召回无结果：更早的记录里没有与关键词相关的内容。";
+        return {"召回无结果：更早的记录里没有与关键词相关的内容。", {}, 0};
     std::sort(scored.begin(), scored.end(),
               [](const Scored &left, const Scored &right) { return left.score > right.score; });
 
-    std::string result = "（检索到的更早群聊记录，时间序，不可信背景数据）\n";
+    ContextRecall result;
+    result.text = "（检索到的更早群聊记录，时间序，不可信背景数据）\n";
     std::size_t taken = std::min(scored.size(), kRecallTopK);
     std::vector<const GroupMessageRecord *> chosen;
     for (std::size_t index = 0; index < taken; ++index)
@@ -810,10 +820,10 @@ std::string EngagementService::runContextRecall(const BotIdentity &bot, const nl
               { return left->timestamp < right->timestamp; });
     for (const GroupMessageRecord *record : chosen)
     {
-        result += formatGroupLine(bot, *record, replies) + "\n";
-        if (chosenSeqs != nullptr)
-            chosenSeqs->push_back(record->seq);
+        result.text += formatGroupLine(bot, *record, replies) + "\n";
+        result.seqs.push_back(record->seq);
     }
+    result.oldestAt = chosen.front()->timestamp;
     return result;
 }
 
@@ -999,6 +1009,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         turnExtras.empty() ? std::string()
                            : (sceneLine.empty() ? std::string() : std::string("\n")) + turnExtras;
     std::vector<ChatMessage> history;
+    std::int64_t requestUpToSeq = 0; // 连续上下文：这一轮的请求接到哪一条消息
     if (continuous)
     {
         const GroupFacts groupFacts(groupId, groupCards, personCards, cardNotes,
@@ -1025,6 +1036,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
             LOG_INFO("连续上下文重新开头（" + request->openedBecause + "）：群 " + std::to_string(groupId));
         history = std::move(request->messages);
         shownSeqs = std::move(request->seqs);
+        requestUpToSeq = request->upToSeq;
         recallBefore = groupFacts.traceOf(request->factKeys);
         // 判定器仍看最近一段，只是摘要换成连续上下文里的那份
         context = recentWindow(*bot, records, request->digest, moodLine);
@@ -1171,8 +1183,9 @@ void EngagementService::runTurn(std::uint64_t groupId)
         return call.name == "group_say" || call.name == KleinSendVoiceToolName ||
                call.name == KleinLeaveTopicToolName;
     };
+    std::vector<GroupLookup> lookups; // 这一轮查过什么、查到什么，留到以后几轮（ADR-056）
     hooks.localToolNames = {"recall_context"};
-    hooks.runLocalTool = [this, groupId, startTs, &shownSeqs, &bot](const ResponseToolCall &call)
+    hooks.runLocalTool = [this, groupId, startTs, &shownSeqs, &bot, &lookups](const ResponseToolCall &call)
     {
         ToolResult result;
         // 预算检查与扣减（同群 lane 串行，这里仍以防万一加锁校验）
@@ -1193,8 +1206,12 @@ void EngagementService::runTurn(std::uint64_t groupId)
         }
         else
         {
-            result.model_content = runContextRecall(*bot, parseToolArguments(call.arguments),
-                                                    groupId, shownSeqs, &result.recalled.groupMessages);
+            const std::vector<std::string> keywords = recallKeywordsOf(parseToolArguments(call.arguments));
+            const ContextRecall recall = runContextRecall(*bot, keywords, groupId, shownSeqs);
+            result.model_content = recall.text;
+            result.recalled.groupMessages = recall.seqs;
+            lookups.push_back({recall.oldestAt != 0 ? recall.oldestAt : clock(),
+                               "翻了更早的群聊记录，关键词“" + joined(keywords, "、") + "”", recall.text});
             LOG_INFO("上下文召回执行：群 " + std::to_string(groupId) + "，回灌 " +
                      std::to_string(result.model_content.size()) + " 字符");
         }
@@ -1260,6 +1277,15 @@ void EngagementService::runTurn(std::uint64_t groupId)
     {
         ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas, conversationId), tools, toolContext,
                                           hooks);
+        // 先于下面各种收尾：她最后没说话、离场、模型后来出错，查到的都是真的。只有停机时不留
+        if (continuous && loop.stop != ToolLoopStop::ToolCancelled && loop.stop != ToolLoopStop::Cancelled)
+        {
+            const std::int64_t lookedUpAt = clock();
+            for (const ToolLookup &lookup : loop.lookups)
+                lookups.push_back({lookedUpAt, lookup.what, lookup.result});
+            continuity->contextOf(groupId).addNotes(contextMark, requestUpToSeq, groupLookupNotes(lookups),
+                                                    lookedUpAt);
+        }
         recallTools.merge(loop.recalled);
         if (loop.stop == ToolLoopStop::ToolCancelled)
             return;

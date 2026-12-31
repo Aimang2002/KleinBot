@@ -831,3 +831,47 @@ TEST_F(ToolLoopTest, ToolResultsReachTheModelAsValidUtf8)
     EXPECT_EQ(history[2].content, "半\xEF\xBF\xBD");
     EXPECT_EQ(history[3].content, "错误：坏\xEF\xBF\xBD。");
 }
+
+namespace
+{
+// 说自己要留的工具：查的是参数里的 q
+class LookupTool : public FakeTool
+{
+public:
+    using FakeTool::FakeTool;
+    std::string lookedUp(const std::string &args) const override
+    {
+        return "查了" + parseToolArguments(args).at("q").get<std::string>();
+    }
+};
+} // namespace
+
+TEST_F(ToolLoopTest, OnlyCallsThatReallyRanAndSaySoAreKept)
+{
+    const auto add = [this](const std::string &name, FakeTool::Behaviour behaviour, bool admin = false)
+    { registry.registerTool(std::make_unique<LookupTool>(name, std::move(behaviour), admin)); };
+    const auto answers = [](const std::string &, const ToolContext &) { return textResult("结果\xFF"); };
+    add("search", answers);
+    add("broken", [](const std::string &, const ToolContext &) -> ToolResult { throw ToolFailure("连不上"); });
+    add("closed", answers);
+    add("admin", answers, true);
+    addTool("silent", answers);
+
+    ToolLoopHooks hooks;
+    hooks.request = [](const std::vector<ChatMessage> &) { return textResponse("好了"); };
+    hooks.offered = [](const std::string &name) { return name != "closed"; };
+    hooks.permitted = [](const Tool &tool) { return !tool.requiresAdmin(); };
+    hooks.honourTerminal = false;
+    std::vector<ChatMessage> history = freshHistory();
+    const std::string arguments = R"({"q":"甲"})";
+    const ToolLoopResult result = runToolLoop(
+        history,
+        toolResponse({call("1", "search", arguments), call("2", "silent", arguments), call("3", "closed", arguments),
+                      call("4", "missing", arguments), call("5", "admin", arguments), call("6", "broken", arguments),
+                      call("7", "search", "{}")}),
+        &registry, context, hooks);
+    ASSERT_EQ(result.lookups.size(), 2u) << "没说要留、没开放、没注册、没权限、说不出查了什么的都不留";
+    EXPECT_EQ(result.lookups[0].what, "查了甲");
+    EXPECT_EQ(result.lookups[0].result, history[2].content) << "留的就是回灌给模型的那段";
+    EXPECT_EQ(result.lookups[1].result, "错误：连不上。");
+}

@@ -5,7 +5,8 @@
  * 只往后接的上下文（ADR-056）：多人会话里，每一轮在上一轮的请求后面接新的一段，发过的一个字都不改，
  * 后一轮的请求就以前一轮的请求开头，供应商的前缀缓存才用得上。
  *
- * 它只认三样东西：带编号的一行文字、一组有键的资料、此刻与提问。行怎么写、资料从哪来，都由调用方给。
+ * 它只认四样东西：带编号的一行文字、一组有键的资料、此刻与提问、插在行与行之间的说明。
+ * 行和说明怎么写、资料从哪来，都由调用方给。
  *
  * 重开 = 丢掉发过的各段，用还留着的行重新拼第一段。只在这几种情况：
  *   - 隔得太久（maxIdle）：缓存已经冷了，从最近几行开始，摘要也不带；
@@ -35,6 +36,13 @@ struct ContextLine
     std::string amendment; // 接过之后内容才改的，在新的一段里补这一句
 };
 
+// 一轮做完之后补记的说明：排在那一轮看得到的行之后，和行一样重开时留着、并进摘要、到期就删
+struct ContextNote
+{
+    std::int64_t at = 0; // 内容最早是什么时候的，到期按它算
+    std::string text;
+};
+
 struct ContextFact
 {
     std::string heading; // 标题相同且挨着的写在一个标题下；可空
@@ -59,6 +67,7 @@ struct ContextRequest
 {
     std::vector<ChatMessage> messages;
     std::vector<std::int64_t> seqs;    // 原文在请求里的行
+    std::int64_t upToSeq = 0;          // 接到哪一行了，addNotes 用
     std::vector<std::string> factKeys; // 写在请求里的资料，包括以前几轮写的
     std::string digest;
     std::string openedBecause; // 这一轮重新拼了第一段时的原因，写日志用；空 = 接着上一轮
@@ -97,18 +106,37 @@ public:
     // 接上这一轮，返回整份请求历史。返回空 = 材料读完之后被要求忘掉了，调用方重新读一遍再来
     std::optional<ContextRequest> append(Mark mark, const ContextTurn &turn, const StillTrue &stillTrue,
                                          const Summarise &summarise);
+    // 记下这一轮的说明，写进下一轮的请求。afterSeq 是这一轮请求的 upToSeq，mark 是这一轮用的那个；
+    // 这期间被要求忘掉，或隔得太久已经清掉，就不收
+    void addNotes(Mark mark, std::int64_t afterSeq, const std::vector<ContextNote> &added, std::int64_t now);
     void forget();
     // 清掉过期的内容：没有新的一轮时，内存里也不多留
     void expire(std::int64_t now);
 
 private:
+    struct Note
+    {
+        std::uint64_t id = 0;
+        std::int64_t afterSeq = 0;
+        std::int64_t at = 0;
+        std::string text;
+        bool written = false; // 写进发过的某一段了
+    };
+    // 行与说明排在一起之后的一项；说明的 seq 是它前面那一行的
+    struct Piece
+    {
+        std::int64_t seq = 0;
+        std::uint64_t noteId = 0; // 0 = 这是一行
+        std::string text;
+    };
     // 正在并进摘要的一段
     struct Folding
     {
         std::uint64_t ticket = 0;
         std::string digest;
         std::string text;
-        std::int64_t upToSeq = 0;
+        std::int64_t upToSeq = 0;          // 并进去的行到哪一条；0 = 没有行
+        std::vector<std::uint64_t> noteIds; // 并进去的说明
         bool overdue = false; // 长得不能再等：没做成也要丢掉这一段
     };
 
@@ -121,6 +149,9 @@ private:
     void dropStale(std::int64_t now);
     std::size_t tokensInUse() const;
     std::vector<ContextLine> newLinesOf(const ContextTurn &turn) const;
+    std::vector<Piece> inOrder(const std::vector<ContextLine> &someLines) const;
+    static std::size_t piecesToFold(const std::vector<Piece> &pieces, std::size_t budget);
+    std::string unwrittenNotes() const;
     std::string amendLines(const std::vector<ContextLine> &latest);
     bool allStillTrue(const StillTrue &stillTrue) const;
     std::string takeInLines(const ContextTurn &turn);
@@ -136,12 +167,14 @@ private:
     Mark forgets = 0;
     std::string digest;
     std::vector<ContextLine> lines;   // 原文还在请求里的行
+    std::vector<Note> notes;          // 原文还在请求里或等着写进下一段的说明，按 afterSeq、先后排
     std::vector<ContextFact> written; // 写在请求里的资料
     std::vector<ChatMessage> messages; // 发过的各段；空 = 下一轮拼第一段
     std::int64_t lastSeq = 0;          // 接到哪一行了；0 = 还没开始
     std::int64_t lastUsed = 0;
     std::string openedBecause = "第一次";
     std::uint64_t tickets = 0;
+    std::uint64_t lastNoteId = 0;
     std::uint64_t foldingNow = 0; // 正在做的是哪一次摘要；0 = 没有
 };
 

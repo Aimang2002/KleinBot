@@ -10,11 +10,12 @@
 
 namespace
 {
-std::string textOf(const std::vector<ContextLine> &lines)
+template <typename Item>
+std::string textOf(const std::vector<Item> &items)
 {
     std::string text;
-    for (const ContextLine &line : lines)
-        text += line.text + "\n";
+    for (const Item &item : items)
+        text += item.text + "\n";
     return text;
 }
 
@@ -26,21 +27,6 @@ std::vector<ContextLine> newestOf(std::vector<ContextLine> lines, const std::vec
             if (candidate.seq == line.seq && candidate.revision > line.revision)
                 line = candidate;
     return lines;
-}
-
-// 从最旧的一行数起，要并进摘要的有几行：剩下的不超过 budget，最新的一行总是留着
-std::size_t linesToFold(const std::vector<ContextLine> &lines, std::size_t budget)
-{
-    std::size_t kept = 0;
-    std::size_t first = lines.size();
-    while (first > 0)
-    {
-        kept += utils::estimateTokens(lines[first - 1].text);
-        if (kept > budget && first < lines.size())
-            break;
-        --first;
-    }
-    return first;
 }
 
 // 摘要抛了异常也只算没做成，否则“正在做”的记号会一直留着
@@ -97,6 +83,23 @@ std::optional<ContextRequest> ContinuousContext::append(Mark mark, const Context
     return copyOut();
 }
 
+void ContinuousContext::addNotes(Mark mark, std::int64_t afterSeq, const std::vector<ContextNote> &added,
+                                 std::int64_t now)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    if (mark != forgets)
+        return;
+    dropStale(now);
+    if (lastUsed == 0)
+        return; // 这一轮等得太久，它的请求已经清掉了
+    const auto position = std::upper_bound(notes.begin(), notes.end(), afterSeq,
+                                           [](std::int64_t seq, const Note &note) { return seq < note.afterSeq; });
+    std::vector<Note> fresh;
+    for (const ContextNote &note : added)
+        fresh.push_back({++lastNoteId, afterSeq, note.at, note.text, false});
+    notes.insert(position, fresh.begin(), fresh.end());
+}
+
 void ContinuousContext::forget()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -125,8 +128,9 @@ std::optional<ContinuousContext::Folding> ContinuousContext::beginFolding(Mark m
     if (size <= limits.highWater)
         return std::nullopt;
     all.insert(all.begin(), lines.begin(), lines.end());
-    all.resize(linesToFold(all, limits.lowWater));
-    if (all.empty())
+    std::vector<Piece> pieces = inOrder(newestOf(std::move(all), turn.lines));
+    pieces.resize(piecesToFold(pieces, limits.lowWater));
+    if (pieces.empty())
     {
         // 长出来的都是以前各轮的资料与提问，原文并不多：重开就够了
         reopen("太长");
@@ -136,8 +140,14 @@ std::optional<ContinuousContext::Folding> ContinuousContext::beginFolding(Mark m
     Folding folding;
     folding.ticket = ++tickets;
     folding.digest = digest;
-    folding.text = textOf(newestOf(all, turn.lines));
-    folding.upToSeq = all.back().seq;
+    folding.text = textOf(pieces);
+    for (const Piece &piece : pieces)
+    {
+        if (piece.noteId != 0)
+            folding.noteIds.push_back(piece.noteId);
+        else
+            folding.upToSeq = piece.seq;
+    }
     folding.overdue = size > limits.highWater + limits.highWater / 2;
     foldingNow = folding.ticket;
     return folding;
@@ -161,6 +171,14 @@ void ContinuousContext::finishFolding(const Folding &folding, const std::string 
     lines.erase(std::remove_if(lines.begin(), lines.end(),
                                [&folding](const ContextLine &line) { return line.seq <= folding.upToSeq; }),
                 lines.end());
+    // 说明按编号删：做摘要的时候别的轮次可能又记了一条在这一段里，那条还没并进去
+    notes.erase(std::remove_if(notes.begin(), notes.end(),
+                               [&folding](const Note &note)
+                               {
+                                   return std::find(folding.noteIds.begin(), folding.noteIds.end(), note.id) !=
+                                          folding.noteIds.end();
+                               }),
+                notes.end());
     lastSeq = std::max(lastSeq, folding.upToSeq);
     reopen("太长");
 }
@@ -169,6 +187,7 @@ void ContinuousContext::clear(const std::string &reason)
 {
     digest.clear();
     lines.clear();
+    notes.clear();
     lastSeq = 0;
     lastUsed = 0;
     foldingNow = 0;
@@ -189,19 +208,21 @@ void ContinuousContext::dropStale(std::int64_t now)
         clear("隔得太久");
         return;
     }
-    const auto expired = std::remove_if(lines.begin(), lines.end(), [this, now](const ContextLine &line)
-                                        { return now - line.at > limits.maxAge; });
-    if (expired == lines.end())
+    const auto isExpired = [this, now](const auto &item) { return now - item.at > limits.maxAge; };
+    const auto expiredLines = std::remove_if(lines.begin(), lines.end(), isExpired);
+    const auto expiredNotes = std::remove_if(notes.begin(), notes.end(), isExpired);
+    if (expiredLines == lines.end() && expiredNotes == notes.end())
         return;
-    lines.erase(expired, lines.end());
+    lines.erase(expiredLines, lines.end());
+    notes.erase(expiredNotes, notes.end());
     reopen("有原文过期");
 }
 
 std::size_t ContinuousContext::tokensInUse() const
 {
     if (messages.empty())
-        return utils::estimateTokens(digest) + utils::estimateTokens(textOf(lines));
-    std::size_t tokens = 0;
+        return utils::estimateTokens(digest) + utils::estimateTokens(textOf(inOrder(lines)));
+    std::size_t tokens = utils::estimateTokens(unwrittenNotes());
     for (const ChatMessage &message : messages)
         tokens += utils::estimateTokens(message.content);
     return tokens;
@@ -217,6 +238,45 @@ std::vector<ContextLine> ContinuousContext::newLinesOf(const ContextTurn &turn) 
     if (starting && fresh.size() > limits.openingLines)
         fresh.erase(fresh.begin(), fresh.end() - static_cast<std::ptrdiff_t>(limits.openingLines));
     return fresh;
+}
+
+std::vector<ContinuousContext::Piece> ContinuousContext::inOrder(const std::vector<ContextLine> &someLines) const
+{
+    std::vector<Piece> pieces;
+    auto note = notes.begin();
+    for (const ContextLine &line : someLines)
+    {
+        for (; note != notes.end() && note->afterSeq < line.seq; ++note)
+            pieces.push_back({note->afterSeq, note->id, note->text});
+        pieces.push_back({line.seq, 0, line.text});
+    }
+    for (; note != notes.end(); ++note)
+        pieces.push_back({note->afterSeq, note->id, note->text});
+    return pieces;
+}
+
+// 从最旧的一项数起，要并进摘要的有几项：剩下的不超过 budget，最新的一项总是留着
+std::size_t ContinuousContext::piecesToFold(const std::vector<Piece> &pieces, std::size_t budget)
+{
+    std::size_t kept = 0;
+    std::size_t first = pieces.size();
+    while (first > 0)
+    {
+        kept += utils::estimateTokens(pieces[first - 1].text);
+        if (kept > budget && first < pieces.size())
+            break;
+        --first;
+    }
+    return first;
+}
+
+std::string ContinuousContext::unwrittenNotes() const
+{
+    std::string text;
+    for (const Note &note : notes)
+        if (!note.written)
+            text += note.text + "\n";
+    return text;
 }
 
 // 已经接过的行，内容后来改了的换成新的；返回要补的几句
@@ -244,18 +304,21 @@ bool ContinuousContext::allStillTrue(const StillTrue &stillTrue) const
 std::string ContinuousContext::takeInLines(const ContextTurn &turn)
 {
     const std::vector<ContextLine> fresh = newLinesOf(turn);
+    const std::string pending = unwrittenNotes();
+    for (Note &note : notes)
+        note.written = true;
     lines.insert(lines.end(), fresh.begin(), fresh.end());
     if (!fresh.empty())
         lastSeq = fresh.back().seq;
 
     if (!messages.empty())
-        return fresh.empty() ? std::string() : wording.newLinesHeading + "\n" + textOf(fresh);
+        return pending + (fresh.empty() ? std::string() : wording.newLinesHeading + "\n" + textOf(fresh));
     std::string content;
     if (!digest.empty())
         content = wording.digestHeading + "\n" + digest + "\n\n";
     if (!lines.empty())
-        content += wording.linesHeading + "\n" + textOf(lines);
-    return content;
+        content += wording.linesHeading + "\n";
+    return content + textOf(inOrder(lines));
 }
 
 std::string ContinuousContext::writeFacts(const std::vector<ContextFact> &facts)
@@ -303,6 +366,7 @@ ContextRequest ContinuousContext::copyOut()
     request.messages = messages;
     for (const ContextLine &line : lines)
         request.seqs.push_back(line.seq);
+    request.upToSeq = lastSeq;
     for (const ContextFact &fact : written)
         request.factKeys.push_back(fact.key);
     request.digest = digest;

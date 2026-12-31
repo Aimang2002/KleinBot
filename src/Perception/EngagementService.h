@@ -299,11 +299,14 @@ private:
     std::vector<GroupMessageRecord> recordsOf(std::uint64_t groupId) const;
     // 把旧的一段并进滚动摘要（调杂务模型）；没做成返回空串
     std::string foldIntoDigest(std::uint64_t groupId, const std::string &digest, const std::string &lines) const;
-    // chosenSeqs（S3d 可追溯）：非空时接上召回到的消息的 seq
-    std::string runContextRecall(const BotIdentity &bot, const nlohmann::json &arguments,
-                                 std::uint64_t groupId,
-                                 const std::vector<std::int64_t> &shownSeqs,
-                                 std::vector<std::int64_t> *chosenSeqs = nullptr) const;
+    struct ContextRecall
+    {
+        std::string text;               // 回灌给模型的
+        std::vector<std::int64_t> seqs; // 召回到的消息（可追溯，ADR-039）
+        std::int64_t oldestAt = 0;      // 其中最早一条的时刻；0 = 一条也没有
+    };
+    ContextRecall runContextRecall(const BotIdentity &bot, const std::vector<std::string> &keywords,
+                                   std::uint64_t groupId, const std::vector<std::int64_t> &shownSeqs) const;
     // 冷启动每群状态（纯内存，重启即失）
     struct ColdState
     {

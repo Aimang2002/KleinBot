@@ -26,6 +26,7 @@ public:
     {
         return action.usageGuidance(scene, context);
     }
+    std::string lookedUp(const std::string &args) const override { return action.lookedUp(parseToolArguments(args)); }
 
     ToolResult execute(const std::string &args, const ToolContext &context) override
     {

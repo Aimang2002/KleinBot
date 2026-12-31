@@ -59,6 +59,10 @@ public:
     // 文本必须稳定（只随 context 里的日期等运行时锚点变化）：它位于前缀缓存最前端
     virtual std::string usageGuidance(GuidanceScene, const GuidanceContext &) const { return {}; }
 
+    // 这次调用查的是什么，一句话（如“上网搜了‘X’”），args 同 execute。给了，这句话和查到的结果就会留到
+    // 以后几轮（ADR-056）；默认为空 = 不留。只有查资料的工具才给：结果会被一直看到，不能是别人不能知道的
+    virtual std::string lookedUp(const std::string &) const { return {}; }
+
     // 执行工具。文本回灌模型，出站消息交给消息适配器发送。
     // 没办成时不用自己接异常：工具循环统一接（Application/ToolLoop），告诉模型后让它继续。
     // 有话要对模型说就抛 ToolFailure（Port/ToolFailure.h），或照常返回一段说明，terminal 留 false

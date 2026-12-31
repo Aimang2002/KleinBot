@@ -3,6 +3,7 @@
 #include "../Port/ToolNames.h"
 #include "../utils/CurlRequestControl.h"
 #include "../utils/Encoding.h"
+#include "../utils/JsonRead.h"
 #include "../utils/TextSplit.h"
 #include "../WebFetch/HtmlTextExtractor.h"
 #include <algorithm>
@@ -393,6 +394,13 @@ PageHttpResponse WebFetchAction::performGet(const WebFetchOptions &current, cons
     if (result != CURLE_OK)
         throw ToolFailure(result == CURLE_OPERATION_TIMEDOUT ? "网页打开超时" : "网页连不上");
     return response;
+}
+
+std::string WebFetchAction::lookedUp(const nlohmann::json &arguments) const
+{
+    const std::string question = json_read::valueOr(arguments, "question", "");
+    return "打开了网页 " + json_read::valueOr(arguments, "url", "") +
+           (question.empty() ? std::string() : "，想知道“" + question + "”");
 }
 
 ActionResult WebFetchAction::execute(const nlohmann::json &arguments,

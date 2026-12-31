@@ -42,6 +42,13 @@ enum class ToolLoopStop
     RoundLimit,             // 轮次上限：无 onRoundLimit，或收尾请求仍要工具
 };
 
+// 工具说了要留到以后几轮的一次查询（Tool::lookedUp）
+struct ToolLookup
+{
+    std::string what;   // 查的是什么
+    std::string result; // 回灌给模型的那段；出错时是那句错误
+};
+
 struct ToolLoopResult
 {
     ToolLoopStop stop = ToolLoopStop::Completed;
@@ -52,6 +59,7 @@ struct ToolLoopResult
     bool suppress_text_reply = false;               // Terminal 时该工具的 suppress_text_reply
     int rounds = 0;                                 // 实际执行过的工具轮数
     RecallTrace recalled;                           // 全部工具结果的 recalled 合并（S3d，ADR-039）
+    std::vector<ToolLookup> lookups;                // 真正执行过、工具又说要留的，按先后；本地工具由调用方自己留
 };
 
 // "<toolLabel>X 完成，回灌 N 字符<doneSuffix>"日志的时机：保持两个调用方原有日志

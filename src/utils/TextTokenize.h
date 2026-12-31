@@ -32,6 +32,9 @@ bool isStopTerm(const std::string &term);
 // ASCII ≈1 token/4 字符。私聊上下文水位与群会话轮材料预算共用
 // （2026-11-08 从 EngagementService::estimateTokens 提升而来，行为零变化）
 std::size_t estimateTokens(const std::string &text);
+
+// 按 estimateTokens 的算法，不超过 maxTokens 的完整字符一共占多少字节
+std::size_t utf8PrefixByTokens(const std::string &text, std::size_t maxTokens);
 }
 
 #endif // TEXT_TOKENIZE_H

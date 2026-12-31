@@ -84,6 +84,11 @@ struct Fixture
     ContinuousContext context;
 };
 
+std::vector<ContextNote> notesOf(const std::string &text, std::int64_t at = kStart)
+{
+    return {{at, text}};
+}
+
 // 一行 3 到 4 个 token：太长时最多留六七行
 ContextLimits smallLimits()
 {
@@ -364,4 +369,158 @@ TEST(ContinuousContextTest, ConcurrentTurnsNeitherLoseNorRepeatLines)
     const std::string text = textOf(all.back());
     for (std::int64_t seq = 1; seq < 2 + kThreads * kTurns; ++seq)
         EXPECT_EQ(countOf(text, "第" + std::to_string(seq) + "行。"), 1u) << seq;
+}
+
+TEST(ContinuousContextTest, NotesGoBetweenWhatTheTurnSawAndWhatCameAfter)
+{
+    Fixture fixture;
+    const ContextRequest first = fixture.add(turnOf(linesUpTo(2)));
+    EXPECT_EQ(first.upToSeq, 2);
+    fixture.context.addNotes(fixture.context.mark(), first.upToSeq, {{kStart, "说明甲"}, {kStart, "说明乙"}}, kStart);
+    const ContextRequest second = fixture.add(turnOf(linesUpTo(3)));
+    EXPECT_TRUE(startsWith(second, first));
+    EXPECT_EQ(second.messages.back().content, "说明甲\n说明乙\n接着：\n第3行。\n此刻1000000接不接？");
+    EXPECT_EQ(second.seqs, (std::vector<std::int64_t>{1, 2, 3}));
+    const ContextRequest third = fixture.add(turnOf(linesUpTo(3)));
+    EXPECT_TRUE(startsWith(third, second));
+    EXPECT_EQ(countOf(textOf(third), "说明甲"), 1u);
+
+    // 重开时位置不变；没有新的行时也写得进去
+    ContextTurn withFact = turnOf(linesUpTo(3));
+    withFact.facts = {{"", "a", "资料"}};
+    fixture.add(withFact);
+    const ContextRequest reopened = fixture.add(turnOf(linesUpTo(3)), [](const ContextFact &) { return false; });
+    EXPECT_EQ(reopened.messages.front().content,
+              "原文：\n第1行。\n第2行。\n说明甲\n说明乙\n第3行。\n此刻1000000接不接？");
+    fixture.context.addNotes(fixture.context.mark(), reopened.upToSeq, notesOf("说明丙"), kStart);
+    EXPECT_EQ(fixture.add(turnOf(linesUpTo(3))).messages.back().content, "说明丙\n此刻1000000接不接？");
+}
+
+TEST(ContinuousContextTest, ALateNoteStillGoesWhereItsTurnWas)
+{
+    Fixture fixture;
+    const ContextRequest first = fixture.add(turnOf(linesUpTo(2)));
+    fixture.add(turnOf(linesUpTo(4))); // 前一轮还没做完，后一轮已经接上了
+    fixture.context.addNotes(fixture.context.mark(), first.upToSeq, notesOf("说明"), kStart);
+    ContextTurn withFact = turnOf(linesUpTo(5));
+    withFact.facts = {{"", "a", "资料"}};
+    EXPECT_EQ(countOf(textOf(fixture.add(withFact)), "说明"), 1u);
+    const ContextRequest reopened = fixture.add(turnOf(linesUpTo(5)), [](const ContextFact &) { return false; });
+    EXPECT_NE(textOf(reopened).find("第2行。\n说明\n第3行。"), std::string::npos);
+}
+
+TEST(ContinuousContextTest, NotesAreFoldedWithTheLinesAroundThem)
+{
+    Fixture fixture(smallLimits());
+    std::string folded;
+    const auto summarise = [&folded](const std::string &, const std::string &text)
+    {
+        folded += text;
+        return std::string("摘");
+    };
+    ContextRequest last;
+    for (std::int64_t seq = 1; seq <= 30; ++seq)
+    {
+        last = fixture.add(turnOf(linesUpTo(seq), kStart + seq), always, summarise);
+        for (std::int64_t known = 1; known < seq; ++known)
+        {
+            const std::string piece = "说明" + std::to_string(known) + "。";
+            ASSERT_EQ(countOf(folded, piece) + countOf(textOf(last), piece), 1u) << seq << " / " << known;
+        }
+        fixture.context.addNotes(fixture.context.mark(), last.upToSeq, notesOf("说明" + std::to_string(seq) + "。"),
+                                 kStart + seq);
+    }
+    EXPECT_NE(folded.find("第3行。\n说明3。\n第4行。"), std::string::npos);
+}
+
+TEST(ContinuousContextTest, NotesCountTowardsTheLength)
+{
+    Fixture fixture(smallLimits());
+    const ContextRequest first = fixture.add(turnOf(linesUpTo(2)));
+    std::string longNote;
+    for (int index = 0; index < 60; ++index)
+        longNote += "长";
+    fixture.context.addNotes(fixture.context.mark(), first.upToSeq, notesOf(longNote), kStart);
+    bool folded = false;
+    fixture.add(turnOf(linesUpTo(3)), always,
+                [&folded](const std::string &, const std::string &)
+                {
+                    folded = true;
+                    return std::string("摘");
+                });
+    EXPECT_TRUE(folded);
+}
+
+TEST(ContinuousContextTest, ANoteAddedDuringTheSummaryIsNotLost)
+{
+    Fixture fixture(smallLimits());
+    const ContextRequest first = fixture.add(turnOf(linesUpTo(3)));
+    fixture.context.addNotes(fixture.context.mark(), first.upToSeq, notesOf("早的说明"), kStart);
+    std::string folded;
+    const auto summarise = [&](const std::string &, const std::string &text)
+    {
+        folded = text;
+        fixture.context.addNotes(fixture.context.mark(), first.upToSeq, notesOf("晚的说明"), kStart);
+        return std::string("摘");
+    };
+    const std::string after = textOf(fixture.add(turnOf(linesUpTo(20)), always, summarise));
+    EXPECT_EQ(countOf(folded, "早的说明"), 1u);
+    EXPECT_EQ(countOf(after, "早的说明"), 0u);
+    EXPECT_EQ(countOf(after, "晚的说明"), 1u);
+}
+
+TEST(ContinuousContextTest, NotesAreDroppedWhenForgottenIdleOrADayOld)
+{
+    Fixture fixture;
+    ContextRequest request = fixture.add(turnOf(linesUpTo(2)));
+    const ContinuousContext::Mark mark = fixture.context.mark();
+    fixture.context.addNotes(mark, request.upToSeq, notesOf("记过的说明"), kStart);
+    fixture.context.forget();
+    fixture.context.addNotes(mark, request.upToSeq, notesOf("迟到的说明"), kStart);
+    request = fixture.add(turnOf({line(3)}));
+    EXPECT_EQ(countOf(textOf(request), "说明"), 0u);
+
+    // 隔得太久：记过的清掉，等得太久才来的也不收
+    fixture.context.addNotes(fixture.context.mark(), request.upToSeq, notesOf("说明"), kStart);
+    fixture.context.addNotes(fixture.context.mark(), request.upToSeq, notesOf("说明"), kStart + 31 * 60);
+    request = fixture.add(turnOf({line(4, kStart + 31 * 60)}, kStart + 31 * 60));
+    EXPECT_EQ(countOf(textOf(request), "说明"), 0u);
+
+    ContextLimits limits;
+    limits.maxIdle = 1'000'000;
+    Fixture patient(limits);
+    constexpr std::int64_t kDay = 24 * 60 * 60;
+    request = patient.add(turnOf({line(1, kStart + 100)}, kStart + 100));
+    patient.context.addNotes(patient.context.mark(), 1, {{kStart, "旧消息"}, {kStart + 100, "刚查的"}}, kStart + 100);
+    request = patient.add(turnOf({line(1, kStart + 100)}, kStart + kDay));
+    EXPECT_EQ(countOf(textOf(request), "旧消息"), 1u);
+    request = patient.add(turnOf({line(1, kStart + 100)}, kStart + kDay + 1));
+    EXPECT_EQ(countOf(textOf(request), "旧消息"), 0u) << "按内容最早的时刻算，不按查的时刻";
+    EXPECT_EQ(countOf(textOf(request), "刚查的"), 1u);
+}
+
+TEST(ContinuousContextTest, NotesFromConcurrentTurnsAreAllKeptOnce)
+{
+    Fixture fixture;
+    constexpr int kThreads = 4;
+    constexpr int kTurns = 25;
+    fixture.add(turnOf(linesUpTo(1)));
+    std::vector<std::thread> threads;
+    for (int index = 0; index < kThreads; ++index)
+        threads.emplace_back(
+            [&fixture, index]
+            {
+                for (int turn = 0; turn < kTurns; ++turn)
+                {
+                    const int number = turn * kThreads + index;
+                    const ContextRequest request = fixture.add(turnOf(linesUpTo(2 + number)));
+                    fixture.context.addNotes(fixture.context.mark(), request.upToSeq,
+                                             notesOf("说明" + std::to_string(number) + "。"), kStart);
+                }
+            });
+    for (std::thread &thread : threads)
+        thread.join();
+    const std::string text = textOf(fixture.add(turnOf(linesUpTo(1 + kThreads * kTurns))));
+    for (int number = 0; number < kThreads * kTurns; ++number)
+        EXPECT_EQ(countOf(text, "说明" + std::to_string(number) + "。"), 1u) << number;
 }

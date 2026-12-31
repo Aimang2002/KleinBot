@@ -43,6 +43,15 @@ public:
         return imageToolsUsageGuidance(scene);
     }
 
+    std::string lookedUp(const std::string &args) const override
+    {
+        const auto arguments = parseToolArguments(args);
+        const std::string assetId = json_read::valueOr(arguments, "asset_id", "");
+        const std::string question = json_read::valueOr(arguments, "question", "");
+        return "看了一张图" + (assetId.empty() ? std::string() : "（asset_id=" + assetId + "）") +
+               (question.empty() ? std::string() : "，想知道“" + question + "”");
+    }
+
     ToolResult execute(const std::string &args, const ToolContext &ctx) override
     {
         // 就绪检查跑在解析后的端点上：注册表形态（只填 model）不会被误报"未配置"

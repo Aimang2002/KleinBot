@@ -49,7 +49,7 @@ struct ActionResult {
 };
 ```
 
-`Action` 另有虚函数 `usageGuidance(GuidanceScene, const GuidanceContext&) const`（默认空串）：暴露为工具时的使用规则，经 `ActionTool::usageGuidance` 原样转出（语义见 §3）。
+`Action` 另有虚函数 `usageGuidance(GuidanceScene, const GuidanceContext&) const`（默认空串）：暴露为工具时的使用规则，经 `ActionTool::usageGuidance` 原样转出（语义见 §3）。`lookedUp(arguments)`（默认空串）同样由 `ActionTool` 转出。
 
 注意 `ActionResult::terminal` 默认 true（业务动作通常一步完成），而 **ToolResult::terminal 默认 false**（工具结果一般还要回灌模型）——适配时 ActionTool 显式传递。
 
@@ -79,6 +79,8 @@ inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.e
 **适用场合（ADR-024，2026-11-16）**：`ToolContext.h` 定义 `enum class ToolVenue` 与 `venueOf`（`shared_scope_id` 非 0 即群聊，与 ADR-019 同一判据）；`Tool` 新增虚函数 `offeredIn(ToolVenue)`（默认真，与 `available()` 正交：`available` 看配置开关，场合看这次对话发生在哪），`ToolRegistry::namesIn(venue)` 给出当前可用且适用于该场合的名字。`ChatService::reply` 按 `venueOf(sharedScopeId, user_id, managerId)` 取工具表，`ChatService::toolNames()` 改为 `toolNamesIn(ToolVenue)`。`leave_topic` 覆写为只在群聊开放；`update_group_card`（ADR-036，§6.18）同样只在群聊开放。经历层 E2（ADR-028）起场合有三种：`ToolVenue { Private, Group, ManagerPrivate }`，群聊之外、对方是 `bot.manager_id` 时 `venueOf` 给 `ManagerPrivate`；`Action` 新增虚函数 `managerPrivateOnly()`（默认假），`ActionTool::offeredIn` 对它为真的 Action 只在 `ManagerPrivate` 开放（认识账本三工具、`reflect_now` 与 `tidy_guidance`，§6.15、§6.16）。
 
 **工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`tidy_guidance`、`update_person_card`、`update_group_card` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
+
+**查到的留不留（ADR-056）**：`Tool::lookedUp(args)` 返回一句“这次查的是什么”（如“上网搜了‘X’”），默认空串 = 不留。给了的，工具循环把这句话和回灌的结果放进 `ToolLoopResult::lookups`，群聊的连续上下文打开时，话题会话轮把它留到以后几轮；对话路径不用。只有 `inspect_image`、`klein_web_search`、`klein_web_fetch` 给。结果里可能有别人不能知道的，就不要给。
 
 ## 4. ActionTool 适配器（ActionTool.h）
 

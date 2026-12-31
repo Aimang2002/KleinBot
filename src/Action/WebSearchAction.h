@@ -23,6 +23,7 @@ public:
     {
         return webSearchUsageGuidance(scene, context);
     }
+    std::string lookedUp(const nlohmann::json &arguments) const override;
 
 private:
     SearchProvider &provider;

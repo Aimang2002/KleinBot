@@ -1,5 +1,6 @@
 #include "WebSearchAction.h"
 #include "../Port/ToolNames.h"
+#include "../utils/JsonRead.h"
 #include "../utils/LocalDate.h"
 #include "../utils/TextSplit.h"
 #include <algorithm>
@@ -52,6 +53,11 @@ const ActionDescriptor &WebSearchAction::descriptor() const
         true,
         false};
     return value;
+}
+
+std::string WebSearchAction::lookedUp(const nlohmann::json &arguments) const
+{
+    return "上网搜了“" + json_read::valueOr(arguments, "query", "") + "”";
 }
 
 ActionResult WebSearchAction::execute(const nlohmann::json &arguments,
