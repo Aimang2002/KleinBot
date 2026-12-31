@@ -123,6 +123,12 @@ std::string writeModelRegistryFile(const std::string &directory)
     return path.string();
 }
 
+// 这个人现在实际用的人格：从装好的请求里看，不带服务契约
+std::string personaInUse(UserSessionService &session, uint64_t user_id)
+{
+    return session.buildChatRequest(user_id, true, false).value().request.system_prompt;
+}
+
 // 当前上下文里有没有话（不是“以前聊没聊过”）
 bool hasContext(UserSessionService &session, uint64_t user_id)
 {
@@ -138,8 +144,9 @@ TEST(UserSessionContractTest, ServiceContractWrapsPersonaAndCustomPersona)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
 
     // 默认人格（测试目录无 soul.md → 内置兜底）在前，契约追加在后
     session.ensureUserExists(10);
@@ -173,8 +180,9 @@ TEST(UserSessionTalkedBeforeTest, ResetChatKeepsItAndResetContextClearsIt)
     ConversationStore store(temporaryDirectory.path() + "/conversation.db");
     ModelRegistry registry(writeModelRegistryFile(temporaryDirectory.path()));
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(ChatOptions{});
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
 
     EXPECT_EQ(store.hasMessages(10), false);
     EXPECT_FALSE(session.hasTalkedBefore(10));
@@ -185,7 +193,7 @@ TEST(UserSessionTalkedBeforeTest, ResetChatKeepsItAndResetContextClearsIt)
 
     session.resetChat(10);
     EXPECT_TRUE(session.hasTalkedBefore(10));
-    EXPECT_TRUE(UserSessionService(registry, store, bot, liveChat).hasTalkedBefore(10)) << "重启之后";
+    EXPECT_TRUE(UserSessionService(registry, store, bot, liveChat, persona).hasTalkedBefore(10)) << "重启之后";
     ASSERT_TRUE(session.resetContext(10));
     EXPECT_FALSE(session.hasTalkedBefore(10));
 }
@@ -198,9 +206,10 @@ TEST(UserSessionTalkedBeforeTest, WithoutADatabaseNobodyIsKnownToBeNew)
     ASSERT_FALSE(store.isOpen());
     ModelRegistry registry(writeModelRegistryFile(temporaryDirectory.path()));
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(ChatOptions{});
     EXPECT_EQ(store.hasMessages(10), std::nullopt);
-    EXPECT_TRUE(UserSessionService(registry, store, bot, liveChat).hasTalkedBefore(10));
+    EXPECT_TRUE(UserSessionService(registry, store, bot, liveChat, persona).hasTalkedBefore(10));
 }
 
 // 回归（2026-09-19 缺陷修正）：上下文模式对所有用户开放，不再按管理员身份
@@ -213,9 +222,10 @@ TEST(UserSessionContextTest, ChatHistoryPersistsForEveryUser)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
 
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     EXPECT_FALSE(hasContext(session, 30001));
     session.appendMessage(30001, "user", "你好，收到请回答");
     session.appendMessage(30001, "assistant", "你好呀");
@@ -223,7 +233,7 @@ TEST(UserSessionContextTest, ChatHistoryPersistsForEveryUser)
     EXPECT_FALSE(hasContext(session, 30002));
 
     // 冷启动：重建服务实例，历史从 SQLite 读回，上下文跨重启保留
-    UserSessionService reloaded(registry, store, bot, liveChat);
+    UserSessionService reloaded(registry, store, bot, liveChat, persona);
     EXPECT_TRUE(hasContext(reloaded, 30001));
     EXPECT_FALSE(hasContext(reloaded, 30002));
 }
@@ -264,8 +274,9 @@ TEST(UserSessionContextBoundaryTest, RequestOnlyContextStaysOutOfPersistedHistor
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
 
     const std::string userText = "这张图什么意思？";
     const std::string groupContext = "[群聊背景]\nA: 深渊开了\nB: 红莲扰动 400";
@@ -326,8 +337,9 @@ TEST(UserSessionWindowTest, KeepsHistoryHeadStableUntilHighWatermark)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     const std::size_t unit = UserSessionService::kContextHighTokens / 10;
     ASSERT_EQ(UserSessionService::kContextLowTokens, unit * 5);
 
@@ -386,8 +398,9 @@ TEST(UserSessionWindowTest, AnchorMovesToNextUserMessage)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     const std::size_t unit = UserSessionService::kContextLowTokens / 4;
 
     for (int i = 1; i <= 9; ++i)
@@ -410,8 +423,9 @@ TEST(UserSessionWindowTest, DigestCountsTowardWatermarkAndFollowsResetSemantics)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     const std::size_t unit = UserSessionService::kContextHighTokens / 10;
 
     for (int i = 1; i <= 10; ++i)
@@ -453,8 +467,9 @@ TEST(UserSessionWindowTest, BuildWithoutTrimLeavesAnchorForNextReply)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     const std::size_t unit = UserSessionService::kContextHighTokens / 10;
 
     for (int i = 1; i <= 11; ++i)
@@ -479,13 +494,14 @@ TEST(UserSessionWindowTest, DropsExpiredMessagesOnColdStartLoad)
     options.defaultModel = "test-model";
     options.messageSurvivalSeconds = 3600;
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
 
     const time_t now = std::time(nullptr);
     store.append(10, "user", "过期消息", now - 7200);
     store.append(10, "assistant", "存活消息", now);
 
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     auto bundle = session.buildChatRequest(10);
     ASSERT_TRUE(bundle.has_value());
     EXPECT_EQ(bundle->request.history.size(), 1U);
@@ -535,7 +551,8 @@ struct TrimmedSession
     ModelRegistry registry{writeModelRegistryFile(directory.path())};
     Live<BotIdentity> bot{BotIdentity{}};
     Live<ChatOptions> liveChat{chatOptions()};
-    UserSessionService session{registry, store, bot, liveChat, "source/soul.md", [this] { return now; }};
+    const DefaultPersona persona{"source/soul.md", bot};
+    UserSessionService session{registry, store, bot, liveChat, persona, [this] { return now; }};
     std::string evicted;
 };
 }
@@ -610,8 +627,9 @@ TEST(UserSessionWindowTest, ResetAfterAFailedWriteStillHoldsAcrossRestart)
         ConversationStore store(path);
         ModelRegistry registry(writeModelRegistryFile(temporaryDirectory.path()));
         Live<BotIdentity> bot{BotIdentity{}};
+        const DefaultPersona persona("source/soul.md", bot);
         Live<ChatOptions> liveChat(ChatOptions{});
-        UserSessionService session(registry, store, bot, liveChat);
+        UserSessionService session(registry, store, bot, liveChat, persona);
         const auto reset = [&] { wholePersonality ? session.resetPersonality(10) : session.resetChat(10); };
         const auto withBrokenWrites = [&path](const std::function<void()> &action)
         {
@@ -629,7 +647,7 @@ TEST(UserSessionWindowTest, ResetAfterAFailedWriteStillHoldsAcrossRestart)
         withBrokenWrites([&] { session.appendMessage(10, "user", "没存进去的话"); });
         reset();
         EXPECT_EQ(store.contextStartId(10), 3);
-        UserSessionService restarted(registry, store, bot, liveChat);
+        UserSessionService restarted(registry, store, bot, liveChat, persona);
         EXPECT_FALSE(hasContext(restarted, 10));
 
         // 新话题里一条都没落库：原来的起点不变
@@ -676,10 +694,11 @@ TEST(UserSessionWindowTest, LightResetClearsWindowKeepsHistoryAndPersistsAcrossR
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
 
     {
-        UserSessionService session(registry, store, bot, liveChat);
+        UserSessionService session(registry, store, bot, liveChat, persona);
         session.appendMessage(10, "user", "旧话题提问");
         session.appendMessage(10, "assistant", "旧话题回答");
         session.resetChat(10);
@@ -707,7 +726,7 @@ TEST(UserSessionWindowTest, LightResetClearsWindowKeepsHistoryAndPersistsAcrossR
     }
 
     // 模拟重启：新实例冷启动只加载起点之后的消息，旧话题不会复活
-    UserSessionService restarted(registry, store, bot, liveChat);
+    UserSessionService restarted(registry, store, bot, liveChat, persona);
     auto bundle = restarted.buildChatRequest(10);
     ASSERT_TRUE(bundle.has_value());
     EXPECT_TRUE(bundle->request.history.empty());
@@ -722,9 +741,10 @@ TEST(UserSessionWindowTest, HeavyResetClearsBoundaryAndAllHistory)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
 
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     session.appendMessage(10, "user", "第一轮");
     session.resetChat(10);
     session.appendMessage(10, "user", "第二轮");
@@ -733,7 +753,7 @@ TEST(UserSessionWindowTest, HeavyResetClearsBoundaryAndAllHistory)
     EXPECT_TRUE(store.loadAll(10).empty());
     EXPECT_EQ(store.contextStartId(10), 0);
 
-    UserSessionService restarted(registry, store, bot, liveChat);
+    UserSessionService restarted(registry, store, bot, liveChat, persona);
     auto bundle = restarted.buildChatRequest(10);
     ASSERT_TRUE(bundle.has_value());
     EXPECT_TRUE(bundle->request.history.empty());
@@ -770,6 +790,7 @@ TEST(UserSessionWindowTest, PersonaPersistsAcrossRestartAndResetRestoresSoulFile
     Live<ChatOptions> liveChat(options);
 
     const std::string soulPath = temporaryDirectory.path() + "/soul.md";
+    const DefaultPersona persona(soulPath, bot);
     {
         std::ofstream output(soulPath);
         output << "  默认人格正文  \n";
@@ -777,40 +798,40 @@ TEST(UserSessionWindowTest, PersonaPersistsAcrossRestartAndResetRestoresSoulFile
 
     // 无持久化人格时回退 soul.md（首尾空白被裁掉）
     {
-        UserSessionService session(registry, store, bot, liveChat, soulPath);
-        EXPECT_EQ(session.getUserConfig(10).system_prompt, "默认人格正文");
+        UserSessionService session(registry, store, bot, liveChat, persona);
+        EXPECT_EQ(personaInUse(session, 10), "默认人格正文");
     }
 
     // #设置人格 落库，重启后恢复
     {
-        UserSessionService session(registry, store, bot, liveChat, soulPath);
+        UserSessionService session(registry, store, bot, liveChat, persona);
         session.setPersonality(10, "自定义人格");
-        EXPECT_EQ(session.getUserConfig(10).system_prompt, "自定义人格");
+        EXPECT_EQ(personaInUse(session, 10), "自定义人格");
     }
     {
-        UserSessionService restarted(registry, store, bot, liveChat, soulPath);
-        EXPECT_EQ(restarted.getUserConfig(10).system_prompt, "自定义人格");
+        UserSessionService restarted(registry, store, bot, liveChat, persona);
+        EXPECT_EQ(personaInUse(restarted, 10), "自定义人格");
     }
 
     // #人格还原 清掉持久化并重读 soul.md
     {
-        UserSessionService session(registry, store, bot, liveChat, soulPath);
+        UserSessionService session(registry, store, bot, liveChat, persona);
         session.resetPersonality(10);
-        EXPECT_EQ(session.getUserConfig(10).system_prompt, "默认人格正文");
+        EXPECT_EQ(personaInUse(session, 10), "默认人格正文");
     }
     EXPECT_TRUE(store.loadPersona(10).value().empty());
 
     // 彻底重置删历史但保留人格
     {
-        UserSessionService session(registry, store, bot, liveChat, soulPath);
+        UserSessionService session(registry, store, bot, liveChat, persona);
         session.setPersonality(10, "保留我");
         session.appendMessage(10, "user", "内容");
         session.resetContext(10);
-        EXPECT_EQ(session.getUserConfig(10).system_prompt, "保留我");
+        EXPECT_EQ(personaInUse(session, 10), "保留我");
     }
     {
-        UserSessionService restarted(registry, store, bot, liveChat, soulPath);
-        EXPECT_EQ(restarted.getUserConfig(10).system_prompt, "保留我");
+        UserSessionService restarted(registry, store, bot, liveChat, persona);
+        EXPECT_EQ(personaInUse(restarted, 10), "保留我");
     }
 }
 
@@ -825,10 +846,11 @@ TEST(UserSessionWindowTest, SoulFileWithBrokenBytesIsRepaired)
     Live<BotIdentity> bot{BotIdentity{}};
     Live<ChatOptions> liveChat(options);
     const std::string soulPath = temporaryDirectory.path() + "/soul.md";
+    const DefaultPersona persona(soulPath, bot);
     std::ofstream(soulPath) << "人格\xC4\xFF正文";
 
-    UserSessionService session(registry, store, bot, liveChat, soulPath);
-    EXPECT_EQ(session.getUserConfig(10).system_prompt, "人格\xEF\xBF\xBD\xEF\xBF\xBD正文");
+    UserSessionService session(registry, store, bot, liveChat, persona);
+    EXPECT_EQ(personaInUse(session, 10), "人格\xEF\xBF\xBD\xEF\xBF\xBD正文");
 }
 
 TEST(UserSessionWindowTest, MissingSoulFileFallsBackToBuiltinDefault)
@@ -839,11 +861,11 @@ TEST(UserSessionWindowTest, MissingSoulFileFallsBackToBuiltinDefault)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona(temporaryDirectory.path() + "/no-such-soul.md", bot);
     Live<ChatOptions> liveChat(options);
 
-    UserSessionService session(registry, store, bot, liveChat,
-                               temporaryDirectory.path() + "/no-such-soul.md");
-    EXPECT_EQ(session.getUserConfig(10).system_prompt,
+    UserSessionService session(registry, store, bot, liveChat, persona);
+    EXPECT_EQ(personaInUse(session, 10),
               "你是Klein，部署者的AI助手。");
 }
 
@@ -861,8 +883,9 @@ TEST(UserSessionLiveConfigTest, NextRequestUsesReloadedSamplingAndSurvival)
     options.presencePenalty = 0.2;
     options.messageSurvivalSeconds = 3600;
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
 
     // 两分钟前的一条（冷启动读回）+ 刚说的一条
     store.append(10, "user", "两分钟前的话", std::time(nullptr) - 120);
@@ -907,8 +930,9 @@ TEST(UserSessionLiveConfigTest, UsersWithoutManualChoiceFollowTheDefaultModel)
     ChatOptions options;
     options.defaultModel = "old-default";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
 
     session.ensureUserExists(10);           // 老用户：改默认模型之前就已存在
     session.switchModel(20, "manual-pick"); // 手动选过
@@ -944,8 +968,9 @@ TEST(UserSessionLiveConfigTest, UnregisteredDefaultModelKeepsTheExistingErrorPat
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
     session.switchModel(20, "test-model");
     ASSERT_TRUE(session.buildChatRequest(10).has_value());
 
@@ -977,8 +1002,9 @@ TEST(UserSessionLiveConfigTest, ManualModelDeletedFromRegistryFallsBackToDefault
     ChatOptions options;
     options.defaultModel = "default-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
 
     session.switchModel(20, "manual-pick");
     EXPECT_EQ(session.getModelName(20), "manual-pick");
@@ -1008,8 +1034,9 @@ TEST(ResetCommandsIntegrationTest, MapsTriggersToLightAndHeavyResets)
     ChatOptions options;
     options.defaultModel = "test-model";
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona("source/soul.md", bot);
     Live<ChatOptions> liveChat(options);
-    UserSessionService session(registry, store, bot, liveChat);
+    UserSessionService session(registry, store, bot, liveChat, persona);
 
     ResetChatCommand light(session);
     ResetContextCommand heavy(session);

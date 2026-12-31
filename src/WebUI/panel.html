@@ -3326,6 +3326,36 @@
       }
     }
 
+    /* ---------- default persona ---------- */
+
+    /* 正文是一整篇文字，不走“左名称右控件”两列 */
+    #personaView .row {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: var(--sp-2);
+    }
+
+    #personaView .row-control {
+      grid-area: auto;
+      max-width: none;
+    }
+
+    #personaText {
+      min-height: 240px;
+      height: min(52vh, 640px);
+    }
+
+    #personaInfo {
+      margin-bottom: 14px;
+    }
+
+    #personaSize {
+      font-variant-numeric: tabular-nums;
+    }
+
+    #personaSize.is-over {
+      color: var(--danger);
+    }
+
     /* ---------- banner / notes / empty ---------- */
 
     #banner {
@@ -3904,6 +3934,27 @@
           <p class="note" id="registryInfo">正在读取模型注册表……</p>
           <div id="providers"></div>
         </section>
+        <section id="personaView" class="view" hidden>
+          <header class="page-head">
+            <div class="page-head-main">
+              <div class="page-meta" id="personaMeta">人格文件</div>
+              <h1 class="page-title" tabindex="-1">默认人格</h1>
+              <p class="page-hint">没用 <code class="mono">#设置人格</code> 设过个人人格的人都用这一份，保存后从下一句话起用新的，聊天记录不清。群聊判定读的也是这个文件。</p>
+            </div>
+          </header>
+          <p class="note" id="personaInfo" hidden>人格文件不存在或是空的，现在用的是下面这句内置默认。保存后会写进文件。</p>
+          <div class="card">
+            <div class="row" data-field="personaText">
+              <div class="row-label">
+                <label for="personaText"><span class="dirty-dot" aria-hidden="true"></span><span>人格正文</span></label>
+              </div>
+              <div class="row-control">
+                <textarea id="personaText" spellcheck="false" aria-describedby="personaSize" readonly></textarea>
+                <p id="personaSize" class="row-hint">正在读取……</p>
+              </div>
+            </div>
+          </div>
+        </section>
         <section id="botInfoView" class="view" hidden>
           <header class="page-head">
             <div class="page-head-main">
@@ -4021,6 +4072,7 @@
     const PERCEPTION_KEY = "__perception__";
     const BOTINFO_KEY = "__botinfo__";
     const USAGE_KEY = "__usage__";
+    const PERSONA_KEY = "__persona__";
     let activePane = "";
     let modelsLoaded = false;
     let loadedSchemaVersion; // 原样保留的 schema_version：面板不提供编辑，保存时写回原值
@@ -4822,9 +4874,9 @@
       return item;
     }
 
-    // 模块编号：概况 S、配置文件 M、模型注册表 R，各组从 01 起按导航顺序编号；
+    // 模块编号：概况 S、配置文件 M、人格 P、模型注册表 R，各组从 01 起按导航顺序编号；
     // 同一个编号出现在导航、页头与窄屏的分区条上（纯装饰，aria-hidden / CSS 生成内容）
-    const NAV_CODE_PREFIX = { overview: "S", config: "M", registry: "R" };
+    const NAV_CODE_PREFIX = { overview: "S", config: "M", persona: "P", registry: "R" };
     function stampCodes() {
       for (const group of document.querySelectorAll("#sideNav .nav-group")) {
         const id = (group.getAttribute("aria-labelledby") || "").replace("nav-group-", "");
@@ -4906,7 +4958,19 @@
       if (key === PERCEPTION_KEY) return $("perceptionView");
       if (key === BOTINFO_KEY) return $("botInfoView");
       if (key === USAGE_KEY) return $("usageView");
+      if (key === PERSONA_KEY) return $("personaView");
       return document.querySelector('#panes .pane[data-key="' + CSS.escape(key) + '"]');
+    }
+
+    // 不随配置文件一起保存、但也用底部保存栏的页面
+    function savesOnItsOwn(key) {
+      return key === MODELS_KEY || key === PERSONA_KEY;
+    }
+
+    function saveButtonText() {
+      if (activePane === MODELS_KEY) return "保存模型注册表";
+      if (activePane === PERSONA_KEY) return "保存默认人格";
+      return "保存配置";
     }
 
     function selectPane(key, options) {
@@ -4930,16 +4994,18 @@
       $("perceptionView").hidden = key !== PERCEPTION_KEY;
       $("botInfoView").hidden = key !== BOTINFO_KEY;
       $("usageView").hidden = key !== USAGE_KEY;
+      $("personaView").hidden = key !== PERSONA_KEY;
       hideUsageTip();
       // 基础信息与缓存命中率只读、群聊设置即时写入：这几页没有保存栏；配置还没读到时配置页也没有可保存的内容
       $("saveBar").hidden = key === PERCEPTION_KEY || key === BOTINFO_KEY || key === USAGE_KEY ||
-        (key !== MODELS_KEY && !configRendered());
-      if (!saving) setButtonText($("save"), key === MODELS_KEY ? "保存模型注册表" : "保存配置");
+        (!savesOnItsOwn(key) && !configRendered());
+      if (!saving) setButtonText($("save"), saveButtonText());
       $("navToggleLabel").textContent = currentLabel ? "分区：" + currentLabel : "分区";
       const currentItem = document.querySelector('#sideNav .nav-item[aria-current="page"]');
       $("navToggleLabel").dataset.code = currentItem && currentItem.dataset.code ? currentItem.dataset.code : "";
       updateSaveStatus();
       if (key === MODELS_KEY && !modelsLoaded) loadModels();
+      if (key === PERSONA_KEY && !personaLoaded) loadPersona();
       if (key === PERCEPTION_KEY) loadPerception();
       if (key === BOTINFO_KEY) loadBotInfo();
       if (key === USAGE_KEY) loadUsage();
@@ -4983,7 +5049,7 @@
     }
 
     // 保存栏左侧的状态文字：本次会话里最近一次保存的结果
-    const lastSaveNote = { config: "", registry: "" };
+    const lastSaveNote = { config: "", registry: "", persona: "" };
 
     function timeStamp() {
       const now = new Date();
@@ -6330,7 +6396,9 @@
         if (!perceptionNavInserted) configGroup.appendChild(perceptionNavItem());
         const registryGroup = navGroup("registry", "模型注册表", "单独保存");
         registryGroup.appendChild(navItem({ key: MODELS_KEY, label: "模型供应商" }));
-        nav.append(overview, configGroup, registryGroup);
+        const personaGroup = navGroup("persona", "人格", "单独保存");
+        personaGroup.appendChild(navItem({ key: PERSONA_KEY, label: "默认人格" }));
+        nav.append(overview, configGroup, personaGroup, registryGroup);
         stampCodes();
         if (loadedSchemaVersion !== undefined) {
           const foot = document.createElement("p");
@@ -6343,7 +6411,7 @@
         snapshotConfigBaseline();
         // 导航里基础信息的连接状态异步刷新，不阻塞配置面板渲染
         refreshBotInfoNav();
-        const known = activePane === MODELS_KEY || activePane === PERCEPTION_KEY ||
+        const known = savesOnItsOwn(activePane) || activePane === PERCEPTION_KEY ||
           activePane === BOTINFO_KEY || activePane === USAGE_KEY || viewFor(activePane || "-") !== null;
         selectPane(known && activePane ? activePane : (firstKey || MODELS_KEY));
         renderBanner();
@@ -6366,7 +6434,7 @@
         return;
       }
       viewState(panes, text, { detail: detail, retry: loadConfig });
-      if (activePane !== MODELS_KEY) $("saveBar").hidden = true;
+      if (!savesOnItsOwn(activePane)) $("saveBar").hidden = true;
       const nav = $("sideNav");
       if (nav.querySelector(".nav-item") === null) {
         const note = document.createElement("p");
@@ -7223,6 +7291,94 @@
       }
     }
 
+    /* ---------- 默认人格视图 ---------- */
+
+    let personaLoaded = false;
+    let personaMaxBytes = 0;
+
+    // 首尾空白保存时会去掉，不计入
+    function personaBytes() {
+      const text = $("personaText").value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "");
+      return new TextEncoder().encode(text).length;
+    }
+
+    function updatePersonaSize() {
+      const bytes = personaBytes();
+      const over = bytes - personaMaxBytes;
+      const size = $("personaSize");
+      size.textContent = bytes.toLocaleString("en-US") + " / " + personaMaxBytes.toLocaleString("en-US") + " 字节" +
+        (over > 0 ? "，超出 " + over.toLocaleString("en-US") + " 字节，缩短后才能保存" : "");
+      size.classList.toggle("is-over", over > 0);
+    }
+
+    function showPersonaError(message) {
+      addDiagnostic({ scope: "persona", pane: PERSONA_KEY, path: $("personaMeta").dataset.path, label: "人格正文",
+        message: message, target: $("personaText") });
+      renderBanner();
+      updateDirtyUI();
+    }
+
+    async function loadPersona() {
+      const text = $("personaText");
+      text.readOnly = true; // 读取期间打的字会被读回来的内容盖掉
+      try {
+        const response = await request("/api/persona", { method: "GET" });
+        if (!response.ok) { setBannerNotice("读取默认人格失败（HTTP " + response.status + "）。可稍后重试。"); return; }
+        const body = await response.json();
+        clearDiagnostics("persona");
+        $("personaMeta").dataset.path = body.path;
+        setMetaText($("personaMeta"), "人格文件 / " + body.path);
+        $("personaInfo").hidden = body.source === "file";
+        text.value = body.text;
+        text.dataset.initial = text.value; // 文本框会统一换行符，按它给出的值比较
+        personaMaxBytes = body.max_bytes;
+        personaLoaded = true;
+        updatePersonaSize();
+        refreshDirtyState();
+      } catch (error) {
+        if (error.message !== "unauthorized") setBannerNotice(CONNECTION_ERROR_TEXT, error.message);
+      } finally {
+        text.readOnly = !personaLoaded;
+        if (!personaLoaded) $("personaSize").textContent = "没有读到，点“重新读取”再试。";
+      }
+    }
+
+    async function savePersona() {
+      if (saving || !personaLoaded) return;
+      clearDiagnostics("persona");
+      setBannerNotice(null);
+      if (personaBytes() > personaMaxBytes) {
+        showPersonaError("超过 " + personaMaxBytes.toLocaleString("en-US") + " 字节，请缩短后再保存。");
+        return;
+      }
+      const text = $("personaText");
+      text.readOnly = true;
+      setSaving(true);
+      try {
+        const response = await request("/api/persona", { method: "POST", body: JSON.stringify({ text: text.value }) });
+        const body = await response.json().catch(() => ({}));
+        if (response.status === 422) {
+          showPersonaError(body.error || "内容不合要求。");
+          return;
+        }
+        if (!response.ok) {
+          setBannerNotice("默认人格未保存（HTTP " + response.status + "）。可稍后重试。", body.error || "");
+          return;
+        }
+        text.dataset.initial = text.value;
+        await loadPersona();
+        lastSaveNote.persona = timeStamp() + " 已保存，从下一句话起用新的。";
+        updateSaveStatus();
+        showToast("已保存", "没设过个人人格的人从下一句话起用新的。聊天记录没有动。", false);
+      } catch (error) {
+        if (error.message !== "unauthorized")
+          setBannerNotice("默认人格未保存：" + CONNECTION_ERROR_TEXT, error.message);
+      } finally {
+        text.readOnly = false;
+        setSaving(false);
+      }
+    }
+
     /* ---------- 未保存改动 ---------- */
 
     let configBaseline = {};            // 展示分区 key → 渲染完成时的收集结果（JSON）
@@ -7230,6 +7386,7 @@
     let registryOriginalCount = 0;
     let configDirty = new Map();        // 展示分区 key → 改动处数
     let registryDirty = 0;
+    let personaDirty = 0;               // 整篇算 1 处
     let dirtyTimer = 0;
 
     // 控件的可比较值：密钥只看有没有输入，JSON 按解析后的值，其余按收集结果
@@ -7262,6 +7419,10 @@
       return total;
     }
 
+    function unsavedTotal() {
+      return configDirtyTotal() + registryDirty + personaDirty;
+    }
+
     function scheduleDirtyCheck() {
       clearTimeout(dirtyTimer);
       dirtyTimer = setTimeout(refreshDirtyState, 150);
@@ -7291,6 +7452,9 @@
       }
       configDirty = counts;
       registryDirty = computeRegistryDirty();
+      const persona = $("personaText");
+      personaDirty = personaLoaded && persona.value !== persona.dataset.initial ? 1 : 0;
+      persona.closest(".row").classList.toggle("is-dirty", personaDirty > 0);
       updateDirtyUI();
     }
 
@@ -7328,7 +7492,8 @@
         if (item.pane) errorCounts.set(item.pane, (errorCounts.get(item.pane) || 0) + 1);
       for (const item of document.querySelectorAll("#sideNav .nav-item")) {
         const key = item.dataset.key;
-        const dirty = key === MODELS_KEY ? registryDirty : (configDirty.get(key) || 0);
+        const dirty = key === MODELS_KEY ? registryDirty
+          : key === PERSONA_KEY ? personaDirty : (configDirty.get(key) || 0);
         const errors = errorCounts.get(key) || 0;
         const marks = item.querySelector(".nav-marks");
         if (!marks) continue;
@@ -7365,7 +7530,7 @@
         marks.textContent = parts.join(" · ");
         marks.classList.toggle("has-errors", errors > 0);
       }
-      const total = configDirtyTotal() + registryDirty;
+      const total = unsavedTotal();
       $("navToggleCount").textContent = total > 0 ? total + " 处未保存" : "";
       updateSaveStatus();
     }
@@ -7376,6 +7541,11 @@
         status.textContent = registryDirty > 0 ? registryDirty + " 处未保存的改动"
           : (lastSaveNote.registry || "没有未保存的改动");
         status.classList.toggle("is-dirty", registryDirty > 0);
+        return;
+      }
+      if (activePane === PERSONA_KEY) {
+        status.textContent = personaDirty > 0 ? "有未保存的改动" : (lastSaveNote.persona || "没有未保存的改动");
+        status.classList.toggle("is-dirty", personaDirty > 0);
         return;
       }
       const total = configDirtyTotal();
@@ -7390,7 +7560,7 @@
 
     /* ---------- 校验与定位 ---------- */
 
-    // 每条：{scope: "config" | "registry" | "perception", pane, path, label, message, target, cardLevel}
+    // 每条：{scope: "config" | "registry" | "persona" | "perception", pane, path, label, message, target, cardLevel}
     let diagnosticsList = [];
     // 与字段无关的失败（HTTP 错误、连不上）：{text, detail}
     let bannerNotice = null;
@@ -7647,7 +7817,7 @@
       const button = $("save");
       button.disabled = on;
       if (on) button.setAttribute("aria-busy", "true"); else button.removeAttribute("aria-busy");
-      setButtonText(button, on ? "正在保存……" : (activePane === MODELS_KEY ? "保存模型注册表" : "保存配置"));
+      setButtonText(button, on ? "正在保存……" : saveButtonText());
     }
 
     // 通用确认框：返回 Promise<boolean>；默认焦点在“取消”上
@@ -7669,18 +7839,26 @@
 
     /* ---------- 入口 ---------- */
 
-    $("save").addEventListener("click", () => activePane === MODELS_KEY ? saveModels() : saveConfig());
+    $("save").addEventListener("click", () => {
+      if (activePane === MODELS_KEY) saveModels();
+      else if (activePane === PERSONA_KEY) savePersona();
+      else saveConfig();
+    });
     $("reload").addEventListener("click", async () => {
       const registry = activePane === MODELS_KEY;
+      const persona = activePane === PERSONA_KEY;
       refreshDirtyState();
-      const count = registry ? registryDirty : configDirtyTotal();
+      const count = registry ? registryDirty : persona ? personaDirty : configDirtyTotal();
       if (count > 0 && !await confirmDialog({
         title: "放弃 " + count + " 处未保存的改动并重新读取？",
         body: registry ? "重新读取会用文件里的模型注册表替换这一页上的修改。"
+          : persona ? "重新读取会用人格文件的内容替换这一页上的修改。"
           : "重新读取会用 .config.json 的内容替换各配置分区里的修改。",
         confirmText: "放弃并重新读取", danger: true
       })) return;
-      if (registry) loadModels(); else loadConfig();
+      if (registry) loadModels();
+      else if (persona) loadPersona();
+      else loadConfig();
     });
     $("botInfoRefresh").addEventListener("click", () => loadBotInfo());
     $("perceptionRefresh").addEventListener("click", () => loadPerception());
@@ -7700,7 +7878,7 @@
     $("addProvider").addEventListener("click", addProviderAndFocus);
     $("logout").addEventListener("click", async () => {
       refreshDirtyState();
-      const count = configDirtyTotal() + registryDirty;
+      const count = unsavedTotal();
       if (count > 0 && !await confirmDialog({
         title: "清除本地令牌？",
         body: "还有 " + count + " 处未保存的改动。清除后需要重新输入令牌，页面上的改动不会保留。",
@@ -7716,16 +7894,17 @@
     function onEdit(event) {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (!target.closest("#panes, #providers, #perceptionBody")) return;
+      if (!target.closest("#panes, #providers, #personaView, #perceptionBody")) return;
       if (target.closest(".model-pick")) return;   // 勾选浮层里的搜索框不是字段
       resolveDiagnosticsAt(target);
       scheduleDirtyCheck();
     }
+    $("personaText").addEventListener("input", updatePersonaSize);
     document.addEventListener("input", onEdit, true);
     document.addEventListener("change", onEdit, true);
     window.addEventListener("beforeunload", (event) => {
       refreshDirtyState();
-      if (configDirtyTotal() + registryDirty === 0) return;
+      if (unsavedTotal() === 0) return;
       event.preventDefault();
       event.returnValue = "";
     });

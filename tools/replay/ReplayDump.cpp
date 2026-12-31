@@ -126,7 +126,8 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
     ChatOptions chatOptions;
     chatOptions.defaultModel = "replay-model";
     const Live<ChatOptions> liveChat{chatOptions};
-    UserSessionService sessions(registry, conversations, identity, liveChat, soulPath);
+    const DefaultPersona defaultPersona(soulPath, identity);
+    UserSessionService sessions(registry, conversations, identity, liveChat, defaultPersona);
     const Live<WebSearchOptions> webSearchOptions{WebSearchOptions{true}};
     const Live<WebFetchOptions> webFetchOptions{WebFetchOptions{true}};
     OfflineSearchProvider webSearchProvider;

@@ -293,12 +293,12 @@ TEST(UnreadConversationTest, AnUnreadPersonaIsNotReplaced)
         const Unreadable broken(dbPath, "user_persona", "prompt");
         EXPECT_FALSE(chat.bot.store.loadPersona(kUser));
         chat.bot.session.resetContext(kUser);
-        EXPECT_EQ(chat.bot.session.getUserConfig(kUser).system_prompt, "说话像船长");
+        EXPECT_EQ(chat.bot.session.getUserConfig(kUser).custom_persona, "说话像船长");
         Chat restarted(directory);
-        EXPECT_NE(restarted.bot.session.getUserConfig(kUser).system_prompt, "说话像船长");
+        EXPECT_EQ(restarted.bot.session.getUserConfig(kUser).custom_persona, "") << "空 = 先用默认的";
     }
     Chat recovered(directory);
-    EXPECT_EQ(recovered.bot.session.getUserConfig(kUser).system_prompt, "说话像船长");
+    EXPECT_EQ(recovered.bot.session.getUserConfig(kUser).custom_persona, "说话像船长");
 }
 
 // ---------- 召回 ----------

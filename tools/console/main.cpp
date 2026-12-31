@@ -155,8 +155,8 @@ int main(int argc, char **argv)
     const ModelRegistry models((deployment / kModelRegistryPath).string());
     Dock dock(live.dock, &running);
     ConversationStore conversations(database.string());
-    UserSessionService sessions(models, conversations, live.bot, live.chat,
-                                (deployment / "source/soul.md").string());
+    const DefaultPersona defaultPersona((deployment / "source/soul.md").string(), live.bot);
+    UserSessionService sessions(models, conversations, live.bot, live.chat, defaultPersona);
     MemoryService memory(database.string(), conversations, dock, models, live.memory);
     sessions.setMemoryService(&memory);
 

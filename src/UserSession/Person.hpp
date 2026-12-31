@@ -28,8 +28,9 @@ struct Person
     // 启动后第一次用到时没能把之前的对话读回来，user_chatHistory 从空开始；它们还在库里
     bool history_unread = false;
 
-    // 会话设定
-    std::string system_prompt;
+    // 这个人自己设的人格（#设置人格）；空 = 没设过，跟随默认人格（DefaultPersona）。
+    // 实际用哪份在装配请求时才定，所以改了默认人格，已经聊过的人下一次请求就用新的
+    std::string custom_persona;
 
     // 用户手动选的模型（#切换模型）；空 = 没选过，跟随当前默认模型 chat.default_model
     // （用户定规 2026-11-15：默认模型改了老用户跟）。实际用哪个模型一律经

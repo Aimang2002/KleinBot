@@ -3,6 +3,8 @@
 #include "utils/FsUtil.h"
 
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 
 namespace
@@ -56,4 +58,27 @@ TEST(FsUtilTest, ExistingParentDirectoryIsKeptIntact)
     std::filesystem::create_directories(nested);
     utils::ensureParentDirectories(nested + "/db.sqlite");
     EXPECT_TRUE(std::filesystem::is_directory(nested));
+}
+
+TEST(FsUtilTest, AtomicWriteReplacesTheWholeFileAndLeavesNothingElse)
+{
+    TemporaryDirectory directory;
+    const std::string path = directory.path() + "/fresh/note.txt";
+    EXPECT_FALSE(utils::writeFileAtomically(path, "很长的旧内容"));
+    EXPECT_FALSE(utils::writeFileAtomically(path, "新"));
+    std::ostringstream content;
+    content << std::ifstream(path).rdbuf();
+    EXPECT_EQ(content.str(), "新");
+    const std::filesystem::directory_iterator files(directory.path() + "/fresh");
+    EXPECT_EQ(std::distance(begin(files), end(files)), 1);
+}
+
+TEST(FsUtilTest, AtomicWriteSaysWhichFileFailed)
+{
+    TemporaryDirectory directory;
+    std::ofstream(directory.path() + "/file") << "x";
+    const auto error = utils::writeFileAtomically(directory.path() + "/file/note.txt", "新");
+    ASSERT_TRUE(error);
+    EXPECT_NE(error->path.find("/file/note.txt"), std::string::npos);
+    EXPECT_FALSE(error->reason.empty());
 }

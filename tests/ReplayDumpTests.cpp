@@ -587,7 +587,8 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
     ChatOptions chatOptions;
     chatOptions.defaultModel = "test-model";
     const Live<ChatOptions> liveChat{chatOptions};
-    UserSessionService sessions(registry, conversations, identity, liveChat, directory.path() + "/soul.md", clock);
+    const DefaultPersona defaultPersona(directory.path() + "/soul.md", identity);
+    UserSessionService sessions(registry, conversations, identity, liveChat, defaultPersona, clock);
     ToolRegistry tools;
     tools.registerTool(std::make_unique<RecallConversationTool>(memory));
     ChatService chat(dock, sessions, registry, tools, memory, liveChat, replay::kSceneManager, clock);

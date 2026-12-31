@@ -14,6 +14,7 @@ using json = nlohmann::json;
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupListService.h"
 #include "Persistence/ModelUsageStore.h"
+#include "UserSession/DefaultPersona.h"
 #include "WebUI/ConfigPanelServer.h"
 #include "Version/VersionInfo.h"
 #include "utils/LocalDate.h"
@@ -110,13 +111,14 @@ protected:
         store = std::make_unique<ConfigSnapshotStore>(configPath.string(), initial.config);
         live = std::make_unique<LiveSettings>(store->current()->runtime);
         reloader = std::make_unique<ConfigReloader>(*store, *live);
+        persona = std::make_unique<DefaultPersona>("source/soul.md", live->bot);
 
         settings.accessToken = "panel-token";
         settings.bind = "127.0.0.1";
         settings.port = 0;
 
         server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader,
-                                                *registry, groupsService);
+                                                *registry, *persona, groupsService);
         port = server->bind_to_any_port("127.0.0.1");
         ASSERT_GT(port, 0);
         serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
@@ -126,6 +128,7 @@ protected:
     std::unique_ptr<ConfigSnapshotStore> store;
     std::unique_ptr<LiveSettings> live;
     std::unique_ptr<ConfigReloader> reloader;
+    std::unique_ptr<DefaultPersona> persona;
 
     void TearDown() override
     {
@@ -704,7 +707,7 @@ TEST_F(PanelServerFixture, PostConfigReloadsThroughInjectedReloader)
     server->stop();
     serverThread->join();
     server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, applying,
-                                            *registry, groupsService);
+                                            *registry, *persona, groupsService);
     port = server->bind_to_any_port("127.0.0.1");
     serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
 
@@ -1462,7 +1465,7 @@ TEST_F(PanelServerFixture, GetGroupsReturnsInjectedServiceSnapshot)
     server->stop();
     serverThread->join();
     server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader,
-                                            *registry, groupsService);
+                                            *registry, *persona, groupsService);
     port = server->bind_to_any_port("127.0.0.1");
     serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
 
@@ -1506,7 +1509,7 @@ TEST_F(PanelServerFixture, GetBotInfoReturnsVersionAndLoginInfo)
     server->stop();
     serverThread->join();
     server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader,
-                                            *registry, groupsService, &api);
+                                            *registry, *persona, groupsService, &api);
     port = server->bind_to_any_port("127.0.0.1");
     serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
 
@@ -1564,7 +1567,7 @@ TEST_F(PanelServerFixture, PerceptionEndpointsToggleStateImmediately)
     server->stop();
     serverThread->join();
     server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader,
-                                            *registry, groupsService);
+                                            *registry, *persona, groupsService);
     port = server->bind_to_any_port("127.0.0.1");
     serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
 
@@ -1652,6 +1655,121 @@ TEST_F(PanelServerFixture, PerceptionEndpointsWithoutServiceFailSafely)
     }
 }
 
+// ---------- 默认人格 ----------
+
+namespace
+{
+std::string contentOf(const std::filesystem::path &path)
+{
+    std::ifstream input(path, std::ios::binary);
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+}
+
+class PanelPersonaTest : public PanelServerFixture
+{
+protected:
+    json get()
+    {
+        httplib::Client client("127.0.0.1", port);
+        const auto result = client.Get("/api/persona", authHeaders());
+        return result && result->status == 200 ? json::parse(result->body) : json::object();
+    }
+    // 返回状态码；没保存成时 error 是给人看的那句话
+    int post(const std::string &body)
+    {
+        httplib::Client client("127.0.0.1", port);
+        const auto result = client.Post("/api/persona", authHeaders(), body, "application/json");
+        if (!result)
+            return 0;
+        error = json::parse(result->body).value("error", "");
+        return result->status;
+    }
+    int save(const std::string &text) { return post(json({{"text", text}}).dump()); }
+
+    std::filesystem::path soulPath() const { return dir / "source" / "soul.md"; }
+    std::string error;
+};
+}
+
+TEST_F(PanelPersonaTest, RequiresTheSameTokenAsOtherEndpoints)
+{
+    ASSERT_EQ(save("你是小满。"), 200);
+    httplib::Client client("127.0.0.1", port);
+    for (const httplib::Headers &headers : {httplib::Headers{}, authHeaders("wrong-token")})
+    {
+        const auto read = client.Get("/api/persona", headers);
+        ASSERT_TRUE(read);
+        EXPECT_EQ(read->status, 401);
+        EXPECT_EQ(read->body.find("小满"), std::string::npos);
+        const auto written = client.Post("/api/persona", headers, R"({"text":"换掉"})", "application/json");
+        ASSERT_TRUE(written);
+        EXPECT_EQ(written->status, 401);
+    }
+    EXPECT_EQ(contentOf(soulPath()), "你是小满。");
+}
+
+TEST_F(PanelPersonaTest, SavedTextIsWhatTheNextReadReturns)
+{
+    const json before = get();
+    EXPECT_EQ(before["source"], "builtin");
+    EXPECT_EQ(before["text"], "你是Klein，部署者的AI助手。");
+    EXPECT_EQ(before["max_bytes"], 16384);
+
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    const int status = save("  你是小满。\n话不多。\n\n");
+    const json after = get();
+    const std::string output =
+        testing::internal::GetCapturedStdout() + testing::internal::GetCapturedStderr();
+    EXPECT_EQ(status, 200);
+    EXPECT_EQ(after["source"], "file");
+    EXPECT_EQ(after["text"], "你是小满。\n话不多。");
+    EXPECT_NE(output.find("默认人格已更新：28 字节"), std::string::npos) << output;
+    EXPECT_EQ(output.find("小满"), std::string::npos) << "日志里不能有人格原文";
+    // 只留人格文件本身：没有备份，也没有剩下的临时文件
+    for (const auto &entry : std::filesystem::directory_iterator(dir / "source"))
+        EXPECT_TRUE(entry.path().filename() == "soul.md" || entry.is_directory()) << entry.path();
+}
+
+TEST_F(PanelPersonaTest, RejectedTextLeavesTheFileAlone)
+{
+    ASSERT_EQ(save("原来的"), 200);
+    EXPECT_EQ(save(" \n\t "), 422);
+    EXPECT_NE(error.find("不能为空"), std::string::npos) << error;
+    EXPECT_EQ(save(std::string(16385, 'a')), 422);
+    EXPECT_NE(error.find("最多 16384 字节"), std::string::npos) << error;
+    EXPECT_EQ(post("{\"text\":\"\xC4\xFF\"}"), 400);
+    EXPECT_NE(error.find("UTF-8"), std::string::npos) << error;
+    for (const char *body : {R"({"text":1})", "{}", "[]", "不是 JSON"})
+    {
+        EXPECT_EQ(post(body), 400) << body;
+        EXPECT_FALSE(error.empty()) << body;
+    }
+    EXPECT_EQ(contentOf(soulPath()), "原来的");
+    EXPECT_EQ(save(std::string(16384, 'a')), 200) << "正好到上限可以保存";
+}
+
+TEST_F(PanelPersonaTest, WriteFailureIsReported)
+{
+    // 上级“目录”其实是个文件：建不了目录也写不了临时文件，用什么账号跑都一样
+    std::ofstream(dir / "blocked") << "x";
+    DefaultPersona unwritable((dir / "blocked" / "soul.md").string(), live->bot);
+    server->stop();
+    serverThread->join();
+    server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader, *registry, unwritable);
+    port = server->bind_to_any_port("127.0.0.1");
+    serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
+
+    EXPECT_EQ(save("你是小满。"), 500);
+    EXPECT_NE(error.find("没有写进文件"), std::string::npos) << error;
+    EXPECT_EQ(get()["source"], "builtin");
+    server->stop();
+    serverThread->join();
+    serverThread.reset();
+}
+
 namespace
 {
 class PanelUsageTest : public PanelServerFixture
@@ -1675,7 +1793,7 @@ protected:
     {
         server->stop();
         serverThread->join();
-        server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader, *registry,
+        server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader, *registry, *persona,
                                                 nullptr, nullptr, usageStore);
         port = server->bind_to_any_port("127.0.0.1");
         serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });

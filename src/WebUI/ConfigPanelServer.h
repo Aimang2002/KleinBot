@@ -16,6 +16,7 @@ namespace httplib
 class Server;
 }
 
+class DefaultPersona;
 class ModelRegistry;
 class GroupListService;
 class OneBotApiChannel;
@@ -29,6 +30,7 @@ public:
     // （与 #刷新配置文件 同一个入口，ADR-023）；GET /api/config/effects 按产品规则表
     // 返回每个键的生效方式，面板的字段说明由它推出；
     // models 用于模型注册表保存后的进程内热重载；
+    // defaultPersona：GET/POST /api/persona 查看与保存默认人格，和会话用的是同一个对象；
     // groups 可空：注入时提供 GET /api/groups 群列表选择器数据（T7c）；
     // apiChannel 可空：注入时提供 GET /api/botinfo 的协议端登录信息查询；
     // usage 可空：注入时提供 GET /api/usage 的私聊、群聊缓存命中（只有每天的合计，不含会话标识）
@@ -37,6 +39,7 @@ public:
                                                         const ConfigSnapshotStore &store,
                                                         ConfigReloader &reloader,
                                                         ModelRegistry &models,
+                                                        DefaultPersona &defaultPersona,
                                                         GroupListService *groups = nullptr,
                                                         OneBotApiChannel *apiChannel = nullptr,
                                                         ModelUsageStore *usage = nullptr);
@@ -44,7 +47,7 @@ public:
     // main 侧线程入口；监听失败或中途抛异常都是等 10 秒重开，running 置假后退出
     static void run(WebUiSettings settings, std::string configPath,
                     const ConfigSnapshotStore &store, ConfigReloader &reloader,
-                    ModelRegistry &models, GroupListService *groups,
+                    ModelRegistry &models, DefaultPersona &defaultPersona, GroupListService *groups,
                     const std::atomic<bool> &running, OneBotApiChannel *apiChannel = nullptr,
                     ModelUsageStore *usage = nullptr);
 

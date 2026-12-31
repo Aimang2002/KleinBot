@@ -3,13 +3,10 @@
 #include "../Persistence/ConversationStore.h"
 #include "../Memory/MemoryService.h"
 #include "../Asset/ImageAssetStore.h"
-#include "../utils/Encoding.h"
 #include "../utils/TextTokenize.h"
 #include "../utils/Utils.hpp"
 
 #include <algorithm>
-#include <fstream>
-#include <sstream>
 #include <string>
 
 namespace
@@ -32,21 +29,12 @@ const char *const kServiceContractFrame =
 
 }
 
-namespace
-{
-// soul.md 缺失或为空时的内置默认人格（名字取本次操作的快照）
-std::string defaultPersonality(const BotIdentity &bot)
-{
-    return "你是" + bot.name + "，部署者的AI助手。";
-}
-}
-
 UserSessionService::UserSessionService(const ModelRegistry &mr, ConversationStore &store,
                                        const Live<BotIdentity> &bot, const Live<ChatOptions> &chat,
-                                       const std::string &soulFile, WallClock clock)
+                                       const DefaultPersona &persona, WallClock clock)
     : user_messages(std::make_unique<std::unordered_map<uint64_t, Person>>()),
       registry(mr), botIdentity(bot), chatOptions(chat),
-      soul_file(soulFile), store(store), clock(orSystemClock(std::move(clock)))
+      defaultPersona(persona), store(store), clock(orSystemClock(std::move(clock)))
 {
 }
 
@@ -62,47 +50,23 @@ void UserSessionService::setImageAssetStore(ImageAssetStore *store)
     this->imageAssetStore = store;
 }
 
-Person UserSessionService::createDefaultPerson(const uint64_t user_id, const BotIdentity &bot)
+Person UserSessionService::createDefaultPerson(const uint64_t user_id)
 {
     Person person;
-    // 优先恢复持久化的人格（#设置人格），没有记录或没读成再回退 soul.md 默认人格；库里那份不动
-    person.system_prompt = this->store.loadPersona(user_id).value_or("");
-    if (person.system_prompt.empty())
-        person.system_prompt = this->loadSoulFallback(bot);
+    // 恢复这个人自己设的人格（#设置人格）。没设过、或没读成，都是空 = 跟随默认人格；库里那份不动
+    person.custom_persona = this->store.loadPersona(user_id).value_or("");
     // 模型不在这里复制：current_model 留空 = 跟随默认模型，见 resolveModelName
 
     return person;
 }
 
-std::string UserSessionService::loadSoulFallback(const BotIdentity &bot) const
-{
-    std::ifstream input(this->soul_file);
-    if (!input.is_open())
-    {
-        LOG_WARNING("默认人格文件缺失：" + this->soul_file + "，使用内置默认人格");
-        return defaultPersonality(bot);
-    }
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    const std::string content = buffer.str();
-    if (!utils::isValidUtf8(content))
-        LOG_WARNING("默认人格文件不是 UTF-8，不合法的字节已换成替换符，请另存为 UTF-8：" + this->soul_file);
-    const std::string soul = utils::trim(utils::toValidUtf8(content));
-    if (soul.empty())
-    {
-        LOG_WARNING("默认人格文件为空：" + this->soul_file + "，使用内置默认人格");
-        return defaultPersonality(bot);
-    }
-    return soul;
-}
-
-void UserSessionService::ensureUserExistsUnlock(const uint64_t user_id, const BotIdentity &bot)
+void UserSessionService::ensureUserExistsUnlock(const uint64_t user_id)
 {
     // 找到用户
     if (user_messages->find(user_id) != user_messages->end())
         return;
 
-    Person p = this->createDefaultPerson(user_id, bot);
+    Person p = this->createDefaultPerson(user_id);
     // 冷启动只读回上下文起点之后的消息：轻重置留下的旧话题行
     // 留在库里供召回，但不再进入内存镜像和模型窗口
     std::optional<std::vector<TimestampedMessage>> history;
@@ -119,16 +83,14 @@ void UserSessionService::ensureUserExistsUnlock(const uint64_t user_id, const Bo
 
 void UserSessionService::ensureUserExists(const uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
 }
 
 bool UserSessionService::hasTalkedBefore(const uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     // 先看内存：没能落库的话只在这里有
     if (!this->user_messages->find(user_id)->second.user_chatHistory.empty())
         return true;
@@ -137,10 +99,9 @@ bool UserSessionService::hasTalkedBefore(const uint64_t user_id)
 
 void UserSessionService::resetChat(const uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
-    // 长期记忆不受重置影响——它以对话轮次为源，与 system_prompt 正交
+    this->ensureUserExistsUnlock(user_id);
+    // 长期记忆不受重置影响——它以对话轮次为源，与人格无关
     this->startNewTopicUnlock(user_id, this->user_messages->find(user_id)->second);
 }
 
@@ -162,9 +123,8 @@ void UserSessionService::startNewTopicUnlock(const uint64_t user_id, Person &per
 
 bool UserSessionService::resetContext(const uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::unique_lock<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     auto user = this->user_messages->find(user_id);
     // 彻底重置会删除之前的所有信息，但不包括人格信息
     user->second.user_chatHistory.clear();
@@ -178,10 +138,10 @@ bool UserSessionService::resetContext(const uint64_t user_id)
         cleared = this->memoryService->clearUser(user_id) && cleared;
     if (this->imageAssetStore != nullptr)
         cleared = this->imageAssetStore->clearUser(user_id) && cleared;
-    // 人格回归手动人格/soul.md 原文；手动人格保留（#设置人格 的明确意志）
+    // 自己设的人格保留（#设置人格 的明确意志），以库里的为准。
     // 没读成就不知道 TA 设没设过：保持现在用的，不换掉 TA 设置的人格
     if (const std::optional<std::string> persona = this->store.loadPersona(user_id))
-        user->second.system_prompt = persona->empty() ? this->loadSoulFallback(*bot) : *persona;
+        user->second.custom_persona = *persona;
     lock.unlock();
     if (this->personForgotten)
         this->personForgotten(user_id);
@@ -207,48 +167,42 @@ std::string UserSessionService::resolveModelNameUnlock(uint64_t user_id, Person 
 std::string UserSessionService::getModelName(uint64_t user_id)
 {
     const Live<ChatOptions>::Snapshot chat = this->chatOptions.get();
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     return resolveModelNameUnlock(user_id, this->user_messages->find(user_id)->second, *chat);
 }
 
 void UserSessionService::setPersonality(const uint64_t user_id, const std::string &Personality)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     auto user = this->user_messages->find(user_id);
-    user->second.system_prompt = Personality;
+    user->second.custom_persona = Personality;
     this->store.savePersona(user_id, Personality);
 }
 
 void UserSessionService::resetPersonality(const uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     auto user = this->user_messages->find(user_id);
     this->store.clearPersona(user_id);
-    // 每次重读 soul.md：管理员改默认人格后，#人格还原 无需重启即可生效
-    user->second.system_prompt = this->loadSoulFallback(*bot);
+    user->second.custom_persona.clear(); // 空 = 跟随默认人格
     // 人格切换即新对话起点，否则旧人格口吻的上下文会压在新人格上
     this->startNewTopicUnlock(user_id, user->second);
 }
 
 void UserSessionService::switchModel(const uint64_t user_id, const std::string &newModel)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     this->user_messages->find(user_id)->second.current_model = newModel;
 }
 
 std::string UserSessionService::removePreviousContext(const uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> lock(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     Person &person = this->user_messages->find(user_id)->second;
     std::vector<TimestampedMessage> &history = person.user_chatHistory;
 
@@ -277,9 +231,8 @@ std::string UserSessionService::removePreviousContext(const uint64_t user_id)
 int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::string &role, const std::string &content,
                                           const std::string &origin)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     const time_t ts = this->clock();
     // 锁内：先改内存，再写库，保证两者一致；行 id 回填镜像，
     // 供 resetChat 计算上下文起点边界
@@ -293,25 +246,22 @@ int64_t UserSessionService::appendMessage(const uint64_t user_id, const std::str
 
 Person UserSessionService::getUserConfig(const uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     return this->user_messages->find(user_id)->second;
 }
 
 void UserSessionService::setContextDigest(uint64_t user_id, const std::string &digest)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     this->user_messages->find(user_id)->second.context_digest = digest;
 }
 
 std::string UserSessionService::getContextDigest(uint64_t user_id)
 {
-    const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(user_id, *bot);
+    this->ensureUserExistsUnlock(user_id);
     return this->user_messages->find(user_id)->second.context_digest;
 }
 
@@ -328,8 +278,10 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const Request
     // 在业务锁外取，活值的锁不与 mutex_message 嵌套
     const Live<ChatOptions>::Snapshot chat = this->chatOptions.get();
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
+    // 默认人格同样每次现取，读文件不占业务锁
+    const std::string followedPersona = this->defaultPersona.read().text;
     std::lock_guard<std::mutex> locker(this->mutex_message);
-    this->ensureUserExistsUnlock(sources.personaOf, *bot);
+    this->ensureUserExistsUnlock(sources.personaOf);
     Person &personaOwner = this->user_messages->find(sources.personaOf)->second;
 
     // 模型查找：手动选的模型已被删掉时先回落默认模型；仍然找不到才返回 nullopt，让上层报错
@@ -349,13 +301,15 @@ std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const Request
     // 采样参数取本次快照：温度/惩罚项是全局口味，重载后下一次请求即对所有用户生效
     // 经历层 E1：计划 v2 生效的群聊轮不追加服务契约（serviceContract=false），由每轮计划取代
     result.request.system_prompt =
-        serviceContract ? personaOwner.system_prompt + kServiceContractFrame : personaOwner.system_prompt;
+        personaOwner.custom_persona.empty() ? followedPersona : personaOwner.custom_persona;
+    if (serviceContract)
+        result.request.system_prompt += kServiceContractFrame;
     result.request.temperature = chat->temperature;
     result.request.frequency_penalty = chat->frequencyPenalty;
     result.request.presence_penalty = chat->presencePenalty;
     if (!sources.historyOf)
         return result;
-    this->ensureUserExistsUnlock(*sources.historyOf, *bot);
+    this->ensureUserExistsUnlock(*sources.historyOf);
     Person &historyOwner = this->user_messages->find(*sources.historyOf)->second;
 
     // ===== 上下文窗口裁切（token 水位 + 滚动摘要，2026-11-08） =====

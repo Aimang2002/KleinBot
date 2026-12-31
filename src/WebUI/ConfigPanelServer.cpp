@@ -13,7 +13,9 @@
 #include "../Perception/GroupListService.h"
 #include "../Persistence/ModelUsageStore.h"
 #include "../Port/UsageLabels.h"
+#include "../UserSession/DefaultPersona.h"
 #include "../Version/VersionInfo.h"
+#include "../utils/Encoding.h"
 #include "../utils/JsonRead.h"
 #include "../utils/LocalDate.h"
 #include "../utils/StepGuard.h"
@@ -467,6 +469,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
                                                                 const ConfigSnapshotStore &store,
                                                                 ConfigReloader &reloader,
                                                                 ModelRegistry &models,
+                                                                DefaultPersona &defaultPersona,
                                                                 GroupListService *groups,
                                                                 OneBotApiChannel *apiChannel,
                                                                 ModelUsageStore *usage)
@@ -686,6 +689,53 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         }
         const json body = {{"first_date", firstDate}, {"last_date", lastDate}, {"days", daily}};
         response.set_content(body.dump(), "application/json");
+    });
+
+    // 默认人格：没自己设过人格的人用的那份。没有文件时 text 是内置的那一句，source 如实写 builtin
+    server->Get("/api/persona", [&defaultPersona](const httplib::Request &, httplib::Response &response) {
+        const DefaultPersona::Current current = defaultPersona.read();
+        response.set_content(json({{"text", current.text},
+                                   {"source", current.builtIn ? "builtin" : "file"},
+                                   {"path", defaultPersona.path()},
+                                   {"max_bytes", DefaultPersona::kMaxBytes}})
+                                 .dump(),
+                             "application/json");
+    });
+
+    // 保存后下一次请求就用新的；不清聊天记录，也不动任何人自己设的人格
+    server->Post("/api/persona", [&defaultPersona](const httplib::Request &request, httplib::Response &response) {
+        const auto reject = [&response](int status, const std::string &message) {
+            response.status = status;
+            response.set_content(json({{"error", message}}).dump(), "application/json");
+        };
+        // 先于 JSON 解析检查：解析器遇到坏字节只会说 JSON 无效，看不出是编码的问题
+        if (!utils::isValidUtf8(request.body))
+        {
+            reject(400, "人格文本不是合法的 UTF-8，没有保存。");
+            return;
+        }
+        json body;
+        try
+        {
+            body = json::parse(request.body);
+        }
+        catch (const std::exception &error)
+        {
+            reject(400, "请求体不是有效 JSON：" + log_text::reasonOf(error));
+            return;
+        }
+        if (!body.is_object() || !body.contains("text") || !body["text"].is_string())
+        {
+            reject(400, "缺少字符串字段 text（人格文本），没有保存。");
+            return;
+        }
+        const DefaultPersona::SaveResult saved = defaultPersona.save(body["text"].get<std::string>());
+        if (saved.status != DefaultPersona::SaveStatus::Saved)
+        {
+            reject(saved.status == DefaultPersona::SaveStatus::Rejected ? 422 : 500, saved.message);
+            return;
+        }
+        response.set_content(json({{"saved", true}}).dump(), "application/json");
     });
 
     server->Get("/api/models", [&store](const httplib::Request &, httplib::Response &response) {
@@ -1098,7 +1148,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
 
 void ConfigPanelServer::run(WebUiSettings settings, std::string configPath,
                             const ConfigSnapshotStore &store, ConfigReloader &reloader,
-                            ModelRegistry &models, GroupListService *groups,
+                            ModelRegistry &models, DefaultPersona &defaultPersona, GroupListService *groups,
                             const std::atomic<bool> &running, OneBotApiChannel *apiChannel,
                             ModelUsageStore *usage)
 {
@@ -1113,7 +1163,8 @@ void ConfigPanelServer::run(WebUiSettings settings, std::string configPath,
     }
     page.close();
 
-    serve([&] { return buildServer(settings, configPath, store, reloader, models, groups, apiChannel, usage); },
+    serve([&] { return buildServer(settings, configPath, store, reloader, models, defaultPersona, groups,
+                                   apiChannel, usage); },
           settings.bind, static_cast<int>(settings.port), running);
     LOG_INFO("Web 配置面板已退出");
 }

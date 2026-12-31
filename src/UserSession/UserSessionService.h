@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include "DefaultPersona.h"
 #include "Person.hpp"
 #include "../ModelRegistry/ModelRegistry.h"
 #include "../ModelRegistry/ChatModel.h"
@@ -51,14 +52,13 @@ struct RequestSources
 class UserSessionService
 {
 public:
-    // soulFile：默认人格文件，用户无持久化人格时读取；文件缺失/为空时
-    // 退回内置默认 "你是<bot.name>，部署者的AI助手。"
-    // soul.md 原文直接作为 system prompt（人格编译链路已于 2026-09-18 移除）
+    // persona：默认人格，没自己设过人格的人用它，每次装配请求时现读，原文直接作为 system prompt
+    //（人格编译链路已于 2026-09-18 移除）
     // chat、bot：活值（ADR-023），每次操作开头在业务锁外各取一份快照，重载后下一次操作即用新值
-    //（bot 只用名字：内置默认人格、滚动摘要里她的发言人标签；id、manager_id 只能重启）
+    //（bot 只用名字：滚动摘要里她的发言人标签；id、manager_id 只能重启）
     // clock：历史行的时间与历史有没有过期按它算；空 = 系统时钟
     UserSessionService(const ModelRegistry &mr, ConversationStore &store, const Live<BotIdentity> &bot,
-                       const Live<ChatOptions> &chat, const std::string &soulFile = "source/soul.md",
+                       const Live<ChatOptions> &chat, const DefaultPersona &persona,
                        WallClock clock = {});
     void setMemoryService(MemoryService *service);
     void setImageAssetStore(ImageAssetStore *store);
@@ -76,6 +76,7 @@ public:
     // 当前生效的模型名（resolveModelName）：手动选过的，或当前默认模型
     std::string getModelName(uint64_t user_id);
     void setPersonality(const uint64_t user_id, const std::string &Personality);
+    // 清掉自己设的人格，跟随默认人格，并开始新话题
     void resetPersonality(const uint64_t user_id);
     void switchModel(const uint64_t user_id, const std::string &modelName);
     // 撤回最后一轮。库里的行没删成时什么都不动，返回的话会说明没删成
@@ -112,20 +113,18 @@ private:
     std::unique_ptr<std::unordered_map<uint64_t, Person>> user_messages; // key = QQ,second = 用户信息
 
 private:
-    void ensureUserExistsUnlock(const uint64_t user_id, const BotIdentity &bot);
-    Person createDefaultPerson(const uint64_t user_id, const BotIdentity &bot);
+    void ensureUserExistsUnlock(const uint64_t user_id);
+    Person createDefaultPerson(const uint64_t user_id);
     // 从头开始一段新对话：清空镜像与摘要，旧话题留在库里，重启也不读回
     void startNewTopicUnlock(uint64_t user_id, Person &person);
     // 实际会用的模型（resolveModelName 的运行期版本）：手动选的模型已不在注册表时
     // 清空 current_model、回落当前默认模型并 LOG_WARNING 一次，此后跟随默认
     std::string resolveModelNameUnlock(uint64_t user_id, Person &person,
                                        const ChatOptions &chat);
-    // 读取 soul.md 作为默认人格；不可用时退回内置默认人格（用 bot 的名字）
-    std::string loadSoulFallback(const BotIdentity &bot) const;
     const ModelRegistry &registry;
     const Live<BotIdentity> &botIdentity;
     const Live<ChatOptions> &chatOptions;
-    std::string soul_file;
+    const DefaultPersona &defaultPersona;
     ConversationStore &store;
     MemoryService *memoryService = nullptr;
     ImageAssetStore *imageAssetStore = nullptr;

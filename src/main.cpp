@@ -400,10 +400,11 @@ int main(int argc, char **argv)
 	ReminderStore reminderStore(dbPath);
 	// 构造即重建内存队列：24 小时内漏触发的提醒会补发，超窗的滚动或丢弃
 	ReminderService reminderService(reminderStore);
-	// 默认人格来自 source/soul.md，用户人格持久化在会话库 user_persona 表；
+	// 默认人格文件，会话、面板与判定器都认这一份；个人人格（#设置人格）在会话库 user_persona 表
+	DefaultPersona defaultPersona("source/soul.md", liveSettings.bot);
 	// chat 组配置持活值（ADR-023），重载后下一次请求即用新值
 	UserSessionService userSession(models, conversationStore, liveSettings.bot, liveSettings.chat,
-	                                "source/soul.md");
+	                                defaultPersona);
 	// 自检（ADR-043）：健康档案与汇总器。阈值由注册者在组合根给出（这里是唯一的“边缘注册处”），
 	// 核心只按数值判断。声明在 Dock 之前：Dock 持它的指针，先于它析构。
 	// 档案的默认值都偏保守——宁可晚报，不要误报
@@ -661,9 +662,9 @@ int main(int argc, char **argv)
 	// 现场事实进本轮 user 侧）；关着时请求与此前逐字相同。声明在所有使用者（judge、话题会话、
 	// Message）之前、在它们之后析构
 	affect::DeployerFacts deployerFacts("source/facts.md");
-	// 她的人格（经历层 E1，ADR-027）：判定器读与默认人格同一个 source/soul.md，每次决策现读；
-	// 读取上限 16 KiB（资源护栏）。用户经 #设置人格 的个人人格不进判定器。同样声明在 judge 之前
-	affect::DeployerFacts deployerSoul("source/soul.md", 16384);
+	// 她的人格（经历层 E1，ADR-027）：判定器读与默认人格同一个文件，每次决策现读；
+	// 读取上限就是面板保存的上限。用户经 #设置人格 的个人人格不进判定器。同样声明在 judge 之前
+	affect::DeployerFacts deployerSoul(defaultPersona.path(), DefaultPersona::kMaxBytes);
 	// R1 决策层（ADR-023 稳定外壳）：基线与 judge 两个策略始终构造，外壳 decisionPolicy 按当前
 	// 配置转给其中一个——affect.enabled 为真且 affect.policy 为 judge 时用 judge，否则基线。
 	// 两条群回应路径（Message 的 @ 回复、话题会话轮）共用这一个外壳，每次决策按快照选一次；
@@ -1097,7 +1098,8 @@ int main(int argc, char **argv)
 		panelThread = std::thread(
 			ConfigPanelServer::run,
 			settings.webUi, configPath, std::cref(configStore), std::ref(configReloader),
-			std::ref(models), groupListService.get(), std::cref(running), &activeApiChannel, &modelUsageStore);
+			std::ref(models), std::ref(defaultPersona), groupListService.get(), std::cref(running),
+			&activeApiChannel, &modelUsageStore);
 	}
 
 	// 入站连发合并（R2.2，私聊范围）：纯文本私聊连发先攒桶，静默 1.5s / 满 5 条 / 首条后 10s

@@ -354,7 +354,8 @@ json dumpWith(const json &scene, const std::string &workDir, bool splitConversat
     ChatOptions chatOptions;
     chatOptions.defaultModel = kDefaultModel;
     const Live<ChatOptions> liveChat{chatOptions};
-    UserSessionService sessions(registry, conversations, identity, liveChat, soulPath, clock);
+    const DefaultPersona defaultPersona(soulPath, identity);
+    UserSessionService sessions(registry, conversations, identity, liveChat, defaultPersona, clock);
     if (!askerModel.empty())
         sessions.switchModel(askerId, askerModel);
     PersonCards personCards(personCardBackend(memory), identity);

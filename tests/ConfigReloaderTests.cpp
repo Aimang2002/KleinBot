@@ -386,7 +386,8 @@ TEST_F(ConfigReloaderFixture, ReloadedChatKeyReachesUserSessionOnNextRequest)
     {
         ModelRegistry registry(registryPath);
         ConversationStore conversations((directory / "conversation.db").string());
-        UserSessionService session(registry, conversations, live->bot, live->chat);
+        const DefaultPersona persona((directory / "soul.md").string(), live->bot);
+        UserSessionService session(registry, conversations, live->bot, live->chat, persona);
         ConfigReloader reloader(*store, *live);
 
         const std::optional<ChatCallBundle> before = session.buildChatRequest(10);

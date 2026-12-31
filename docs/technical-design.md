@@ -383,7 +383,7 @@ flowchart TB
 | `ConversationStore` / `MemoryStore` | SQLite 和存储 DTO | 模型调用、QQ 发送、命令业务 |
 | `QueuedMessageSender` | `OutboundMessage`、协议无关 target、`OutboundMessageQueue` | OneBot/Milky/Satori JSON、socket、模型调用 |
 | `OneBotMessageEncoder` | `OutboundDelivery`、OneBot action 名称 | WebSocket/HTTP 生命周期、业务路由、队列所有权 |
-| `WebUI::ConfigPanelServer` | `ConfigLoader`/`ConfigWriter`（配置校验与写回）、`ConfigSnapshotStore`（只读当前快照，const 引用）、`ConfigReloader`（保存后的重载，与 `#刷新配置文件` 同一入口，ADR-023）、`BearerAuth`、工作目录下的 `panel.html` | 消息队列、业务服务、通信传输、SQLite |
+| `WebUI::ConfigPanelServer` | `ConfigLoader`/`ConfigWriter`（配置校验与写回）、`ConfigSnapshotStore`（只读当前快照，const 引用）、`ConfigReloader`（保存后的重载，与 `#刷新配置文件` 同一入口，ADR-023）、`DefaultPersona`（查看与保存默认人格）、`BearerAuth`、工作目录下的 `panel.html` | 消息队列、业务服务、通信传输、SQLite |
 
 反方向的约束：`Bootstrap/`（运行时设置映射、规则表、活值集合、重载入口）只允许组合根 `src/main.cpp` 与面板 `WebUI/` 包含，任何业务模块都不得包含（ADR-023，2026-11-15 起由 `ArchitectureDependencyPython` 机检）。
 
@@ -576,7 +576,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 - `ModelsName.json`：模型注册失败时记录错误，后续模型请求可能无法执行；
 - SQLite 各模块的表：不存在时自动建，结构旧了自动升级（§10.5）；
 - `logs/` 和当日日志文件：由日志单例初始化；
-- 帮助文本等运行时资源：路径由配置提供；默认人格固定读取工作目录 `source/soul.md`，不提供配置项；同目录的部署者事实 `source/facts.md` 是可选文件，启动时不读，`affect.enabled` 为真时群聊每次用到才现读（ADR-026）。
+- 帮助文本等运行时资源：路径由配置提供；默认人格固定读取工作目录 `source/soul.md`，不提供配置项，每次请求现读，也可在面板“默认人格”页编辑；同目录的部署者事实 `source/facts.md` 是可选文件，启动时不读，`affect.enabled` 为真时群聊每次用到才现读（ADR-026）。
 
 ### 4.2 线程构成
 
@@ -794,7 +794,7 @@ notice/request 事件不再进入 `Message::classify`：`InboundHandler` 按 `po
 | `#查询当前模型` | 查询用户当前模型 |
 | `#切换模型:<name>` | 校验模型存在后切换用户模型 |
 | `#设置人格:<text>` | 设置用户 system prompt，落库 `user_persona` |
-| `#人格还原` | 清除持久化人格，恢复 `source/soul.md` 默认；同时按轻重置语义清空上下文窗口 |
+| `#人格还原` | 清除持久化人格，跟随 `source/soul.md` 默认；同时按轻重置语义清空上下文窗口 |
 | `#重置对话` | 轻重置：清空内存上下文窗口并持久化起点，SQLite 历史、长期记忆和图片保留 |
 | `#重置上下文` | 彻底重置：清空内存、SQLite 对话、长期记忆和图片资源 |
 | `#删除上条对话` / `#rewind` / `#undo` | 删除最后一轮上下文和关联记忆 |
@@ -883,7 +883,7 @@ notice/request 事件不再进入 `Message::classify`：`InboundHandler` 按 `po
 `UserSessionService` 以 QQ 用户 ID 为 key，保存 `Person`：
 
 - `user_chatHistory`：带时间戳的完整内存历史；
-- `system_prompt`：用户人格/系统约束（`user_persona` 表持久化，见 10.4）；
+- `custom_persona`：这个人自己设的人格（`user_persona` 表持久化，见 10.4）；空 = 没设过，跟随默认人格，装配请求时才取（#13）；
 - `current_model`：用户手动选的模型（`std::optional`；空 = 没选过，跟随当前默认模型 `chat.default_model`）。实际用哪个模型一律经 `resolveModelName` 解析（2026-11-15 L1.a，项目规则：默认模型改了老用户跟）；手动选的模型后来不在注册表时，`buildChatRequest` / `getModelName` 会清空它、回落当前默认模型并记一次 WARNING；默认模型也不在注册表时仍按原逻辑装配失败；
 
 用户第一次出现时创建默认 `Person`，并从 SQLite 加载该用户**上下文起点之后**的历史（`loadFrom` + `context_state` 表，见 10.3）。所有 map 和 history 操作使用 `mutex_message` 保护。
@@ -905,7 +905,7 @@ notice/request 事件不再进入 `Message::classify`：`InboundHandler` 按 `po
 
 ### 9.3 人格、模型和重置
 
-- `#设置人格` 同时更新内存 system prompt 和 `user_persona` 表，重启后保留；`#人格还原` 删除持久化行、重读 `source/soul.md`，并按轻重置语义清空上下文窗口（旧人格口吻的上下文不压在新人格上）；
+- `#设置人格` 同时更新内存里的 `custom_persona` 和 `user_persona` 表，重启后保留；`#人格还原` 两处都清掉、之后跟随默认人格，并按轻重置语义清空上下文窗口（旧人格口吻的上下文不压在新人格上）；
 - `#切换模型` 只在内存里记下手动选择，进程重启后恢复为跟随默认模型；没手动选过的用户跟随当前默认模型，默认模型重载后下一次请求即跟随（L1.a）；
 - `#重置对话`（轻重置）保留人格、模型、语音开关、SQLite 原始历史、长期记忆和图片资源，只清空内存镜像并把上下文起点持久化为最后一条消息的下一个 id；之后冷启动不再读回旧话题，但召回链路（`recall` / `searchMany` / `loadByIdRange`）仍能命中留存的旧历史；
 - `#重置上下文`（彻底重置）保留人格、模型和语音开关，清空内存镜像、SQLite 原始历史、长期记忆、上下文起点和全部图片资源，是唯一真正删除数据的入口；
@@ -964,11 +964,13 @@ CREATE TABLE user_persona (
 );
 ```
 
-`#设置人格:<text>` 写入（upsert）该表并同步更新内存；`#人格还原` 删除该行、重新读取 `source/soul.md` 作为默认人格，同时清空内存镜像并把上下文起点持久化为最后一条消息的下一个 id（重启不回读旧话题，旧话题行仍供召回）；`clearUser` 与 `#重置上下文` 不触碰该表——彻底重置删历史但保留人格。冷启动创建默认 `Person` 时优先恢复持久化人格，无记录时回退 `source/soul.md`（每次兜底都重新读文件，管理员修改默认人格后 `#人格还原` 无需重启即可生效）；文件缺失或为空时使用内置中文默认 `"你是<bot.name>，部署者的AI助手。"` 并记录警告。soul.md 是纯文本人格，路径固定在工作目录 `source/soul.md`，不提供配置项。
+`#设置人格:<text>` 写入（upsert）该表并同步更新内存；`#人格还原` 删除该行、之后跟随默认人格，同时清空内存镜像并把上下文起点持久化为最后一条消息的下一个 id（重启不回读旧话题，旧话题行仍供召回）；`clearUser` 与 `#重置上下文` 不触碰该表——彻底重置删历史但保留人格。冷启动创建 `Person` 时恢复持久化人格，无记录或没读成时留空 = 跟随默认人格。
+
+默认人格由 `src/UserSession/DefaultPersona` 管（#13）：`buildChatRequest` 每次在业务锁外现读 `source/soul.md`，没设过个人人格的人就用这一份，所以改了文件或在面板里保存，已经聊过的人下一次请求也用新的，不清历史、不开新话题。文件缺失或为空时使用内置中文默认 `"你是<bot.name>，部署者的AI助手。"`，坏字节换成替换符；每次请求都会读，所以同一个问题只告警一次，好了再坏会再告警。面板保存经 `utils::writeFileAtomically` 整份替换，上限 `DefaultPersona::kMaxBytes`（16384 字节）同时是判定器读这个文件的上限。会话、面板共用组合根里的同一个对象，判定器与回想用它的路径自己现读。soul.md 是纯文本人格，路径固定在工作目录 `source/soul.md`，不提供配置项。
 
 **服务契约（D13：助手优先、人格其次；2026-09-18 项目规则重写）**：`buildChatRequest` 装配 system prompt 时在人格之后固定追加服务契约常量（`kServiceContractFrame`）——对方的消息是专业/任务诉求时严谨使用工具应答，闲聊倾诉时按人格自由表达，语域由模型按每条消息自适应，无模式状态与切换调用。契约归代码、人格归 soul.md，`#设置人格` 的自定义人格同样被契约包裹。2026-09-18 起契约不再宣称"优先级高于人格"、不再压制人格声线（"即使是工作状态，说话的声线也还是你自己的"），并新增谜之操作条款（"对方的言行让你困惑、意图不明时，先自然地问清楚对方想做什么，不要替对方猜测"）——嵌入 prompt 不得覆盖 soul.md 的发挥。
 
-**人格编译（D14，已于 2026-09-18 移除）**：v2.4.1 曾按 D14 把 soul.md 经 LLM 编译为标签压缩式 prompt（激活词方案，`kPersonaCompileSpec` 内嵌规范 + 共享缓存单飞）。真机验证被证伪后整链路拆除（项目规则）：激活词是 0/1 特征开关，无法表达频率与条件限定（"偶尔""有条件""被说凶就收敛"在压缩中最先丢失）；对训练语料中冷门的角色（如崩坏3克莱茵）没有行为簇可激活，标签退化为通用模板导致人设平均化；产物仅存内存不可检视，排障时无法区分源文案问题与编译失真。现行行为：**soul.md 原文直接作为 system_prompt**（`loadSoulFallback` 每次现读，管理员改文件后 `#人格还原` 或重启即生效，无编译调用、无首聊额外延迟）；`Person.persona_needs_build` 标志、共享缓存、单飞机制与 `PersonaBuildTests` 一并移除；手动 `#设置人格` 路径不变且永远优先。设计取舍记录在案：prompt 质量责任完全回到部署者，"AI 帮非专业部署者修 prompt"的收益随链路放弃。
+**人格编译（D14，已于 2026-09-18 移除）**：v2.4.1 曾按 D14 把 soul.md 经 LLM 编译为标签压缩式 prompt（激活词方案，`kPersonaCompileSpec` 内嵌规范 + 共享缓存单飞）。真机验证被证伪后整链路拆除（项目规则）：激活词是 0/1 特征开关，无法表达频率与条件限定（"偶尔""有条件""被说凶就收敛"在压缩中最先丢失）；对训练语料中冷门的角色（如崩坏3克莱茵）没有行为簇可激活，标签退化为通用模板导致人设平均化；产物仅存内存不可检视，排障时无法区分源文案问题与编译失真。现行行为：**soul.md 原文直接作为 system_prompt**（每次请求现读，改了下一次请求即生效，见上文；无编译调用、无首聊额外延迟）；`Person.persona_needs_build` 标志、共享缓存、单飞机制与 `PersonaBuildTests` 一并移除；手动 `#设置人格` 路径不变且永远优先。设计取舍记录在案：prompt 质量责任完全回到部署者，"AI 帮非专业部署者修 prompt"的收益随链路放弃。
 
 ### 10.5 并发和一致性
 
@@ -1509,15 +1511,17 @@ Token 和 API key 接受 `{"literal": "..."}` 或 `{"from_env": "ENV_NAME"}`。�
 
 面板由 `src/WebUI/` 实现，HTTP 层是仓库内 vendored 的 cpp-httplib v0.53.1 单头库（`Library/httplib/httplib.h`，与 nlohmann/json 同款入库方式）。`ConfigPanelServer::run` 以独立线程运行，先 `bind_to_port` 成功后才打印“已启动”，绑定失败时日志带 `bind:port` 并每 10 秒重试，启动或监听中抛异常按同样的节奏重开；退出由看门狗观察 `running` 后调用 `Server::stop()` 完成；`buildServer` 是纯构建函数，测试用它配合 `bind_to_any_port` 起临时实例。
 
-前端页面是仓库内 `src/WebUI/panel.html`（原始 HTML/JS 格式），CMake 在每次构建后用 `copy_if_different` 同步到可执行文件旁；`GET /` 按请求用 ifstream 现读工作目录下的 `panel.html`（与 HelpCommand 读 help.txt 同一约定），响应带 `Cache-Control: no-store`，因此改页面刷新浏览器即生效、无需重编。页面缺失分两个阶段暴露：面板线程启动时先检查文件，缺失则记录 error 日志并放弃启动（不起一个只会回 500 的空服务）；运行中文件被删则由 `GET /` 返回 500 兜底。不做内嵌兜底副本——页面是部署的一部分，缺失应显式暴露而不是静默降级。布局为侧边栏控制台：左侧按顶层配置键生成模块导航（"基础信息"固定置顶无编号，自动编号 M01…，"群聊设置"独立页固定插在第 4 个配置模块之后编为 M05，"模型供应商"为分隔线后的专用入口，选中状态在配置重载后保持），右侧内容面板渲染对应分区，顶层标量（如 `schema_version`）直接渲染为行并在收集时解包。展示与分组允许解耦：`bot` 的群聊开关挪进"功能开关"模块经 mergeInto 写回；`models` 渲染为"模型设置"模块，把 `chat` 分组的模型相关参数（`default_model` 与采样四项）同画图/视觉端点合并展示，轻量模型不再单独成卡——其注册表选择框（`models.worker.model`）并入"对话模型"区，保存时归位写回 `models.worker = {model}`（端点与密钥由注册表条目提供）；`data-path` 保留原分组路径，保存时按分组分别写回；`chat` 分组展示层面只剩消息处理字段，模块名"消息处理"。"模型供应商"页是专用视图：顶部"添加供应商"主按钮；卡片头部为注册表 `describe` 标题（随输入实时更新，空值显示"未命名供应商"）加模型数统计，字段行依次为供应商名称、API 端点、API Key、API 标准（自绘下拉，原生 select 展开列表无法适配暗色主题）、模型；已选模型以 chips 呈现，"获取模型列表"经面板代理拉取端点的标准列表接口后在带搜索过滤的勾选浮层中增删（见 `src/WebUI/ModelCatalog`），端点不支持列表接口时行内报错并展开手动输入兜底。视觉能力按模型标注：chip 前的 ◉/○ 可手动切换，"检测视觉"按钮经面板代理对已选模型逐个发送极小图片请求自动标注（2xx=支持、4xx 且报错指向图片/多模态=不支持、其余=无法判定不算失败）；`Capabilities.vision` 双形态兼容——文件里的旧版布尔按整组继承读取，面板保存统一物化为按模型的字符串数组。`communication` 分区是类型驱动的专用视图（顶层渲染特例之一）——"连接方式"下拉直接选传输类型（服务器模式 / 客户端模式 / HTTP），下方仅渲染当前活动 Profile 属于该类型的字段（HTTP 再分"API 调用""事件上报"两组），`protocol`（固定 onebot）不再平铺显示、`defaults` 收进折叠的"高级参数"；切换类型时启用同类型既有档案（不存在则按默认值新建 canonical 档案），编辑叠加在原对象的深拷贝草稿上，未显示的档案与未知字段逐字保留，自动新建又未被选中的原型档案不落盘；字段写回用相对 communication 根的键数组定位（`data-target`）而非路径字符串拆分，`data-path` 仍与后端诊断路径一致以支持 422 标红；活动档案悬空或类型未知时退回通用 JSON 渲染兜底。其余分区走通用递归渲染，输入取值统一经 `valueFromInput` 转换，`collectConfig` 的回传结果与 `/api/config` 下发的结构逐字段一致；字段级有一处枚举特例：`models.drawing/vision` 的 `api_standard` 合法值只有 OpenAI/Anthropic（与 `Dock` 注册的适配器一一对应），值为二者之一时渲染为与模型供应商页相同的自绘下拉，留空或非法值仍走文本框保留原样，`collectFrom` 因此同时识别 input/textarea/select 与 `.combo` 根节点。视觉层为暗色"梅比乌斯实验室终端"主题（取自同名角色克莱茵的设定：墨色基底、薄荷绿仅作激活/聚焦点缀、实验室网格背景，网格另有指针聚光层：指针附近以薄荷绿微亮显示网格线）；版式自 2026-11-22 起导航与内容列作为一个整体在视口里居中（骨架宽度 = 导航 232 + 间隔 24 + 内容列至多 880 + 两侧留白，顶栏内容与它同宽同心），不再贴左缘；背景是动态的三层——坐标网格、指针聚光层、两团几十秒一趟缓慢漂移的光晕（只移 transform，不用模糊滤镜），顶栏、导航、保存栏是压在背景上的半透明面板（backdrop-filter），卡片保持不透明；`prefers-reduced-motion` 时光晕静止、聚光层不显示，聚光只在有精确指针的设备上启用；窄屏（< 900px）导航与保存栏恢复通栏，品牌头像为克莱茵官方立绘的面部裁切（96×96 透明 PNG，以 data URI 嵌入 CSS 变量、单份复用），容器用 ELF 核心六边形 clip-path；全部为单文件内联 CSS/SVG，无外部字体或 CDN 依赖。
+前端页面是仓库内 `src/WebUI/panel.html`（原始 HTML/JS 格式），CMake 在每次构建后用 `copy_if_different` 同步到可执行文件旁；`GET /` 按请求用 ifstream 现读工作目录下的 `panel.html`（与 HelpCommand 读 help.txt 同一约定），响应带 `Cache-Control: no-store`，因此改页面刷新浏览器即生效、无需重编。页面缺失分两个阶段暴露：面板线程启动时先检查文件，缺失则记录 error 日志并放弃启动（不起一个只会回 500 的空服务）；运行中文件被删则由 `GET /` 返回 500 兜底。不做内嵌兜底副本——页面是部署的一部分，缺失应显式暴露而不是静默降级。布局为侧边栏控制台：左侧按顶层配置键生成模块导航（"基础信息"固定置顶无编号，自动编号 M01…，"群聊设置"独立页固定插在第 4 个配置模块之后编为 M05，"默认人格"与"模型供应商"各为单独一组的专用入口，选中状态在配置重载后保持），右侧内容面板渲染对应分区，顶层标量（如 `schema_version`）直接渲染为行并在收集时解包。展示与分组允许解耦：`bot` 的群聊开关挪进"功能开关"模块经 mergeInto 写回；`models` 渲染为"模型设置"模块，把 `chat` 分组的模型相关参数（`default_model` 与采样四项）同画图/视觉端点合并展示，轻量模型不再单独成卡——其注册表选择框（`models.worker.model`）并入"对话模型"区，保存时归位写回 `models.worker = {model}`（端点与密钥由注册表条目提供）；`data-path` 保留原分组路径，保存时按分组分别写回；`chat` 分组展示层面只剩消息处理字段，模块名"消息处理"。"模型供应商"页是专用视图：顶部"添加供应商"主按钮；卡片头部为注册表 `describe` 标题（随输入实时更新，空值显示"未命名供应商"）加模型数统计，字段行依次为供应商名称、API 端点、API Key、API 标准（自绘下拉，原生 select 展开列表无法适配暗色主题）、模型；已选模型以 chips 呈现，"获取模型列表"经面板代理拉取端点的标准列表接口后在带搜索过滤的勾选浮层中增删（见 `src/WebUI/ModelCatalog`），端点不支持列表接口时行内报错并展开手动输入兜底。视觉能力按模型标注：chip 前的 ◉/○ 可手动切换，"检测视觉"按钮经面板代理对已选模型逐个发送极小图片请求自动标注（2xx=支持、4xx 且报错指向图片/多模态=不支持、其余=无法判定不算失败）；`Capabilities.vision` 双形态兼容——文件里的旧版布尔按整组继承读取，面板保存统一物化为按模型的字符串数组。`communication` 分区是类型驱动的专用视图（顶层渲染特例之一）——"连接方式"下拉直接选传输类型（服务器模式 / 客户端模式 / HTTP），下方仅渲染当前活动 Profile 属于该类型的字段（HTTP 再分"API 调用""事件上报"两组），`protocol`（固定 onebot）不再平铺显示、`defaults` 收进折叠的"高级参数"；切换类型时启用同类型既有档案（不存在则按默认值新建 canonical 档案），编辑叠加在原对象的深拷贝草稿上，未显示的档案与未知字段逐字保留，自动新建又未被选中的原型档案不落盘；字段写回用相对 communication 根的键数组定位（`data-target`）而非路径字符串拆分，`data-path` 仍与后端诊断路径一致以支持 422 标红；活动档案悬空或类型未知时退回通用 JSON 渲染兜底。其余分区走通用递归渲染，输入取值统一经 `valueFromInput` 转换，`collectConfig` 的回传结果与 `/api/config` 下发的结构逐字段一致；字段级有一处枚举特例：`models.drawing/vision` 的 `api_standard` 合法值只有 OpenAI/Anthropic（与 `Dock` 注册的适配器一一对应），值为二者之一时渲染为与模型供应商页相同的自绘下拉，留空或非法值仍走文本框保留原样，`collectFrom` 因此同时识别 input/textarea/select 与 `.combo` 根节点。视觉层为暗色"梅比乌斯实验室终端"主题（取自同名角色克莱茵的设定：墨色基底、薄荷绿仅作激活/聚焦点缀、实验室网格背景，网格另有指针聚光层：指针附近以薄荷绿微亮显示网格线）；版式自 2026-11-22 起导航与内容列作为一个整体在视口里居中（骨架宽度 = 导航 232 + 间隔 24 + 内容列至多 880 + 两侧留白，顶栏内容与它同宽同心），不再贴左缘；背景是动态的三层——坐标网格、指针聚光层、两团几十秒一趟缓慢漂移的光晕（只移 transform，不用模糊滤镜），顶栏、导航、保存栏是压在背景上的半透明面板（backdrop-filter），卡片保持不透明；`prefers-reduced-motion` 时光晕静止、聚光层不显示，聚光只在有精确指针的设备上启用；窄屏（< 900px）导航与保存栏恢复通栏，品牌头像为克莱茵官方立绘的面部裁切（96×96 透明 PNG，以 data URI 嵌入 CSS 变量、单份复用），容器用 ELF 核心六边形 clip-path；全部为单文件内联 CSS/SVG，无外部字体或 CDN 依赖。
 
 首次引导由 `src/Configuration/ConfigTemplate` 实现：`main()` 加载配置前检查目标文件，不存在时生成内嵌的占位骨架（必填字段全部为可通过校验的占位值），Web 面板随之启用——绑定 `127.0.0.1:55346`（KLEIN 的九宫格键盘映射，即 `kDefaultWebUiPort`），访问令牌为随机 32 位十六进制串，只在生成的那一次完整打印（紧跟着生成，所以带 `--check-config` 首次运行也打印得到）；平时启动只打印面板地址与令牌在哪（`webui.access_token`，或它的 `from_env` 指定的环境变量）。骨架配置足以让程序以“未接线”状态运行（客户端模式 WS 空监听、空模型注册表），用户在面板补全配置后重启进入正常形态。文件已存在时一律不覆盖，包括损坏的文件。
 
-写回核心是 `src/Configuration/ConfigWriter`，主配置流程为：读取当前磁盘 JSON（读句柄在替换前关闭——Windows 上打开中的文件会挡住 rename 替换）→ 把候选文档中仍为掩码哨兵 `__KLEIN_MASKED__` 的位置恢复为磁盘原值 → `ConfigLoader::loadDocument` 全量校验（写回比读取严格：存在 Error/Fatal，或存在任何 Type 类诊断——即加载器会丢弃或替换成默认值的值——都拒绝写盘；启动与 `#刷新配置文件` 读手改文件时 Type 诊断仍只记录为 Warning）→ 校验通过才经 `writeJsonAtomically` 原子落盘（自动创建父目录、0600；`rename` 失败时回退为先删旧文件再重命名——MinGW libstdc++ 的 `copy_file(overwrite_existing)` 对已存在目标同样失败，不可用；回退也失败则 Fatal 诊断并保留临时文件供人工恢复）。全程不做 SchemaConfig 反序列化写回，因此 `from_env` 引用、`literal` 形态和未知字段在往返后逐字保留。数组内元素的密钥按身份匹配恢复：有数组字段（如模型注册表的 `ModelName`）时只认数组字段相等，避免删除或重排后按位置恢复把 A 的密钥写进 B；身份匹配失败的哨兵由调用方置空并提示重新填写。模型注册表是已知例外：面板编辑模型名必然破坏数组身份，因此 `POST /api/models` 在身份匹配前先按前端带回的 `originIndexes`（每张卡片加载时的注册表原始下标）按位恢复密钥，身份匹配仅为不带该字段的旧页面兜底；`originIndexes` 用完即删、不落盘。
+写回核心是 `src/Configuration/ConfigWriter`，主配置流程为：读取当前磁盘 JSON（读句柄在替换前关闭——Windows 上打开中的文件会挡住 rename 替换）→ 把候选文档中仍为掩码哨兵 `__KLEIN_MASKED__` 的位置恢复为磁盘原值 → `ConfigLoader::loadDocument` 全量校验（写回比读取严格：存在 Error/Fatal，或存在任何 Type 类诊断——即加载器会丢弃或替换成默认值的值——都拒绝写盘；启动与 `#刷新配置文件` 读手改文件时 Type 诊断仍只记录为 Warning）→ 校验通过才经 `writeJsonAtomically` 原子落盘（写文件的部分是 `utils::writeFileAtomically`，默认人格也用它；自动创建父目录、0600；`rename` 失败时回退为先删旧文件再重命名——MinGW libstdc++ 的 `copy_file(overwrite_existing)` 对已存在目标同样失败，不可用；回退也失败则 Fatal 诊断并保留临时文件供人工恢复）。全程不做 SchemaConfig 反序列化写回，因此 `from_env` 引用、`literal` 形态和未知字段在往返后逐字保留。数组内元素的密钥按身份匹配恢复：有数组字段（如模型注册表的 `ModelName`）时只认数组字段相等，避免删除或重排后按位置恢复把 A 的密钥写进 B；身份匹配失败的哨兵由调用方置空并提示重新填写。模型注册表是已知例外：面板编辑模型名必然破坏数组身份，因此 `POST /api/models` 在身份匹配前先按前端带回的 `originIndexes`（每张卡片加载时的注册表原始下标）按位恢复密钥，身份匹配仅为不带该字段的旧页面兜底；`originIndexes` 用完即删、不落盘。
 
 密钥边界：`maskSecrets` 按键名（`api_key` / `access_token` / `secret`）递归掩码，浏览器端永远拿不到明文和 secret 的原始结构；面板对密钥字段提供“留空保持原值”语义。鉴权复用 `BearerAuth`（常数时间比较），`/api/*` 统一要求 `webui.access_token`，面板页本身不含数据可匿名下发。`webui.enabled` 且令牌缺失时加载器发 FeatureDisabled 诊断并关闭面板；绑定非回环地址发 Warning/Security 诊断。
 
 “概况”组的“缓存命中率”页只读，数据来自 `GET /api/usage?days=N`（默认 7，1–365，含今天；写得不对返回 400，用量库没打开返回 503）：时段的首尾日期，和每一天私聊、群聊各自的输入与命中（没有记录的日子补 0），取自按天累加的 `model_usage`，不带会话标识。哪些标签算私聊、哪些算群聊只写在 `Port/UsageLabels.h`：私聊回复算私聊，群聊回复与话题会话算群聊，“后续”跟着各自的标签；接口把名单交给 `ModelUsageStore` 合计，其余标签都是后台工作，照常入库但不返回，页面不认识标签，只做加法和除法。页面是私聊、群聊两张卡片，时段可选今天、7 天、30 天：上面是命中与未命中两段的环，中间写命中率，没有对话时写“—”；下面是每天一根堆叠柱，只看今天时不画，整段都没有对话时换成一句话。图是页面脚本手写的 SVG，没有外部库，宽度变了就重画。鉴权与其他 `/api/*` 相同。
+
+“默认人格”页（#13）单独保存：`GET /api/persona` 返回 `{text, source, path, max_bytes}`，`source` 为 `file` 或 `builtin`（文件缺失或为空，`text` 是内置的那一句）；`POST /api/persona` 提交 `{text}`，去掉首尾空白后写入。为空或超过上限返回 422，不是字符串、不是合法 UTF-8 返回 400，写盘失败返回 500，都带一句 `error`。日志只记字节数。现有文件超过上限时照常显示，缩短后才能保存。
 
 接口契约：`GET /api/config` 返回掩码后的完整配置 JSON；`POST /api/config` 提交完整候选文档，写盘前先用 `Configuration/ModelReferenceCheck` 对照当前注册表的模型名：只有本次改动了的硬引用（对比当前快照同一键的旧值）返回 422，值没变、原本就失效的降为 Warning，注册表一个模型都没有时全部降为 Warning、不拒绝，软引用进 `warnings[]`；随后校验失败（含上述 Type 诊断）返回 422 与诊断数组（severity/path/message，path 可映射到表单字段；`category` 与 `modelReference` 标记一并下发，面板据此挑出模型引用提示），成功时这批提示另记一条日志（有 Error 记 ERROR，否则 WARNING）；成功返回 reload 的 diff 列表、影响等级计数和诊断。两条保存路径（`POST /api/config` 与 `POST /api/models`）共用一把 `saveMutex`，检查、写盘、重载整段串行；保存成功时若 `warnings[]` 里有 `modelReference=true` 的提示，面板另弹一条通知（含配置键与说明，不自动消失、手动关闭），不再静默丢失。前端另有两道：数组文本框 JSON 解析失败时标红并回传渲染时的原值（不产出 null），`saveConfig` 见到标红字段即在横幅列出并中止、不发请求。`bot.aliases` 是单个名字字符串（2026-11-08 起，旧数组形态读取时取第一项并告警），走普通文本框。模型注册表走独立接口：`GET /api/models` 返回注册表路径、文件是否存在与掩码后的注册表（文件缺失时返回空骨架）；`POST /api/models` 提交候选注册表，经结构校验（Models 数组、模型名非空且全局唯一、端点非空、APIStandard ∈ {OpenAI, Anthropic}）后，再用新表里的全部模型名对照当前生效配置的引用：只有本次保存弄坏的硬引用（保存前在进程内注册表、保存后不在）返回 422、不写盘也不重载；保存前就已失效的硬引用降为 Warning 照常保存（消息说明本次保存没有修复它），软引用也并入响应的 `warnings`；新表模型名由 `registryModelNames` 取（与 `ModelRegistry::reload` 共用同一规则：有条目 `ModelName` 数组就只读它、否则读 `name`）；通过后原子写回，随后调用 `ModelRegistry::reload()` 热重载进程内副本并响应 `hotReloaded`（写盘成功但重载失败时为 `false`，旧表继续服务，需重启恢复）。另有面板代理的 `POST /api/models/available`：入参 `{api_endpoint, APIStandard, index?, api_key?}`，密钥明文优先、掩码/缺省时按 `index` 从已存注册表回退；`ModelCatalog::deriveModelsUrl` 从对话端点推导列表地址（去结尾 `/chat/completions` 或 `/messages` 拼 `/models`），curl 短超时外呼（仅 http/https、限响应大小），上游失败 502 带原因，成功返回去重排序的 `{models[]}`——该接口只读端点、不写任何文件。`POST /api/models/check-vision` 同理代理视觉探测：向指定模型发 1x1 图片多模态请求，响应分类为 `vision`/`no-vision`/`unknown` 三态（失败不算"不支持"，`detail` 带原因），恒 200 返回。`webui` 节自身四个字段在规则表中均为 `restart()`。保存成功后的重载经注入的 `ConfigReloader`（与 `#刷新配置文件` 同一入口，面板只持 `ConfigSnapshotStore` 的 const 引用）。`GET /api/config/effects`（2026-11-15 L2.e）按产品规则表逐键返回生效方式 `{"effects": {路径: "applies" | "restart"}}`，面板先取它再渲染：字段说明末尾写“保存后立即生效”或“需重启生效”，分区里的键一致时分区说明补一句；页面里的说明表不再手写生效方式（`ConfigPanelServerTests` 机检“重启”“生效”不出现在说明表里、`FIELD_HINTS` 的路径都对得上规则表）。保存后的通知按 `counts` 写“N 项已生效，M 项需重启后生效”，与规则表同源；重载失败时写“尚未生效”。旧配置里残留的 `chat.top_p` 面板不显示（`HIDDEN_KEYS`），保存后随收集从文件里消失。
 

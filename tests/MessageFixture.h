@@ -174,7 +174,7 @@ struct PrivateMessageFixture
                  noConversationId, clock,
                  splitConversations ? splitMemoryHandling(onebot::conversationKindOf) : MemoryHandling{}),
           liveChat(chatOptions()),
-          session(registry, store, bot, liveChat, "source/soul.md", clock),
+          session(registry, store, bot, liveChat, persona, clock),
           chat(dock, session, registry, tools, memory, liveChat, 1, clock),
           assets(directory.path() + "/assets.db", directory.path() + "/assets"),
           commands(1),
@@ -235,6 +235,7 @@ struct PrivateMessageFixture
     Live<MemoryOptions> liveMemory;
     MemoryService memory;
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona{"source/soul.md", bot};
     Live<ChatOptions> liveChat;
     UserSessionService session;
     ToolRegistry tools;
@@ -292,6 +293,7 @@ struct ObservedGroup
     GroupListService state{directory.path() + "/groups.db", api};
     GroupContextStore store{directory.path() + "/groups.db"};
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona{"source/soul.md", bot};
     GroupContextService service;
 };
 

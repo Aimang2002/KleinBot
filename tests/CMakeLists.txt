@@ -20,6 +20,7 @@ add_executable(kleinbot_tests
     ConversationUndoTests.cpp
     CurlRequestControlTests.cpp
     DecisionPolicyTests.cpp
+    DefaultPersonaTests.cpp
     DeliveryReceiptTests.cpp
     EngagementTests.cpp
     EngagementTurnTests.cpp

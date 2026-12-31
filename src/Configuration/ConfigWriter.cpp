@@ -1,23 +1,18 @@
 #include "ConfigWriter.h"
 #include "ConfigLoader.h"
 #include "../Log/LogText.h"
+#include "../utils/FsUtil.h"
 #include "../../Library/nlohmann/json.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <exception>
-#include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <vector>
-
-#if defined(_WIN32)
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace
 {
@@ -144,16 +139,6 @@ json restoreValue(const json &candidate, const json &current)
     }
     return candidate;
 }
-
-std::string temporaryPath(const std::string &path)
-{
-#if defined(_WIN32)
-    const long pid = _getpid();
-#else
-    const long pid = ::getpid();
-#endif
-    return path + ".tmp-" + std::to_string(pid);
-}
 }
 
 json maskSecrets(const json &document)
@@ -169,57 +154,11 @@ json restoreMaskedSecrets(const json &candidate, const json &current)
 bool writeJsonAtomically(const std::string &path, const json &document,
                          std::vector<ConfigDiagnostic> &diagnostics)
 {
-    namespace fs = std::filesystem;
-    const fs::path target(path);
-    const fs::path parent = target.parent_path();
-    if (!parent.empty())
-    {
-        std::error_code directoryError;
-        fs::create_directories(parent, directoryError);
-    }
-
-    const std::string tempPath = temporaryPath(path);
-    {
-        std::ofstream output(tempPath, std::ios::binary | std::ios::trunc);
-        if (!output.is_open())
-        {
-            diagnostics.push_back({ConfigSeverity::Fatal, ConfigErrorCategory::Source,
-                                  tempPath, "临时文件无法创建，写回中止"});
-            return false;
-        }
-        output << document.dump(4) << "\n";
-        output.flush();
-        if (!output.good())
-        {
-            diagnostics.push_back({ConfigSeverity::Fatal, ConfigErrorCategory::Source,
-                                  tempPath, "临时文件写入不完整，写回中止"});
-            return false;
-        }
-    }
-
-    std::error_code permissionError;
-    fs::permissions(tempPath, fs::perms::owner_read | fs::perms::owner_write,
-                    fs::perm_options::replace, permissionError);
-    // 权限收紧失败不阻断写回：部分 Windows 文件系统不支持 POSIX 权限位
-
-    std::error_code renameError;
-    fs::rename(tempPath, path, renameError);
-    if (renameError)
-    {
-        // Windows 上目标被占用时 rename 报 Permission denied；MinGW libstdc++ 的
-        // copy_file(overwrite_existing) 对已存在目标同样失败，回退只能先删旧文件
-        // 再改名——短暂失去原子性，仅 rename 异常时走到。失败时保留临时文件供人工恢复
-        std::error_code removeError;
-        fs::remove(path, removeError);
-        fs::rename(tempPath, path, renameError);
-    }
-    if (renameError)
-    {
-        diagnostics.push_back({ConfigSeverity::Fatal, ConfigErrorCategory::Source,
-                              path, "文件替换失败：" + renameError.message()});
-        return false;
-    }
-    return true;
+    const std::optional<utils::FileWriteError> error = utils::writeFileAtomically(path, document.dump(4) + "\n");
+    if (!error)
+        return true;
+    diagnostics.push_back({ConfigSeverity::Fatal, ConfigErrorCategory::Source, error->path, error->reason});
+    return false;
 }
 
 ConfigWriter::Result ConfigWriter::write(const std::string &path, const json &candidate)

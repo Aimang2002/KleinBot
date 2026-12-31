@@ -201,7 +201,7 @@ struct PrivateChatFixture
           liveMemory(memoryOptions()),
           memory(directory.path() + "/conversation.db", store, dock, registry, liveMemory),
           liveChat(chatOptions()),
-          session(registry, store, bot, liveChat),
+          session(registry, store, bot, liveChat, persona),
           chat(dock, session, registry, tools, memory, liveChat, 1)
     {
         dock.registerStandard("Fake", std::make_unique<FakeChatPort>(&captured));
@@ -249,6 +249,7 @@ struct PrivateChatFixture
     Live<MemoryOptions> liveMemory;
     MemoryService memory;
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona{"source/soul.md", bot};
     Live<ChatOptions> liveChat;
     UserSessionService session;
     ToolRegistry tools;

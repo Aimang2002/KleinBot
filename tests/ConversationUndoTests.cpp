@@ -257,8 +257,9 @@ struct UndoWorld
     LearningBacklog backlog{dbPath, [this] { return now; }};
     Live<MemoryOptions> live{MemoryOptions{}};
     Live<BotIdentity> bot{BotIdentity{}};
+    const DefaultPersona persona{"source/soul.md", bot};
     Live<ChatOptions> liveChat{chatOptions()};
-    UserSessionService session{registry, conversations, bot, liveChat};
+    UserSessionService session{registry, conversations, bot, liveChat, persona};
     MemoryHandling handling;
     std::unique_ptr<MemoryService> memory;
 };
@@ -357,7 +358,7 @@ TEST(ConversationUndoTest, WorksOnMemoryAloneWhenThereIsNoDatabase)
     UndoWorld world(10);
     ConversationStore closed(world.directory.path()); // 是个目录，打不开
     ASSERT_FALSE(closed.isOpen());
-    UserSessionService session(world.registry, closed, world.bot, world.liveChat);
+    UserSessionService session(world.registry, closed, world.bot, world.liveChat, world.persona);
     session.appendMessage(kUser, "user", "第一句");
     session.appendMessage(kUser, "assistant", "好的");
     session.appendMessage(kUser, "user", "第二句");
