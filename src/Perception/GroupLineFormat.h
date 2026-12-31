@@ -63,4 +63,15 @@ bool hasWordsBesideLabels(const std::string &text);
 std::string formatGroupLine(const BotIdentity &bot, const GroupMessageRecord &record,
                             const GroupReplyIndex &replies);
 
+// 太长的单条只留开头，在句读处收尾；不长的原样返回
+std::string shortenLongText(const std::string &text);
+
+// 一条消息里的图，看懂了几张；看懂之前这一行已经给她看过的，用 lateNote 补一句
+struct GroupImageCaptions
+{
+    int count = 0;
+    std::string lateNote; // 一张都没看懂时为空
+};
+GroupImageCaptions groupImageCaptionsOf(const BotIdentity &bot, const GroupMessageRecord &record);
+
 #endif // GROUP_LINE_FORMAT_H

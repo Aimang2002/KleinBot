@@ -172,4 +172,16 @@ KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
     card.replyIds = std::move(replyIds);
     return card;
 }
+
+std::map<std::int64_t, std::string> usableKnowledge(bool affectEnabled, KnowledgeLedger *ledger,
+                                                    std::uint64_t groupId, bool teachingOnly)
+{
+    std::map<std::int64_t, std::string> usable;
+    if (!affectEnabled || ledger == nullptr || !ledger->open())
+        return usable;
+    for (const RecalledKnowledge &item : ledger->recallPool(groupId))
+        if (item.entry.strength >= KnowledgeRules::kUseThreshold && (item.teaching || !teachingOnly))
+            usable[item.entry.id] = item.entry.text;
+    return usable;
+}
 } // namespace affect

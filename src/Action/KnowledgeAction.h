@@ -83,11 +83,14 @@ public:
     const ActionDescriptor &descriptor() const override;
     // 启动期接线一次
     void setGroupEraser(GroupEraser eraser) { groupEraser = std::move(eraser); }
+    // 按人忘掉之后调用：别处还留着这个人的内容时，在这里跟着清。可空，启动期接线一次
+    void setPersonForgotten(std::function<void(std::uint64_t userId)> forgotten) { personForgotten = std::move(forgotten); }
 
 private:
     ActionResult run(const nlohmann::json &arguments, const ActionContext &context) override;
 
     GroupEraser groupEraser;
+    std::function<void(std::uint64_t userId)> personForgotten;
 };
 
 #endif // KNOWLEDGE_ACTION_H

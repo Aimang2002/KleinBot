@@ -58,6 +58,7 @@
 #include "Perception/ReflectionService.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/EngagementService.h"
+#include "Perception/GroupContinuity.h"
 #include "Perception/GlanceService.h"
 #include "Perception/GroupListService.h"
 #include "MessageSender/QueuedMessageSender.h"
@@ -910,8 +911,18 @@ int main(int argc, char **argv)
 	// 模型经 seam 接入（主模型=人格会话轮，杂务模型=压缩/情绪基调），未配管理员
 	// 则无主模型、跟进自动停摆（与主动发言同一底线）
 	// affect 持活值，每个会话轮取一次快照；决策记录器与策略外壳都读同一组活值
+	// 群聊的连续上下文（ADR-056）：总开关是代码常量，只在这里读一次；关着就不构造
+	std::unique_ptr<GroupContinuity> groupContinuity;
+	if (kContinuousContextEnabled && groupContextStore != nullptr)
+		groupContinuity = std::make_unique<GroupContinuity>(*groupContextStore);
+	if (groupContinuity != nullptr)
+	{
+		const auto forgetPerson = [&groupContinuity](std::uint64_t userId) { groupContinuity->forgetPerson(userId); };
+		userSession.setPersonForgotten(forgetPerson);
+		forgetGuidanceAction.setPersonForgotten(forgetPerson);
+	}
 	EngagementService engagementService(liveSettings.bot, groupContextStore.get(), liveSettings.affect,
-										&messageSender);
+										&messageSender, {}, groupContinuity.get());
 	engagementService.setDecisionRecorder(&decisionRecorder);
 	engagementService.setPolicy(&decisionPolicy);
 	engagementService.setDeployerFacts(&deployerFacts);
@@ -1010,8 +1021,13 @@ int main(int argc, char **argv)
 	reflectionService.setBacklog(&learningBacklog);
 	reflectAction.bind(&reflectionService);
 	consolidateAction.bind(&reflectionService);
-	forgetGuidanceAction.setGroupEraser([&reflectionService](std::uint64_t groupId)
-		{ return reflectionService.forgetGroup(groupId); });
+	forgetGuidanceAction.setGroupEraser([&reflectionService, &groupContinuity](std::uint64_t groupId)
+		{
+			const affect::GroupForgetResult result = reflectionService.forgetGroup(groupId);
+			if (groupContinuity != nullptr)
+				groupContinuity->forgetGroup(groupId);
+			return result;
+		});
 	// 群聊开关、语音总开关、affect.enforce 都持活值（ADR-023）；MessageOptions 里的 bot
 	// 身份保持运行值（决定 9）
 	Message messageClass(userSession, chatService, messageSender, imageAssetStore,

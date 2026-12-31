@@ -13,6 +13,7 @@ add_executable(kleinbot_tests
     ConfigTemplateTests.cpp
     ConfigWriterTests.cpp
     ContextDigestTests.cpp
+    ContinuousContextTests.cpp
     ConversationScopeTests.cpp
     ConversationSplitTests.cpp
     ConversationUndoTests.cpp
@@ -32,6 +33,7 @@ add_executable(kleinbot_tests
     GroupCardTests.cpp
     OpenAIImageParseTests.cpp
     GroupContextTests.cpp
+    GroupContinuityTests.cpp
     GroupLineFormatTests.cpp
     GroupPresenceTests.cpp
     GroupListTests.cpp

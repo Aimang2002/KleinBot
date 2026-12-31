@@ -42,11 +42,15 @@ struct DumpOptions
 {
     // 只接联网搜索与抓取的真实定义、群会话轮使用说明，执行端仍是离线假件。
     bool webTools = false;
+    // 群聊的连续上下文（ADR-056）打开后的样子；场景可以用 later_turns 接着写后面几轮
+    bool continuous = false;
 };
 
 // 场景 → 请求。返回：
 // {"scene_id", "trigger", "system", "messages":[{"role","content"}], "tools":[…工具定义…],
 //  "sampling":{"temperature","frequency_penalty","presence_penalty"}, "notes":[…]}
+// 打开 continuous 时返回 {"scene_id", "turns":[…每一轮一份 trigger / system / messages / tools / sampling，
+// 外加 continues_previous…], "notes"}
 // workDir：一个空的临时目录，库文件都建在里面；调用方负责删
 nlohmann::json dumpScene(const nlohmann::json &scene, const std::string &workDir, DumpOptions options = {});
 } // namespace replay

@@ -350,6 +350,12 @@ std::vector<GroupMessageRecord> GroupContextStore::snapshot(std::uint64_t groupI
     return {it->second.begin(), it->second.end()};
 }
 
+std::int64_t GroupContextStore::latestSeq() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return nextSeq - 1;
+}
+
 std::map<std::uint64_t, EngagementColdRow> GroupContextStore::loadEngagementCold() const
 {
     std::map<std::uint64_t, EngagementColdRow> result;

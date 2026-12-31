@@ -11,6 +11,8 @@
 | `kleinbot_replay_dump` | 本目录，C++ | 给一个场景，导出“本来要发给主模型的那一份请求” |
 | `kleinbot_replay_dump --reflection` | 本目录，C++ | 给一个回想场景，导出真实的回想提示请求 |
 | `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
+| `kleinbot_replay_dump --continuous` | 本目录，C++ | 给一个多轮场景，导出连续几轮的请求 |
+| 多轮场景 | `continuous-scenes/`，2 个 | 虚构的连续几轮，看后一轮是不是以前一轮开头 |
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
 | 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
 | 被 @ 场景 | `at-scenes/`，14 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
@@ -60,6 +62,24 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --web-tools <场景.json> <�
 `knowledge` 每项还可以带 `kind`（默认 `habit`；`style` 是 ADR-044 的说话方式，只能是全局的，种法与 habit 相同）与 `here` / `user`（旧认识的挂载范围）。说话方式能不能带，由场景里的群聊决定：这一轮材料窗口里群友（不含她自己）的话有多少条用了它的标记（中文引号括起的词或符号），没人用或用得已经很密（≥ 15%）时一定不带，偶尔用时按密度成比例带（`selectStyle`）。偶尔用时具体带不带，是用这一轮的键“群号|这一轮的时刻”（固定时钟加场景最后一行的 `ts`）做的确定性判定：同一场景每次导出结果相同，把最后一行的时刻挪一挪，结果可能不同。场景里没有说话方式时，请求与以前逐字相同。
 
 题库里的人格、认识都是为了出题编的，不是线上的。要问“线上现在这些认识有没有用”，用下面的滚动题。
+
+## 连续几轮
+
+`--continuous` 按连续上下文打开后的样子（ADR-056，线上开关 `kContinuousContextEnabled` 默认关）导出一个场景的连续几轮，用来看后一轮的请求是不是以前一轮开头。可以和 `--web-tools` 一起用。
+
+```bash
+build/linux-debug/tools/replay/kleinbot_replay_dump --continuous \
+    tools/replay/continuous-scenes/continuous-01-keeps-appending.json /tmp/continuous-01.json
+```
+
+场景格式同上，另加 `later_turns`：第一轮之后的各轮，每一轮写 `trigger`（`lull` 或 `address`）、`lines`（`ts` 接着往后数），可选 `people`（这一轮之前她给谁多记了一条）。她说过的话写成 `"self": true` 的行。
+
+导出是 `scene_id`、`turns`、`notes`。`turns` 的每一项是那一轮的 `trigger`、`system`、`messages`、`tools`、`sampling`，以及 `continues_previous`：system 与工具表一字不差、消息以上一轮的全部消息开头时为真。重新开头的那一轮为假，第一轮总是假。导出不调模型，所以场景长到要收摘要时按“摘要没做成”处理。
+
+| 场景 | 看什么 |
+| --- | --- |
+| `continuous-01-keeps-appending` | 四轮都接着上一轮；中间一口气来了 40 条，一条都不漏 |
+| `continuous-02-reopens` | 第三轮之前某人的卡片多了一条、第四轮隔了 40 分钟，这两轮重新开头 |
 
 ## 滚动题：真实现场
 

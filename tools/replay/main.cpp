@@ -1,8 +1,8 @@
-// kleinbot_replay_dump [--at-reply [--split] | --reflection | --web-tools] <场景.json> <输出.json>
+// kleinbot_replay_dump [--at-reply [--split] | --reflection | [--web-tools] [--continuous]] <场景.json> <输出.json>
 // 把一个虚构现场本来要发给主模型的请求导出成 JSON（见 ReplayDump.h）。日志照常打到标准输出，
 // 所以结果写文件、不走标准输出。运行时会切到一个临时目录，库文件与日志都建在里面，结束时删掉。
 // --reflection 导出回想请求，见 ReflectionDump.h；--at-reply 导出群里被 @ 后的回复请求，见 AtReplyDump.h，
-// 加 --split 按会话拆分打开后的样子装配。
+// 加 --split 按会话拆分打开后的样子装配。--continuous 按连续上下文打开后的样子导出连续几轮。
 #include "AtReplyDump.h"
 #include "ReplayDump.h"
 #include "ReflectionDump.h"
@@ -30,6 +30,8 @@ int main(int argc, char **argv)
             options.webTools = true;
             webTools = true;
         }
+        else if (std::string(argv[index]) == "--continuous")
+            options.continuous = true;
         else if (std::string(argv[index]) == "--reflection")
             reflection = true;
         else if (std::string(argv[index]) == "--at-reply")
@@ -41,7 +43,7 @@ int main(int argc, char **argv)
     }
     if (paths.size() != 2)
     {
-        std::cerr << "用法：kleinbot_replay_dump [--at-reply [--split] | --reflection | --web-tools] <场景.json> <输出.json>" << std::endl;
+        std::cerr << "用法：kleinbot_replay_dump [--at-reply [--split] | --reflection | [--web-tools] [--continuous]] <场景.json> <输出.json>" << std::endl;
         return 2;
     }
     if (reflection && webTools)
@@ -52,6 +54,11 @@ int main(int argc, char **argv)
     if (atReply && (reflection || webTools))
     {
         std::cerr << "--at-reply 不能与 --reflection、--web-tools 同时使用" << std::endl;
+        return 2;
+    }
+    if (options.continuous && (atReply || reflection))
+    {
+        std::cerr << "--continuous 只能用于会话轮，不能与 --at-reply、--reflection 同时使用" << std::endl;
         return 2;
     }
     if (split && !atReply)

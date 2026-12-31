@@ -542,7 +542,12 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
     if (scope->kind == GuidanceScope::Kind::Global)
         return textResult("全局的只能按 id 一条一条撤回。");
     if (scope->kind == GuidanceScope::Kind::User)
-        return textResult(forgetPersonText(scope->id, ledger.forgetPerson(scope->id)));
+    {
+        const std::optional<std::size_t> removed = ledger.forgetPerson(scope->id);
+        if (personForgotten)
+            personForgotten(scope->id);
+        return textResult(forgetPersonText(scope->id, removed));
+    }
     if (!groupEraser)
         return textResult("按群忘掉还没接上，这次没有动。");
     return textResult(forgetGroupText(scope->id, groupEraser(scope->id)));

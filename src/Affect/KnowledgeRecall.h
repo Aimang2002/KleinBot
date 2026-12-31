@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -95,6 +96,11 @@ struct KnowledgeCard
 //（仍在“[你的认识]”标题下），编号进 replyIds；判定器那一份不带说话方式
 KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
                                const KnowledgeScope &scope, bool teachingOnly);
+
+// 这个群里现在取用得到的全部认识，编号 → 正文；不看谁在场，也不截上限。连续上下文（ADR-056）用它核对
+// 以前几轮写过的认识还作不作数。参数同 knowledgeCardFor
+std::map<std::int64_t, std::string> usableKnowledge(bool affectEnabled, KnowledgeLedger *ledger,
+                                                    std::uint64_t groupId, bool teachingOnly);
 } // namespace affect
 
 #endif // AFFECT_KNOWLEDGE_RECALL_H

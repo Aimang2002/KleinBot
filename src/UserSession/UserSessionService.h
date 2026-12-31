@@ -1,6 +1,7 @@
 #ifndef USERSESSIONSERVICE_H
 #define USERSESSIONSERVICE_H
 
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -61,6 +62,8 @@ public:
                        WallClock clock = {});
     void setMemoryService(MemoryService *service);
     void setImageAssetStore(ImageAssetStore *store);
+    // 彻底重置一个人之后调用：别处还留着这个人的内容时，在这里跟着清。启动线程前设置一次
+    void setPersonForgotten(std::function<void(uint64_t user_id)> forgotten) { this->personForgotten = std::move(forgotten); }
     void ensureUserExists(const uint64_t user_id);
     // 以前和这个人说过话没有：私聊、群里都算，重置过对话也算。
     // 查不出来时按说过算——她宁可不提，也不能对老朋友说“第一次聊”
@@ -126,6 +129,7 @@ private:
     ConversationStore &store;
     MemoryService *memoryService = nullptr;
     ImageAssetStore *imageAssetStore = nullptr;
+    std::function<void(uint64_t user_id)> personForgotten;
     const WallClock clock;
 };
 

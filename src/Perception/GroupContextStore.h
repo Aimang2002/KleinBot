@@ -79,6 +79,9 @@ public:
     // 某群当前镜像（时间序）；groupContext/选择器读路径，锁内快照拷贝
     std::vector<GroupMessageRecord> snapshot(std::uint64_t groupId) const;
 
+    // 至今用到的最大编号，不分群；一条都没有时为 0
+    std::int64_t latestSeq() const;
+
     // 冷启动自学习状态：启动时整表读入，状态变更时 UPSERT（低频）
     std::map<std::uint64_t, EngagementColdRow> loadEngagementCold() const;
     void saveEngagementCold(std::uint64_t groupId, const EngagementColdRow &row);

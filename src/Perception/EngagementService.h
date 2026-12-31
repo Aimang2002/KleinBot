@@ -60,6 +60,7 @@
 #include "../Port/CardNoteReach.h"
 #include "../utils/Live.h"
 #include "GroupContextStore.h"
+#include "GroupContinuity.h"
 #include "../../Library/nlohmann/json_fwd.hpp"
 #include "../Port/ChatRequest.h"
 #include "../Port/ChatResponse.h"
@@ -125,6 +126,8 @@ struct EngagementSession
     // 下一轮判定写下 reaction_to_last 时，那条读法记成这次决策的反馈（source=in_the_moment）；
     // 她经 @ 路径开口后清空——之后的反应是对那句 @ 回复的，不归这次决策
     std::string lastSpeechDecisionId;
+    // 连续上下文（ADR-056）：触发句与情绪基调是在哪个 mark 下记的；之后被要求忘掉就不再用它们
+    ContinuousContext::Mark contextMark = 0;
     std::string endReason;
 };
 
@@ -159,10 +162,12 @@ public:
 
     // affectOptions：组合根的活值（ADR-023），每个会话轮开头取一次快照（策略选择与 enforce）
     // bot：组合根的活值（ADR-023），每个会话轮开头取一次（只用名字）
+    // continuity：群聊的连续上下文（ADR-056），由组合根持有、须比本服务活得久。空 = 每一轮重新拼材料
     EngagementService(const Live<BotIdentity> &bot, GroupContextStore *store,
                       const Live<AffectOptions> &affectOptions,
                       MessageSenderPort *sender = nullptr,
-                      std::function<std::int64_t()> clock = {});
+                      std::function<std::int64_t()> clock = {},
+                      GroupContinuity *continuity = nullptr);
 
     void setMainAgent(MainAgent mainAgent) { this->mainAgent = std::move(mainAgent); }
     // 计划 v2 生效时的主模型 seam（经历层 E1，ADR-027）：同 MainAgent，但人格之后不追加服务契约
@@ -287,6 +292,13 @@ private:
                                    const std::string &digest,
                                    std::int64_t compressedUpToSeq,
                                    const std::string &moodLine) const;
+    // 连续上下文（ADR-056）用的：最近 30 条，只用来定谁在场、统计说话方式、给判定器看，不进摘要
+    PreparedContext recentWindow(const BotIdentity &bot, const std::vector<GroupMessageRecord> &records,
+                                 const std::string &digest, const std::string &moodLine) const;
+    // 群缓冲里现在能用的消息：接了连续上下文时，去掉被要求忘掉之前的
+    std::vector<GroupMessageRecord> recordsOf(std::uint64_t groupId) const;
+    // 把旧的一段并进滚动摘要（调杂务模型）；没做成返回空串
+    std::string foldIntoDigest(std::uint64_t groupId, const std::string &digest, const std::string &lines) const;
     // chosenSeqs（S3d 可追溯）：非空时接上召回到的消息的 seq
     std::string runContextRecall(const BotIdentity &bot, const nlohmann::json &arguments,
                                  std::uint64_t groupId,
@@ -317,6 +329,7 @@ private:
     const Live<AffectOptions> &affectOptions;
     MessageSenderPort *const sender;
     const std::function<std::int64_t()> clock;
+    GroupContinuity *const continuity;
     mutable std::mutex mutex;
     std::map<std::uint64_t, EngagementSession> sessions;
     std::map<std::uint64_t, ColdState> colds;

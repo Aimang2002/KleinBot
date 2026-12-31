@@ -15,6 +15,7 @@
 #include "ModelApiCaller/Dock.hpp"
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContextStore.h"
+#include "Perception/GroupContinuity.h"
 #include "Persistence/ConversationStore.h"
 #include "Port/OutboundDelivery.h"
 #include "Port/ToolNames.h"
@@ -27,6 +28,7 @@
 #include "../../tests/GroupCardFixture.h"
 #include "../../tests/LegacyKnowledgeSeed.h"
 
+#include <algorithm>
 #include <ctime>
 #include <memory>
 #include <optional>
@@ -47,6 +49,23 @@ public:
         throw DumpError("离线导出不执行联网搜索");
     }
 };
+
+json requestJson(const ChatRequest &request)
+{
+    return {{"system", request.system_prompt},
+            {"messages", messagesJson(request)},
+            {"tools", toolsJson(request.tools)},
+            {"sampling", samplingJson(request)}};
+}
+
+// 这一轮是不是原样接着上一轮：system 与工具表一字不差，消息以上一轮的全部消息开头
+bool continues(const json &previous, const json &next)
+{
+    const json &before = previous.at("messages");
+    const json &after = next.at("messages");
+    return previous.at("system") == next.at("system") && previous.at("tools") == next.at("tools") &&
+           before.size() <= after.size() && std::equal(before.begin(), before.end(), after.begin());
+}
 } // namespace
 
 // 这一天对 kSceneGroup 的对照分组是“照常”（认识照常带），分组测试钉着这个结果
@@ -208,7 +227,9 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
 
     const Live<AffectOptions> affectOptions{AffectOptions{true}}; // 开着、影子期：与线上一致
     NullSender sender;
-    EngagementService service(identity, &groups, affectOptions, &sender, clock);
+    GroupContinuity continuity(groups);
+    EngagementService service(identity, &groups, affectOptions, &sender, clock,
+                              options.continuous ? &continuity : nullptr);
     if (options.webTools)
         service.setTools(&tools, {KleinWebSearchToolName, KleinWebFetchToolName});
     service.setSubmitTurn([](std::uint64_t) {});
@@ -224,58 +245,86 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
                          { return chat.requestInCharacter(managerId, systemNote, history, toolSchemas); });
 
     // ---- 把现场喂进去 ----
-    // lull / address：会话早已在跟（先按 @ 激活过一次）；mention：没有会话，最后一行提到她的名字才开
-    if (trigger != "mention")
-        service.onAtActivated(kSceneGroup, {});
     std::int64_t lastOffset = 0;
-    const std::size_t lineCount = linesFound->size();
-    for (std::size_t index = 0; index < lineCount; ++index)
+    const auto playTurn = [&](const json &lines, const std::string &trigger)
     {
-        const json &line = (*linesFound)[index];
-        GroupMessageRecord record;
-        record.groupId = kSceneGroup;
-        record.isSelf = line.value("self", false);
-        record.userId = record.isSelf ? bot.id : userOf(line);
-        record.nickname = record.isSelf ? bot.name : textOf(line, "nickname");
-        record.text = textOf(line, "text");
-        if (record.text.empty() || (!record.isSelf && record.nickname.empty()))
-            throw DumpError("每一行都要有 text；别人说的还要有 nickname");
-        const std::int64_t offset = line.value("ts", lastOffset);
-        if (offset < lastOffset)
-            throw DumpError("lines 的 ts 要从小到大（相对秒数）");
-        lastOffset = offset;
-        record.timestamp = base + offset;
-        record.messageId = textOf(line, "id");
-        record.replyToMessageId = textOf(line, "reply_to");
-        record.mentionsBot =
-            !record.isSelf && line.value("mentions_bot", mentionsBotName(bot, record.text));
-        const bool last = index + 1 == lineCount;
-        if (last && trigger != "lull" && !record.mentionsBot)
-            throw DumpError("trigger 是 " + trigger + " 时，最后一行要提到她的名字");
-        now = record.timestamp;
-        groups.append(record);
-        if (!record.isSelf)
-            service.onGroupMessage(record, false);
-    }
-    now = base + lastOffset + (trigger == "lull" ? 90 : 2);
+        // lull / address：会话早已在跟（先按 @ 激活过一次）；mention：没有会话，最后一行提到她的名字才开
+        if (trigger != "mention")
+            service.onAtActivated(kSceneGroup, {});
+        const std::size_t lineCount = lines.size();
+        for (std::size_t index = 0; index < lineCount; ++index)
+        {
+            const json &line = lines[index];
+            GroupMessageRecord record;
+            record.groupId = kSceneGroup;
+            record.isSelf = line.value("self", false);
+            record.userId = record.isSelf ? bot.id : userOf(line);
+            record.nickname = record.isSelf ? bot.name : textOf(line, "nickname");
+            record.text = textOf(line, "text");
+            if (record.text.empty() || (!record.isSelf && record.nickname.empty()))
+                throw DumpError("每一行都要有 text；别人说的还要有 nickname");
+            const std::int64_t offset = line.value("ts", lastOffset);
+            if (offset < lastOffset)
+                throw DumpError("lines 的 ts 要从小到大（相对秒数）");
+            lastOffset = offset;
+            record.timestamp = base + offset;
+            record.messageId = textOf(line, "id");
+            record.replyToMessageId = textOf(line, "reply_to");
+            record.mentionsBot =
+                !record.isSelf && line.value("mentions_bot", mentionsBotName(bot, record.text));
+            const bool last = index + 1 == lineCount;
+            if (last && trigger != "lull" && !record.mentionsBot)
+                throw DumpError("trigger 是 " + trigger + " 时，最后一行要提到她的名字");
+            now = record.timestamp;
+            groups.append(record);
+            if (!record.isSelf)
+                service.onGroupMessage(record, false);
+        }
+        now = base + lastOffset + (trigger == "lull" ? 90 : 2);
 
-    service.runTurn(kSceneGroup);
+        service.runTurn(kSceneGroup);
+    };
+    playTurn(*linesFound, trigger);
+
+    json turns = json::array();
+    if (options.continuous)
+    {
+        const auto collect = [&turns, &captured](const std::string &turnTrigger)
+        {
+            if (captured.size() != turns.size() + 1)
+                throw DumpError("第 " + std::to_string(turns.size() + 1) + " 轮没有正好产生一次请求");
+            json turn = requestJson(captured.back().request);
+            turn["trigger"] = turnTrigger;
+            turn["continues_previous"] = !turns.empty() && continues(turns.back(), turn);
+            turns.push_back(std::move(turn));
+        };
+        collect(trigger);
+        for (const json &later : scene.value("later_turns", json::array()))
+        {
+            const std::string laterTrigger = textOf(later, "trigger", "lull");
+            if (laterTrigger != "lull" && laterTrigger != "address")
+                throw DumpError("later_turns 的 trigger 只能是 lull / address");
+            if (!later.contains("lines") || !later["lines"].is_array() || later["lines"].empty())
+                throw DumpError("later_turns 的每一轮都要有 lines（至少一行）");
+            for (const json &person : later.value("people", json::array()))
+                writePersonCard(person, personCards);
+            playTurn(later["lines"], laterTrigger);
+            collect(laterTrigger);
+        }
+    }
     memory.shutdown();
     if (captured.empty())
         throw DumpError("这一轮没有产生请求（会话没有开起来，或材料是空的）");
-    const ChatRequest &request = captured.back().request;
-    return json{
-        {"scene_id", sceneId},
-        {"trigger", trigger},
-        {"expect", textOf(scene, "expect")},
-        {"system", request.system_prompt},
-        {"messages", messagesJson(request)},
-        {"tools", toolsJson(request.tools)},
-        {"sampling", samplingJson(request)},
-        {"notes",
-         {options.webTools ? "注册表里只接联网搜索与抓取，只导出定义与使用说明，不会执行；其余工具没有接"
-                           : "只带会话轮自己的动词，注册表里的工具没有接",
-          "判定器没有接（线上是影子期）",
-          "采样参数是代码默认值，线上的以配置为准"}}};
+    const json notes = {options.webTools ? "注册表里只接联网搜索与抓取，只导出定义与使用说明，不会执行；其余工具没有接"
+                                         : "只带会话轮自己的动词，注册表里的工具没有接",
+                        "判定器没有接（线上是影子期）", "采样参数是代码默认值，线上的以配置为准"};
+    if (options.continuous)
+        return json{{"scene_id", sceneId}, {"turns", turns}, {"notes", notes}};
+    json result = requestJson(captured.back().request);
+    result["scene_id"] = sceneId;
+    result["trigger"] = trigger;
+    result["expect"] = textOf(scene, "expect");
+    result["notes"] = notes;
+    return result;
 }
 } // namespace replay

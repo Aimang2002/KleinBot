@@ -1,0 +1,342 @@
+{
+  "id": "continuous-01-keeps-appending",
+  "pins": "连着四轮，每一轮都原样接着上一轮；第三轮之前一口气来了四十条，一条都不漏",
+  "trigger": "lull",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "facts": "你住在一座靠海的小城。你养了一只叫芝麻的黑猫。",
+  "group_card": [
+    {
+      "attribute": "常聊的话题",
+      "value": "吃的、加班、猫"
+    }
+  ],
+  "knowledge": [
+    {
+      "text": "当两个人在争执时，我不站队",
+      "strength": 0.7
+    },
+    {
+      "text": "当有人问我私人问题时，我可以不答",
+      "teaching": true
+    }
+  ],
+  "people": [
+    {
+      "user": 1001,
+      "nickname": "阿青",
+      "notes": [
+        "做设计的，常加班"
+      ]
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "notes": [
+        "喜欢钓鱼，话痨"
+      ]
+    }
+  ],
+  "lines": [
+    {
+      "user": 1001,
+      "nickname": "阿青",
+      "text": "今天甲方第七次改稿",
+      "ts": 0
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "七次算少的",
+      "ts": 15
+    },
+    {
+      "user": 1001,
+      "nickname": "阿青",
+      "text": "我现在看见红色批注就想吐",
+      "ts": 35
+    }
+  ],
+  "later_turns": [
+    {
+      "trigger": "address",
+      "lines": [
+        {
+          "self": true,
+          "text": "抱抱，红色批注确实吓人",
+          "ts": 135
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "小满你说我是不是该转行卖煎饼",
+          "ts": 155
+        }
+      ]
+    },
+    {
+      "trigger": "lull",
+      "lines": [
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 1 条",
+          "ts": 158
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 2 条",
+          "ts": 161
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 3 条",
+          "ts": 164
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 4 条",
+          "ts": 167
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 5 条",
+          "ts": 170
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 6 条",
+          "ts": 173
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 7 条",
+          "ts": 176
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 8 条",
+          "ts": 179
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 9 条",
+          "ts": 182
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 10 条",
+          "ts": 185
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 11 条",
+          "ts": 188
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 12 条",
+          "ts": 191
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 13 条",
+          "ts": 194
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 14 条",
+          "ts": 197
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 15 条",
+          "ts": 200
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 16 条",
+          "ts": 203
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 17 条",
+          "ts": 206
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 18 条",
+          "ts": 209
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 19 条",
+          "ts": 212
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 20 条",
+          "ts": 215
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 21 条",
+          "ts": 218
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 22 条",
+          "ts": 221
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 23 条",
+          "ts": 224
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 24 条",
+          "ts": 227
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 25 条",
+          "ts": 230
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 26 条",
+          "ts": 233
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 27 条",
+          "ts": 236
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 28 条",
+          "ts": 239
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 29 条",
+          "ts": 242
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 30 条",
+          "ts": 245
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 31 条",
+          "ts": 248
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 32 条",
+          "ts": 251
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 33 条",
+          "ts": 254
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 34 条",
+          "ts": 257
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 35 条",
+          "ts": 260
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 36 条",
+          "ts": 263
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "接龙第 37 条",
+          "ts": 266
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙第 38 条",
+          "ts": 269
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "接龙第 39 条",
+          "ts": 272
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "接龙第 40 条",
+          "ts": 275
+        }
+      ]
+    },
+    {
+      "trigger": "lull",
+      "lines": [
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "接龙到此为止",
+          "ts": 375
+        },
+        {
+          "user": 1004,
+          "nickname": "木木",
+          "text": "散了散了",
+          "ts": 383
+        }
+      ]
+    }
+  ]
+}

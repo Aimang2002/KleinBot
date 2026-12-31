@@ -152,7 +152,7 @@ void UserSessionService::startNewTopicUnlock(const uint64_t user_id, Person &per
 bool UserSessionService::resetContext(const uint64_t user_id)
 {
     const Live<BotIdentity>::Snapshot bot = this->botIdentity.get();
-    std::lock_guard<std::mutex> lock(this->mutex_message);
+    std::unique_lock<std::mutex> lock(this->mutex_message);
     this->ensureUserExistsUnlock(user_id, *bot);
     auto user = this->user_messages->find(user_id);
     // 彻底重置会删除之前的所有信息，但不包括人格信息
@@ -169,6 +169,9 @@ bool UserSessionService::resetContext(const uint64_t user_id)
     user->second.system_prompt = this->store.loadPersona(user_id);
     if (user->second.system_prompt.empty())
         user->second.system_prompt = this->loadSoulFallback(*bot);
+    lock.unlock();
+    if (this->personForgotten)
+        this->personForgotten(user_id);
     return cleared;
 }
 

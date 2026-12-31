@@ -878,3 +878,23 @@ TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)
     scene.erase("context_digest");
     EXPECT_THROW(dumpAt(scene), replay::DumpError);
 }
+
+// 连续几轮的导出（ADR-056）：后一轮以前一轮开头；资料变了、隔得太久才重新开头
+TEST(ReplayDumpTest, ContinuousScenesContinueUntilTheyMustReopen)
+{
+    const std::vector<std::pair<std::string, std::vector<bool>>> expected = {
+        {"continuous-01-keeps-appending", {false, true, true, true}},
+        {"continuous-02-reopens", {false, true, false, false}}};
+    for (const auto &[name, continues] : expected)
+    {
+        std::ifstream input(kAtScenesDir.parent_path() / "continuous-scenes" / (name + ".json"));
+        ASSERT_TRUE(input) << name;
+        TemporaryDirectory directory;
+        replay::DumpOptions options;
+        options.continuous = true;
+        const json turns = replay::dumpScene(json::parse(input), directory.path(), options).at("turns");
+        ASSERT_EQ(turns.size(), continues.size());
+        for (std::size_t index = 0; index < turns.size(); ++index)
+            EXPECT_EQ(turns[index].at("continues_previous").get<bool>(), continues[index]) << name << " 第 " << index + 1 << " 轮";
+    }
+}

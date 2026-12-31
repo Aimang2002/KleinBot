@@ -1,0 +1,118 @@
+{
+  "id": "continuous-02-reopens",
+  "pins": "第二轮接着写；第三轮之前她多记了阿青一条，那一行变了，重开；第四轮隔了四十分钟，重开",
+  "trigger": "lull",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "facts": "你住在一座靠海的小城。你养了一只叫芝麻的黑猫。",
+  "group_card": [
+    {
+      "attribute": "常聊的话题",
+      "value": "吃的、加班、猫"
+    }
+  ],
+  "knowledge": [
+    {
+      "text": "当两个人在争执时，我不站队",
+      "strength": 0.7
+    },
+    {
+      "text": "当有人问我私人问题时，我可以不答",
+      "teaching": true
+    }
+  ],
+  "people": [
+    {
+      "user": 1001,
+      "nickname": "阿青",
+      "notes": [
+        "做设计的，常加班"
+      ]
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "notes": [
+        "喜欢钓鱼，话痨"
+      ]
+    }
+  ],
+  "lines": [
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "周末去水库钓了一天",
+      "ts": 0
+    },
+    {
+      "user": 1001,
+      "nickname": "阿青",
+      "text": "钓到啥了",
+      "ts": 20
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "钓到一只拖鞋",
+      "ts": 35
+    }
+  ],
+  "later_turns": [
+    {
+      "trigger": "lull",
+      "lines": [
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "哈哈哈哈",
+          "ts": 135
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "还是左脚的",
+          "ts": 145
+        }
+      ]
+    },
+    {
+      "trigger": "lull",
+      "people": [
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "notes": [
+            "怕鱼腥味"
+          ]
+        }
+      ],
+      "lines": [
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "下次别带我",
+          "ts": 245
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "你又没来过",
+          "ts": 257
+        }
+      ]
+    },
+    {
+      "trigger": "address",
+      "lines": [
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "小满下周去不去水库",
+          "ts": 2657
+        }
+      ]
+    }
+  ]
+}
