@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """接话信号（WP1.1）：她那句话之后，有没有人冲着她来。
 
-为什么要每小时跑：``group_messages`` 只留 24 小时（每群 300 条），晚了现场就没了。
+为什么要每 15 分钟跑：``group_messages`` 每群只留最近 300 条、24 小时内的，活跃的群不到一小时就
+滚掉，晚了现场就没了。
 对本脚本的口径有异议时改这里，并同步 README.md 与 tests/affect_eval_outcomes_test.py。
 
 口径
