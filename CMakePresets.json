@@ -135,7 +135,7 @@
       "inherits": "linux-debug",
       "configurePreset": "linux-tsan",
       "environment": {
-        "TSAN_OPTIONS": "second_deadlock_stack=1"
+        "TSAN_OPTIONS": "second_deadlock_stack=1:suppressions='${sourceDir}/tests/tsan-suppressions.txt'"
       },
       "execution": {
         "jobs": 4,

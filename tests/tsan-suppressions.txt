@@ -1,0 +1,7 @@
+# ThreadSanitizer 的误报名单，由 CMakePresets.json 里 linux-tsan 的 TSAN_OPTIONS 读入。
+# 只收确认过的误报：写明为什么不是真的竞争，精确到函数；项目自己的问题去修，不写进来。
+
+# 异常跨线程传递（std::future 带回的异常）时，两边各握一份引用，后放手的那边释放异常对象。
+# 引用计数的增减是原子操作，但编在 libstdc++.so 里、没有插桩，TSan 看不到它带来的先后，
+# 于是把“这边读过异常、放手，那边随后释放”报成竞争。
+race:std::__exception_ptr::exception_ptr::_M_release
