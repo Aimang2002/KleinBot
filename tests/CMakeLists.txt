@@ -110,6 +110,9 @@ add_executable(kleinbot_tests
 
 add_executable(transport_contract_driver TransportContractDriver.cpp)
 
+kleinbot_enable_warnings(kleinbot_tests)
+kleinbot_enable_warnings(transport_contract_driver)
+
 target_link_libraries(kleinbot_tests
     PRIVATE
         kleinbot_core

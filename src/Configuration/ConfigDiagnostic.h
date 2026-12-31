@@ -27,8 +27,8 @@ enum class ConfigErrorCategory
 
 struct ConfigDiagnostic
 {
-    ConfigSeverity severity;
-    ConfigErrorCategory category;
+    ConfigSeverity severity = ConfigSeverity::Info;
+    ConfigErrorCategory category = ConfigErrorCategory::Source;
     std::string path;
     std::string message;
     // 由 Configuration/ModelReferenceCheck 产出的“配置引用的模型不在注册表”诊断：

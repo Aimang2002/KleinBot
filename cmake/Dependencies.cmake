@@ -25,7 +25,7 @@ function(kleinbot_configure_dependencies)
                 DESTINATION "${KLEINBOT_BOOST_SOURCE_DIR}"
             )
         endif()
-        target_include_directories(kleinbot_boost INTERFACE
+        target_include_directories(kleinbot_boost SYSTEM INTERFACE
             "${KLEINBOT_BOOST_SOURCE_DIR}"
         )
         target_compile_definitions(kleinbot_boost INTERFACE
@@ -44,7 +44,7 @@ function(kleinbot_configure_dependencies)
         add_library(kleinbot_sqlite_bundled STATIC
             "${kleinbot_sqlite_source_SOURCE_DIR}/sqlite3.c"
         )
-        target_include_directories(kleinbot_sqlite_bundled PUBLIC
+        target_include_directories(kleinbot_sqlite_bundled SYSTEM PUBLIC
             "${kleinbot_sqlite_source_SOURCE_DIR}"
         )
         target_link_libraries(kleinbot_sqlite INTERFACE kleinbot_sqlite_bundled)

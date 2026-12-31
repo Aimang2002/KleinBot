@@ -25,7 +25,7 @@ namespace utils
     // 分离Command和Prompt
     inline std::string CP_split(std::string message, std::string command)
     {
-        int command_size = command.size();
+        const std::string::size_type command_size = command.size();
         std::string res;
         std::string subs = message.substr(0, command_size + 3);
         if (message.size() < command_size)
@@ -47,7 +47,7 @@ namespace utils
     // 判断命令是否存在
     inline bool check_command_exists(const std::string &message, const std::string command)
     {
-        int command_size = command.size();
+        const std::string::size_type command_size = command.size();
         std::string res;
         std::string subs = message.substr(0, command_size + 3);
         if (message.size() < command_size)

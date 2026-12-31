@@ -1,6 +1,6 @@
 #include "ModelListCommand.h"
 
-CommandResult ModelListCommand::execute(const CommandContext &ctx)
+CommandResult ModelListCommand::execute(const CommandContext &)
 {
     const std::vector<ChatModel> models = this->chatModels.all();
     if (models.empty())

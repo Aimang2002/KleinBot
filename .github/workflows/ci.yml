@@ -46,6 +46,7 @@ jobs:
           - preset: linux-debug
             binary: KleinBot_debug
             tests: true
+            warnings_as_errors: true
             timeout: 45
           # 任何报告都让出问题的进程以非零码退出，对应的测试随之失败
           - preset: linux-asan
@@ -63,6 +64,7 @@ jobs:
           - preset: linux-release
             binary: KleinBot
             tests: false
+            warnings_as_errors: true
             timeout: 45
     steps:
       # 默认浅克隆（fetch-depth: 1）即可：版本头只需要 git rev-parse HEAD
@@ -94,8 +96,11 @@ jobs:
           key: ccache-${{ matrix.preset }}-${{ github.sha }}
           restore-keys: ccache-${{ matrix.preset }}-
 
+      # 警告当错误只在 gcc 的两个普通构建里开；sanitizer 与 Windows 换了编译器或优化方式，警告会不同
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: >-
+          cmake --preset ${{ matrix.preset }}
+          -DKLEINBOT_WARNINGS_AS_ERRORS=${{ matrix.warnings_as_errors && 'ON' || 'OFF' }}
 
       - name: Build
         run: |

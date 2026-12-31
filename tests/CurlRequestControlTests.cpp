@@ -702,7 +702,9 @@ TEST(OneBotChannelProxyTest, PlainCurlWouldFollowTheDeadProxy)
     EXPECT_EQ(onebot.hits.load(), hitsAfterPlain + 1);
     // libcurl 认得 127.0.0.0/8 的版本会直连成功，那时这条对照不成立，不算失败
     if (plain != CURLE_OK)
+    {
         EXPECT_EQ(hitsAfterPlain, 0);
+    }
 }
 
 namespace

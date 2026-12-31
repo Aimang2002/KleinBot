@@ -401,5 +401,7 @@ TEST(ToolGuidanceTest, OnlyLookupToolsKeepTheirResultsForLaterTurns)
     EXPECT_EQ(lookedUp("send_image"), "");
     for (const std::string &name : tools.registry.registeredNames())
         if (name != "klein_web_search" && name != "klein_web_fetch" && name != "inspect_image")
+        {
             EXPECT_EQ(lookedUp(name), "") << name << " 默认不留";
+        }
 }

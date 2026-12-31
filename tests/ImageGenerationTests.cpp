@@ -201,7 +201,9 @@ TEST(ImageGenerationTest, FailuresAreFixedSentencesForUserAndModel)
         EXPECT_TRUE(toModel.outbound_messages.empty());
         EXPECT_FALSE(has(log, "sk-test")) << log;
         if (!response.error_message.empty())
+        {
             EXPECT_TRUE(has(log, "Account test-org is overdue")) << log;
+        }
     }
 }
 
@@ -243,7 +245,9 @@ TEST(InspectImageFailureTest, ModelSeesAFixedReasonAndTheLogKeepsTheOriginal)
         EXPECT_EQ(result.model_content, expected);
         EXPECT_FALSE(has(log, "sk-test")) << log;
         if (!response.error_message.empty())
+        {
             EXPECT_TRUE(has(log, "Account test-org is overdue")) << log;
+        }
     }
 
     Drawing working({}, visionWith(200, "一只猫"));

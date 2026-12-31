@@ -113,7 +113,7 @@ VisionResponse AnthropicStandard::request_vision(const ChatModel &model, const s
     return deserialize_result;
 }
 
-ImageResponse AnthropicStandard::request_image(const ChatModel &model, const std::string &model_name, const std::string &prompt)
+ImageResponse AnthropicStandard::request_image(const ChatModel &, const std::string &, const std::string &)
 {
     if (CurlRequestControl::cancellationRequested(running))
     {

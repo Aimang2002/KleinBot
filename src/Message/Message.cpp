@@ -99,9 +99,9 @@ Message::Message(UserSessionService &userSession, ChatService &chatService,
       imageAssetStore(imageAssetStore), registry(registry),
       options(options),
       typingIndicator(typingIndicator), perception(perception),
-      groupContext(groupContext), decisionRecorder(decisionRecorder), sharedAssets(sharedAssets),
+      groupContext(groupContext), decisionRecorder(decisionRecorder),
       decisionPolicy(decisionPolicy), affectOptions(affectOptions), deployerFacts(deployerFacts),
-      knowledgeLedger(knowledgeLedger), clock(orSystemClock(std::move(clock))),
+      knowledgeLedger(knowledgeLedger), sharedAssets(sharedAssets), clock(orSystemClock(std::move(clock))),
       splitConversations(splitConversations)
 {
 }

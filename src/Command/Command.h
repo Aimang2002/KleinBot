@@ -7,8 +7,8 @@
 
 struct CommandContext
 {
-    uint64_t user_id;
-    uint64_t group_id;
+    uint64_t user_id = 0;
+    uint64_t group_id = 0;
     std::string message_type; // 群消息或私有消息
     const InboundMessage &data;
 };

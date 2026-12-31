@@ -777,8 +777,10 @@ TEST(AtReplyDumpTest, SplitDumpLeavesEveryPersonalLineOut)
         const std::string question = questionText(request);
         for (const json &row : scene.value("history", json::array()))
             if (row.at("venue") == "private")
+            {
                 EXPECT_EQ(question.find(row.at("text").get<std::string>()), std::string::npos)
                     << entry.path() << "：" << row.at("text");
+            }
     }
     EXPECT_EQ(scenes, 14u);
 }

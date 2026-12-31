@@ -466,7 +466,9 @@ TEST(KnowledgeRecallTest, SelectStyleCarriesWithProbabilityProportionalToDensity
         const std::optional<affect::KnowledgeEntry> again = affect::selectStyle(pool, texts, key, false);
         EXPECT_EQ(first.has_value(), again.has_value()) << key;
         if (first)
+        {
             EXPECT_EQ(first->id, 7);
+        }
     }
 }
 

@@ -5,8 +5,10 @@ add_library(kleinbot_replay STATIC
     ReflectionDump.cpp
     ReplayDump.cpp
     ReplayParts.cpp)
+kleinbot_enable_warnings(kleinbot_replay)
 target_link_libraries(kleinbot_replay PUBLIC kleinbot_core)
 target_compile_features(kleinbot_replay PUBLIC cxx_std_17)
 
 add_executable(kleinbot_replay_dump main.cpp)
+kleinbot_enable_warnings(kleinbot_replay_dump)
 target_link_libraries(kleinbot_replay_dump PRIVATE kleinbot_replay)

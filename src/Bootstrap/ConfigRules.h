@@ -69,9 +69,9 @@ using ConfigFieldChanged = bool(const SchemaConfig &current, const SchemaConfig 
 
 struct ConfigRule
 {
-    const char *path;            // 差异条目与反馈里的路径（与改造前逐字相同）
+    const char *path = nullptr;  // 差异条目与反馈里的路径（与改造前逐字相同）
     ConfigEffect effect;         // restart() / applies(函数)
-    ConfigFieldChanged *changed; // field<成员指针链>
+    ConfigFieldChanged *changed = nullptr; // field<成员指针链>
 };
 
 namespace config_rules_detail

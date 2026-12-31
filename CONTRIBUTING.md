@@ -35,6 +35,8 @@ cmake --build --preset linux-debug
 ctest --preset linux-debug
 ```
 
+编译不应有警告：CI 的 `linux-debug` 与 `linux-release` 把警告当错误，本地要一样严就在配置时加 `-DKLEINBOT_WARNINGS_AS_ERRORS=ON`。
+
 Linux 预设默认 4 路并行；装了 ccache 会自动启用（`-DKLEINBOT_USE_CCACHE=OFF` 关闭）。
 
 只跑一组测试：

@@ -17,7 +17,7 @@ enum class ConfigChangeImpact
 struct ConfigChange
 {
     std::string path;
-    ConfigChangeImpact impact;
+    ConfigChangeImpact impact = ConfigChangeImpact::Dynamic;
 };
 
 class ConfigDiff

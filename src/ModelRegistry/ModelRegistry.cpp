@@ -198,7 +198,7 @@ bool ModelRegistry::reload()
     std::vector<ChatModel> parsed;
     const nlohmann::json &models = document["Models"];
     parsed.reserve(models.size());
-    for (int i = 0; i < models.size(); i++)
+    for (std::size_t i = 0; i < models.size(); i++)
     {
         const nlohmann::json &model = models[i];
         if (!model.is_object())

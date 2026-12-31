@@ -101,6 +101,8 @@ cmake --preset linux-tsan && cmake --build --preset linux-tsan && setarch x86_64
 
 CI runs both on every push, so running them locally is optional.
 
+Our own targets build with `-Wall -Wextra` and must stay warning-free: CI turns on `KLEINBOT_WARNINGS_AS_ERRORS` for `linux-debug` and `linux-release`. New targets must call `kleinbot_enable_warnings` (`cmake/CompileWarnings.cmake`).
+
 Without a preset, configure defaults to Release; pass `-DCMAKE_BUILD_TYPE=Debug` for a debug build. Do not use the retired `DEBUG` option.
 
 Windows MinGW Release:

@@ -157,9 +157,11 @@ include_directories(
 )
 
 include(cmake/Dependencies.cmake)
+include(cmake/CompileWarnings.cmake)
 kleinbot_configure_dependencies()
 
 add_library(kleinbot_core STATIC ${CORE_SRC})
+kleinbot_enable_warnings(kleinbot_core)
 target_include_directories(kleinbot_core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(kleinbot_core PUBLIC cxx_std_17)
 target_link_libraries(kleinbot_core
@@ -201,6 +203,7 @@ add_custom_target(kleinbot_refresh_version
 add_dependencies(kleinbot_core kleinbot_refresh_version)
 
 add_executable(KleinBot src/main.cpp)
+kleinbot_enable_warnings(KleinBot)
 set_target_properties(KleinBot PROPERTIES OUTPUT_NAME ${KLEINBOT_OUTPUT_NAME})
 target_link_libraries(KleinBot PRIVATE kleinbot_core)
 if(MINGW AND KLEINBOT_STATIC_MINGW_RUNTIME)

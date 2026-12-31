@@ -248,15 +248,6 @@ struct Harness
     }
 };
 
-BotIdentity botIdentity()
-{
-    BotIdentity bot;
-    bot.id = 987654321;
-    bot.managerId = 123456789;
-    bot.name = "Klein";
-    return bot;
-}
-
 std::string repeatUtf8(const std::string &unit, int times)
 {
     std::string text;

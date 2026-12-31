@@ -162,7 +162,8 @@ void Log::info(std::string message)
     std::cout << "\033[32m" << "[" << getCurrentTime("y+h") << "] " << "INFO: " << impl->messageLengthCheck(message) << "\033[0m\n";
 }
 
-void Log::debug(std::string message)
+// 发布版不打调试日志，函数体是空的，参数用不上
+void Log::debug([[maybe_unused]] std::string message)
 {
 #ifdef DEBUG
     std::cout << "\033[38;5;208m" << "[" << getCurrentTime("y+h") << "] " << "DEBUG: " << impl->messageLengthCheck(message) << "\033[0m\n";

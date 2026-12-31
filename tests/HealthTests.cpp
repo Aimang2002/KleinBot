@@ -793,7 +793,9 @@ TEST(HealthAggregatorTest, TransientDurationSurvivesSampleCap)
         for (int i = 0; i < 10; ++i)
             aggregator.report(failedSignal("m1", HealthSeverity::Transient, 429, "限流"));
         if (second < 60)
+        {
             EXPECT_TRUE(aggregator.collect(now).empty()) << second;
+        }
     }
 
     const std::vector<HealthEvent> events = aggregator.collect(1300);

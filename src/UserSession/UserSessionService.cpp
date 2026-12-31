@@ -44,8 +44,8 @@ std::string defaultPersonality(const BotIdentity &bot)
 UserSessionService::UserSessionService(const ModelRegistry &mr, ConversationStore &store,
                                        const Live<BotIdentity> &bot, const Live<ChatOptions> &chat,
                                        const std::string &soulFile, WallClock clock)
-    : registry(mr), botIdentity(bot), chatOptions(chat),
-      user_messages(std::make_unique<std::unordered_map<uint64_t, Person>>()),
+    : user_messages(std::make_unique<std::unordered_map<uint64_t, Person>>()),
+      registry(mr), botIdentity(bot), chatOptions(chat),
       soul_file(soulFile), store(store), clock(orSystemClock(std::move(clock)))
 {
 }

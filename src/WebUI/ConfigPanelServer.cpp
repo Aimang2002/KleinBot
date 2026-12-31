@@ -325,7 +325,7 @@ void serveOnce(const ConfigPanelServer::ServerFactory &makeServer, const std::st
 
 // 供应商外呼接口共用的密钥解析：请求显式携带明文优先；
 // 掩码哨兵/缺省时按 index 回退注册表中已保存的密钥
-std::string resolveProviderApiKey(const json &body, const ConfigSnapshotStore &store)
+std::string resolveProviderApiKey(const json &body)
 {
     std::string apiKey;
     if (body.contains("api_key") && body["api_key"].is_string())
@@ -838,8 +838,8 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
 
     // 面板代为调用供应商的标准模型列表接口，浏览器直连会被 CORS 挡住；
     // 密钥明文可由请求携带（未保存的新供应商），掩码/缺省时回退注册表中已存的密钥
-    server->Post("/api/models/available", [&store](const httplib::Request &request,
-                                                   httplib::Response &response) {
+    server->Post("/api/models/available", [](const httplib::Request &request,
+                                             httplib::Response &response) {
         json body;
         try
         {
@@ -878,7 +878,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
             return;
         }
 
-        std::string apiKey = resolveProviderApiKey(body, store);
+        std::string apiKey = resolveProviderApiKey(body);
         if (apiKey.empty())
         {
             reject(422, "该供应商尚未配置 API Key，无法拉取模型列表");
@@ -906,8 +906,8 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
     // 视觉能力探测：向指定模型发一条 1x1 图片 + 极短文字的多模态请求，
     // 按响应把结论分类为 vision / no-vision / unknown（三态，失败不算“不支持”）。
     // 恒返回 200 + result 字段，前端据此渲染，无需按 HTTP 状态区分探测结论
-    server->Post("/api/models/check-vision", [&store](const httplib::Request &request,
-                                                     httplib::Response &response) {
+    server->Post("/api/models/check-vision", [](const httplib::Request &request,
+                                                httplib::Response &response) {
         json body;
         try
         {
@@ -952,7 +952,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
             return;
         }
 
-        const std::string apiKey = resolveProviderApiKey(body, store);
+        const std::string apiKey = resolveProviderApiKey(body);
         if (apiKey.empty())
         {
             reject(422, "该供应商尚未配置 API Key，无法探测");

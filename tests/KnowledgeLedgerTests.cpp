@@ -182,11 +182,6 @@ const Live<AffectOptions> &affectOn()
     static const Live<AffectOptions> live{AffectOptions{true}};
     return live;
 }
-const Live<AffectOptions> &affectOff()
-{
-    static const Live<AffectOptions> live{AffectOptions{}};
-    return live;
-}
 } // namespace
 
 // ---------- 表与延迟打开 ----------

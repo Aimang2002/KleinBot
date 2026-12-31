@@ -23,14 +23,14 @@ struct ImageMessage
         LocalPath
     };
 
-    Source source;
+    Source source = Source::Base64;
     std::string data;
 };
 
 // 音乐分享：当前只用网易云，platform 字段先 YAGNI
 struct MusicMessage
 {
-    long long song_id;
+    long long song_id = 0;
 };
 
 // 语音消息：GPT-SoVITS 生成后给的本地音频路径
