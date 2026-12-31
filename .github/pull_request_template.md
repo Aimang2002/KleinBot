@@ -31,10 +31,10 @@
 - [ ] **配置键**：`SchemaConfig.h`、`ConfigLoader.cpp`、`ConfigTemplate.cpp`、`config.example.json`、`RuntimeSettings`、规则表 `ConfigRules.cpp`、`panel.html`、相关测试、卷 04 与 README；示例配置的自检没有未知字段告警
 - [ ] **入站消息字段**：`Port/InboundMessage.h`、`OneBotEventDecoder`、卷 05 与卷 06
 - [ ] **SQLite 表**：对应 Store 的建表语句、卷 13、集成测试
-- [ ] **线程或调度点**：`main.cpp` 的生命周期与退出链、卷 22、`technical-design.md` §4.2
+- [ ] **线程或调度点**：`main.cpp` 的生命周期与退出链、卷 22；线程的种类变了再改 `technical-design.md` §4.2
 - [ ] **新增或删除模块、源文件**：卷 01 的目录地图、`architecture_dependency_test.py`、卷 21 的测试清单
-- [ ] **计数或枚举变了**：全仓搜过这个数字或枚举名
-- [ ] **文档**：`docs/technical-design.md` 与相关的 tech-max 卷已同步
+- [ ] **枚举或常量变了**：全仓搜过枚举名或旧值；常量的值只写在拥有它的那一卷
+- [ ] **文档**：写着这个事实的那一处已更新（细节在 tech-max 对应的卷，整体设计在 `docs/technical-design.md`）
 
 ## 提交前确认
 

@@ -27,7 +27,8 @@ AI 代理没有自己的角色：它替哪个人干活，就按那个人的角�
 | 待办、缺陷、没排期的想法 | GitHub Issues | 公开 |
 | 动手之前的设计 | 贡献者写在 Issue 里；维护者也可以写成本地的设计笔记 | Issue 公开，笔记不公开 |
 | 已经定下的架构决策 | `docs/adr/` | 公开 |
-| 系统现在是什么样 | `docs/technical-design.md`、`docs/tech-max/` | 公开 |
+| 系统现在是什么样：整体、边界、为什么 | `docs/technical-design.md` | 公开 |
+| 系统现在是什么样：流程、表、字段、常量 | `docs/tech-max/` 对应的卷 | 公开 |
 | 对使用者可见的变化 | `CHANGELOG.md` | 公开 |
 | 已知限制（当前事实，不一定打算改） | `docs/technical-design.md` §23 | 公开 |
 | 当前进度、部署记录、迭代日志、设计笔记 | 维护者的本地笔记，入口是仓库根的 `CLAUDE.md` §12 | 不公开，克隆仓库拿不到 |
@@ -134,11 +135,22 @@ Run the narrowest relevant tests first, then `ctest --preset linux-debug`. Do no
 - Pin automatically downloaded dependency versions and verify archive hashes.
 - Keep bundled dependencies minimal; do not vendor full Boost, OpenSSL, or platform-specific prebuilt library trees without an explicit design decision.
 - MinGW and MSVC binaries are ABI/toolchain-specific and must not share compiled third-party artifacts.
-- Update `README.md`, `CMakePresets.json`, and `docs/technical-design.md` whenever supported build commands, dependency versions, runtime DLL requirements, or packaging behavior changes.
+- Update `README.md`, `CMakePresets.json`, and `docs/tech-max/02-构建体系与依赖.md` whenever supported build commands, dependency versions, runtime DLL requirements, or packaging behavior changes; update `docs/technical-design.md` as well when the build or packaging approach itself changes.
 
 ## Documentation and Milestone Sync
 
-`docs/technical-design.md` is the source of truth for the currently adopted architecture, build chain, persistence behavior, and packaging plan. At the end of a meaningful development phase—or whenever the user asks for a阶段性总结—review and update it before final handoff.
+Write each fact in one place and link to it from everywhere else. When documents disagree with each other or with the code, the code wins; fix the document.
+
+| Document | What belongs there |
+| --- | --- |
+| `docs/technical-design.md` | The whole picture: module boundaries, data flow, invariants, why it is designed this way, known limitations. No function-level steps and no constant values; link to the volume instead. |
+| `docs/tech-max/` volumes | The details: flows, tables, fields, constants. Each constant's value appears once, in the volume that owns it, next to its name in the code. Everywhere else, including the same volume, use the name or a description. |
+| `README.md` | What users need: setup, commands, and the numbers they have to know. No development details. |
+| `docs/adr/`, released sections of `CHANGELOG.md` | History. Do not rewrite them when the current state changes. |
+
+Do not write counts that change as the project grows (how many tables, tests, commands, config keys, threads). Name the things or link to the list.
+
+At the end of a meaningful development phase—or whenever the user asks for a阶段性总结—review `docs/technical-design.md` and update it before final handoff.
 
 Documentation rules:
 
@@ -147,13 +159,12 @@ Documentation rules:
 - Update build chain, dependency acquisition, release packaging, resource lifecycle, context persistence, permissions, and test coverage when those areas change.
 - Remove or rewrite statements made obsolete by the implementation; do not only append new notes.
 - For every change visible to users or deployers (features, behavior changes, config keys or commands added or removed, fixes), add a line to the “未发布” section of `CHANGELOG.md` in the same change, written for users rather than developers. Internal refactors do not need one. At release time that section is renamed to the version and date, and its text becomes the GitHub release notes.
-- Keep `README.md` focused on user-facing setup and build commands; keep design rationale and invariants in `docs/technical-design.md`.
-- Keep `docs/tech-max/` (per-volume walkthrough docs) in sync with `docs/technical-design.md`: whenever a change touches behavior described in a tech-max volume, update that volume in the same change, including indirect details such as counts, enum lists, cross-volume references, and end-to-end walkthrough examples.
+- When a change touches behavior described in a tech-max volume, update that volume in the same change, including enum lists, cross-volume references, and end-to-end walkthrough examples. Touch `docs/technical-design.md` only when the whole picture changes.
 - `AGENTS.md`, `docs/design-philosophy.md`, `docs/technical-design.md`, `docs/adr/` and `docs/tech-max/` are tracked and public (since 2026-11-24). Everything else under `docs/` and `CLAUDE.md` are local working notes and stay Git-ignored; do not force-add them. Before committing anything under `docs/`, check it for secrets, real QQ/group IDs, chat excerpts and machine-specific paths.
 
 ### 关联点必须一次改全（2026-09-15 项目规则，起因：perception 节漏进配置骨架/示例致面板分区不渲染）
 
-改动不能只改"手头这一处"。任何被多个文件描述的事实（配置键、消息字段、表、线程、计数、枚举、模块清单）都有若干**关联点**，必须同一次改动内全部更新，否则就会出现"代码能用但面板看不见/用户照抄示例收到未知字段警告/文档与代码不符"的半成品状态。
+改动不能只改"手头这一处"。任何被多个文件描述的事实（配置键、消息字段、表、线程、枚举、模块清单）都有若干**关联点**，必须同一次改动内全部更新，否则就会出现"代码能用但面板看不见/用户照抄示例收到未知字段警告/文档与代码不符"的半成品状态。
 
 做法：动工前先 grep 该标识符在全仓的出现，列出关联点清单再逐项改完；提交前复查清单。
 
@@ -162,9 +173,10 @@ Documentation rules:
 - **加/改配置键**：`SchemaConfig.h`、`ConfigLoader.cpp`（两级 unknownFields 白名单 + 校验）、**`ConfigTemplate.cpp`（首跑骨架）**、**`config.example.json`**、`RuntimeSettings` 映射、规则表 `Bootstrap/ConfigRules.cpp` 加一行并回答是否实时生效（`applies(应用函数)` 或 `restart()`，2026-11-15 起取代改 `ConfigDiff.cpp`）、模块 Options + 组合根装配、`panel.html`（专用交互则接 `collectConfig`）、测试（含 `ConfigRulesTests` 的键数断言）、卷04 + README。
 - **加/改入站字段**：`Port/InboundMessage.h`、`OneBotEventDecoder`、卷05 字段提取表、卷06 字段表、消费方所在卷。
 - **加 SQLite 表或列**：在那个模块的升级步骤末尾接一步（不改已有的步骤，见卷20 §7）、卷13 表汇总与生命周期总表、`SchemaUpgradeTests`。
-- **加线程/调度点**：`main.cpp` 生命周期、卷22 线程表、technical-design §4.2、退出链。
+- **加线程/调度点**：`main.cpp` 生命周期、卷22 线程表、退出链；线程的种类变了再改 technical-design §4.2。
 - **加模块/源文件**：卷01 目录地图与体量参考、`architecture_dependency_test.py` 依赖约束、测试文件清单（卷21）。
-- **计数值/枚举变化**：全仓 grep 该数字或枚举名（卷内多处引用，如"全库 N 张表""M 个测试文件"）。
+- **枚举变化**：全仓 grep 该枚举名。
+- **改常量的值**：改拥有它的那一卷；使用者要知道的再改 README。顺手 grep 旧值，发现别处又写了一遍就换成常量名。
 
 自检命令：`cp config.example.json /tmp/check.json && ./build/KleinBot_debug --config /tmp/check.json --check-config`（未知字段告警须为 0）。
 
