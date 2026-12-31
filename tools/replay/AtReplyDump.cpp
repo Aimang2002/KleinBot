@@ -13,8 +13,10 @@
 #include "Message/Message.h"
 #include "ModelApiCaller/Dock.hpp"
 #include "Network/OneBotApiChannel.h"
+#include "Perception/EngagementService.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupContextStore.h"
+#include "Perception/GroupContinuity.h"
 #include "Perception/GroupListService.h"
 #include "Perception/PerceptionChannel.h"
 #include "Perception/PerceptionStore.h"
@@ -250,9 +252,9 @@ InboundMessage groupMessage(std::uint64_t user, const std::string &nickname, con
 }
 
 // 群里先前说过的话：别人的经 observe 入库，她自己的经 recordOutbound 入库，都是线上的入口。
-// now 是场景时钟的当前时刻，逐行拨到说话的时候，最后停在被 @ 那一刻
+// now 是场景时钟的当前时刻，逐行拨到说话的时候，最后停在被 @ 那一刻。turn 是第几轮，只用来给没写编号的行编号
 void replayGroupLines(const json &scene, std::int64_t triggerTime, std::int64_t &now,
-                      GroupContextService &groupContext, PerceptionChannel &perception)
+                      GroupContextService &groupContext, PerceptionChannel &perception, std::size_t turn = 0)
 {
     std::int64_t offset = kEarliestOffset;
     int index = 0;
@@ -270,7 +272,7 @@ void replayGroupLines(const json &scene, std::int64_t triggerTime, std::int64_t 
         }
         InboundMessage message =
             groupMessage(userOf(line), requiredText(line, "nickname", "lines 里别人说的每一行"), text, saidAt);
-        message.message_id_raw = textOf(line, "id", "line-" + std::to_string(index));
+        message.message_id_raw = textOf(line, "id", "line-" + (turn == 0 ? std::string() : std::to_string(turn) + "-") + std::to_string(index));
         message.reply_to_message_id_raw = textOf(line, "reply_to");
         const bool mentionsBot = line.value("mentions_bot", false);
         if (mentionsBot)
@@ -283,9 +285,17 @@ void replayGroupLines(const json &scene, std::int64_t triggerTime, std::int64_t 
     }
     now = triggerTime;
 }
-} // namespace
 
-json dumpAtReplyScene(const json &scene, const std::string &workDir, bool splitConversations)
+// 每一轮离上一轮多久
+std::int64_t secondsAfterPrevious(const json &turn)
+{
+    const auto found = turn.find("after");
+    if (found == turn.end() || !found->is_number_integer() || found->get<std::int64_t>() <= 0)
+        throw DumpError("later_turns 的每一轮都要有正整数 after（离上一轮多少秒）");
+    return found->get<std::int64_t>();
+}
+
+json dumpWith(const json &scene, const std::string &workDir, bool splitConversations, bool continuous)
 {
     if (!scene.is_object())
         throw DumpError("场景要是一个 JSON 对象");
@@ -293,9 +303,7 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir, bool splitC
     requiredText(scene, "pins", "场景");
     const json asker = scene.value("asker", json::object());
     const std::uint64_t askerId = userOf(asker);
-    const std::string askerName = requiredText(asker, "nickname", "asker");
     const json at = scene.value("at", json::object());
-    const std::string question = atTextOf(at);
     const std::int64_t triggerTime = triggerTimeOf(scene);
     std::int64_t now = triggerTime;
     const WallClock clock = [&now] { return now; };
@@ -406,17 +414,88 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir, bool splitC
     message.setPersonCards(&personCards);
     message.setGroupCards(&groupCards);
 
+    // ---- 连续上下文：被 @ 与主动接话用同一个，接法同组合根 ----
+    GroupContinuity continuity(groupStore);
+    const DigestWorker noDigest = [](const std::string &, const std::string &, const std::string &) { return std::string{}; };
+    EngagementService engagement(identity, &groupStore, affectOptions, &sender, clock, &continuity);
+    if (continuous)
+    {
+        message.setContinuity(&continuity, identity, noDigest);
+        groupContext.setEngagement(&engagement);
+        engagement.setPersonCards(&personCards);
+        engagement.setGroupCards(&groupCards);
+        engagement.setDeployerFacts(&facts);
+        engagement.setCardNotesOf([](std::uint64_t group)
+                                  { return cardNotesForOthers(onebot::conversationKindOf,
+                                                              conversationIdOf(ConversationKind::Multi, group)); });
+        engagement.setSubmitTurn([](std::uint64_t) {});
+        engagement.setWorker(noDigest);
+        engagement.setMainAgent([&chat, manager = bot.managerId](const std::string &systemNote,
+                                                                const std::vector<ChatMessage> &history,
+                                                                const std::vector<std::string> &toolSchemas,
+                                                                const std::string &)
+                                { return chat.requestInCharacter(manager, systemNote, history, toolSchemas); });
+    }
+
     // ---- 群里先说着话，然后有人 @ 她：入库、过滤、处理的顺序与 main.cpp 的 workingThread 相同 ----
+    const auto askHer = [&](const json &who, const json &what, const std::string &defaultId)
+    {
+        InboundMessage trigger = groupMessage(userOf(who), requiredText(who, "nickname", "asker"), atTextOf(what), now);
+        trigger.message_id_raw = textOf(what, "id", defaultId);
+        trigger.reply_to_message_id_raw = textOf(what, "reply_to");
+        trigger.mentioned_ids.push_back(kSceneBot);
+        if (!message.messageFilter(trigger))
+            throw DumpError("这一句没有通过消息过滤");
+        groupContext.observe(trigger);
+        perception.observeInteraction(trigger);
+        message.handleMessage(trigger);
+    };
     replayGroupLines(scene, triggerTime, now, groupContext, perception);
-    InboundMessage trigger = groupMessage(askerId, askerName, question, triggerTime);
-    trigger.message_id_raw = textOf(at, "id", "at-trigger");
-    trigger.reply_to_message_id_raw = textOf(at, "reply_to");
-    trigger.mentioned_ids.push_back(kSceneBot);
-    if (!message.messageFilter(trigger))
-        throw DumpError("这一句没有通过消息过滤");
-    groupContext.observe(trigger);
-    perception.observeInteraction(trigger);
-    message.handleMessage(trigger);
+    askHer(asker, at, "at-trigger");
+
+    if (continuous)
+    {
+        json turns = json::array();
+        json lastAt;     // 上一次被 @ 的请求
+        json lastJoined; // 上一次主动接话的请求
+        const auto collect = [&](const std::string &turnTrigger)
+        {
+            if (captured.size() != turns.size() + 1)
+                throw DumpError("第 " + std::to_string(turns.size() + 1) + " 轮没有正好产生一次请求");
+            json turn = requestJson(captured.back().request);
+            json &last = turnTrigger == "at" ? lastAt : lastJoined;
+            turn["trigger"] = turnTrigger;
+            turn["continues_same_kind"] = !last.is_null() && continues(last, turn);
+            last = turn;
+            turns.push_back(std::move(turn));
+        };
+        collect("at");
+        for (const json &later : listOf(scene, "later_turns"))
+        {
+            const std::string laterTrigger = textOf(later, "trigger");
+            if (laterTrigger != "at" && laterTrigger != "join")
+                throw DumpError("later_turns 的 trigger 只能是 at / join");
+            replayGroupLines(later, now + secondsAfterPrevious(later), now, groupContext, perception, turns.size());
+            if (laterTrigger == "at")
+                askHer(later.value("asker", json::object()), later.value("at", json::object()),
+                       "at-trigger-" + std::to_string(turns.size()));
+            else
+            {
+                engagement.onAtActivated(kSceneGroup, {}); // 会话早已在跟，和会话轮导出同一种做法
+                engagement.runTurn(kSceneGroup);
+            }
+            collect(laterTrigger);
+        }
+        memory.shutdown();
+        return json{{"scene_id", sceneId},
+                    {"kind", "at_reply_continuous"},
+                    {"turns", turns},
+                    {"notes",
+                     {"每一轮只导出第一次发给主模型的请求；模型没有真的回答，她说过的话写成场景里 self 的行",
+                      "被 @ 的几轮只接了 recall_conversation 与 read_person_card，主动接话的几轮只有会话轮自己的动词",
+                      "认识账本、判定器没有接；导出不调模型，长到要收摘要时按“摘要没做成”处理",
+                      "采样参数是代码默认值，线上的以配置为准"}}};
+    }
     memory.shutdown();
 
     if (captured.empty())
@@ -448,5 +527,16 @@ json dumpAtReplyScene(const json &scene, const std::string &workDir, bool splitC
               ? "按会话拆分打开装配：history、由它整理出的 memories、人物卡上的称呼与备注按 venue 记了来源，个人会话不进请求"
               : "history 的 venue 只留在场景文件里：现在的代码不区分场合，全部当成提问者的个人会话",
           "历史存活时间与采样参数是代码默认值，线上的以配置为准"}}};
+}
+} // namespace
+
+json dumpAtReplyScene(const json &scene, const std::string &workDir, bool splitConversations)
+{
+    return dumpWith(scene, workDir, splitConversations, false);
+}
+
+json dumpContinuousAtReplyScene(const json &scene, const std::string &workDir)
+{
+    return dumpWith(scene, workDir, true, true);
 }
 } // namespace replay

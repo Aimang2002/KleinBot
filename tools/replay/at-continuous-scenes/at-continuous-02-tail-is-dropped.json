@@ -1,0 +1,334 @@
+{
+  "id": "at-continuous-02-tail-is-dropped",
+  "pins": "第一轮带着召回到的旧话，第三轮带着更早的群消息：都只在那一轮，后面各轮一个字也没有",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "facts": "你住在一座靠海的小城。你养了一只叫芝麻的黑猫。",
+  "asker": {
+    "user": 1001,
+    "nickname": "阿青"
+  },
+  "history": [
+    {
+      "role": "user",
+      "text": "我想养一只橘猫，名字都想好了，叫年糕",
+      "ts": -90000,
+      "venue": "private"
+    },
+    {
+      "role": "assistant",
+      "text": "年糕这名字好",
+      "ts": -89990,
+      "venue": "private"
+    },
+    {
+      "role": "user",
+      "text": "我以前养过一只猫，叫豆包",
+      "ts": -88000,
+      "venue": "group",
+      "group": 10001
+    },
+    {
+      "role": "assistant",
+      "text": "豆包好记",
+      "ts": -87990,
+      "venue": "group",
+      "group": 10001
+    }
+  ],
+  "people": [
+    {
+      "user": 1001,
+      "notes": [
+        {
+          "text": "在备考，不想让人知道",
+          "venue": "private",
+          "others_may_know": false
+        },
+        {
+          "text": "爱猫",
+          "venue": "group",
+          "group": 10001,
+          "others_may_know": true
+        }
+      ]
+    }
+  ],
+  "lines": [
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "水库钓鱼要提前办证",
+      "ts": -3000,
+      "id": "m1"
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 1 条",
+      "ts": -2000
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 2 条",
+      "ts": -1990
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 3 条",
+      "ts": -1980
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 4 条",
+      "ts": -1970
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 5 条",
+      "ts": -1960
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 6 条",
+      "ts": -1950
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 7 条",
+      "ts": -1940
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 8 条",
+      "ts": -1930
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 9 条",
+      "ts": -1920
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 10 条",
+      "ts": -1910
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 11 条",
+      "ts": -1900
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 12 条",
+      "ts": -1890
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 13 条",
+      "ts": -1880
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 14 条",
+      "ts": -1870
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 15 条",
+      "ts": -1860
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 16 条",
+      "ts": -1850
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 17 条",
+      "ts": -1840
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 18 条",
+      "ts": -1830
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 19 条",
+      "ts": -1820
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 20 条",
+      "ts": -1810
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 21 条",
+      "ts": -1800
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 22 条",
+      "ts": -1790
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 23 条",
+      "ts": -1780
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 24 条",
+      "ts": -1770
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 25 条",
+      "ts": -1760
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 26 条",
+      "ts": -1750
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 27 条",
+      "ts": -1740
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 28 条",
+      "ts": -1730
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 29 条",
+      "ts": -1720
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 30 条",
+      "ts": -1710
+    },
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "接龙第 31 条",
+      "ts": -1700
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "接龙第 32 条",
+      "ts": -1690
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "有人要领养小猫吗",
+      "ts": -60,
+      "id": "m2"
+    }
+  ],
+  "at": {
+    "text": "我以前说过我养过的猫叫什么吗",
+    "id": "m3"
+  },
+  "later_turns": [
+    {
+      "trigger": "join",
+      "after": 60,
+      "lines": [
+        {
+          "self": true,
+          "text": "记得，圆滚滚那只",
+          "ts": -50
+        },
+        {
+          "user": 1003,
+          "nickname": "栗子",
+          "text": "那再来一只",
+          "ts": -20
+        }
+      ]
+    },
+    {
+      "trigger": "at",
+      "after": 60,
+      "lines": [],
+      "asker": {
+        "user": 1003,
+        "nickname": "栗子"
+      },
+      "at": {
+        "text": "水库钓鱼要办什么证",
+        "id": "m6"
+      }
+    },
+    {
+      "trigger": "at",
+      "after": 60,
+      "lines": [
+        {
+          "self": true,
+          "text": "问老余",
+          "ts": -50
+        }
+      ],
+      "asker": {
+        "user": 1001,
+        "nickname": "阿青"
+      },
+      "at": {
+        "text": "行吧",
+        "id": "m8"
+      }
+    },
+    {
+      "trigger": "join",
+      "after": 60,
+      "lines": [
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "都早点睡",
+          "ts": -30
+        }
+      ]
+    }
+  ]
+}

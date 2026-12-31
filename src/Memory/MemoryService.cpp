@@ -66,9 +66,9 @@ std::string originTag(const RecallReach &reach, const std::string &origin)
     return name.empty() ? std::string() : "｜来自：" + name;
 }
 
-// 条目下面附的原话。前后各多取的一行可能是别处说的，所以来源逐行标
+// 条目下面附的原话。前后各多取的一行可能是别处说的，所以来源逐行标；origins 接上写了的各行的来源
 void writeEvidence(std::ostringstream &output, const std::vector<TimestampedMessage> &evidence,
-                   int64_t excludeConversationId, const RecallReach &reach)
+                   int64_t excludeConversationId, const RecallReach &reach, std::vector<std::string> &origins)
 {
     if (evidence.empty())
         return;
@@ -77,6 +77,7 @@ void writeEvidence(std::ostringstream &output, const std::vector<TimestampedMess
     {
         if (message.id == excludeConversationId)
             continue;
+        origins.push_back(message.origin);
         output << "  [" << message.role << originTag(reach, message.origin) << "] " << message.content << "\n";
     }
 }
@@ -325,6 +326,7 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         {
             const auto &message = rawMessages[entry.index];
             found.conversations.push_back(message.id);
+            found.origins.push_back(message.origin);
             output << "- [原始对话/" << message.role << originTag(reach, message.origin) << "] " << message.content << "\n";
             continue;
         }
@@ -333,6 +335,7 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         {
             const auto &fact = facts[entry.index];
             found.facts.push_back(factRef(user_id, fact.subject_key, fact.predicate));
+            found.origins.push_back(fact.origin);
             output << "- [结构化事实/" << fact.temporal << originTag(reach, fact.origin) << "] "
                    << fact.subject_name << " (" << fact.subject_key << ")."
                    << fact.predicate << " = " << fact.value_text;
@@ -347,18 +350,19 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
             if (fact.has_source_rows)
                 writeEvidence(output, conversationStore.loadByIdRange(user_id, fact.source_start_id,
                                                                       fact.source_end_id, 1, reach),
-                              excludeConversationId, reach);
+                              excludeConversationId, reach, found.origins);
             continue;
         }
 
         const auto &memory = memories[entry.index];
         found.memories.push_back(memory.id);
+        found.origins.push_back(memory.origin);
         output << "- [长期记忆/" << memory.memory_type << originTag(reach, memory.origin) << "] "
                << memory.canonical_text << "\n";
         if (memory.has_source_rows)
             writeEvidence(output, conversationStore.loadByIdRange(user_id, memory.source_start_id,
                                                                   memory.source_end_id, 1, reach),
-                          excludeConversationId, reach);
+                          excludeConversationId, reach, found.origins);
     }
     if (trace != nullptr)
         trace->merge(found);

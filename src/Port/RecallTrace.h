@@ -26,6 +26,9 @@ struct RecallTrace
     std::vector<std::int64_t> memories;      // 开放长期记忆（memories.id）
     std::vector<std::int64_t> conversations; // 原始对话（conversations.id）
     std::vector<std::int64_t> groupMessages; // 群缓冲里的消息（group_messages.seq）
+    // 事实、记忆、原始对话（连同随它们带出的证据）各从哪个会话来，空串 = 不知道。
+    // 只给程序判断能不能留给别人看，不写进执行记录
+    std::vector<std::string> origins;
 
     bool empty() const
     {
@@ -43,6 +46,7 @@ struct RecallTrace
         appendNew(memories, other.memories);
         appendNew(conversations, other.conversations);
         appendNew(groupMessages, other.groupMessages);
+        appendNew(origins, other.origins);
     }
 
     nlohmann::json toJson() const

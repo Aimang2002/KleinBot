@@ -10,6 +10,7 @@
 #include "../Port/OutboundMessage.h"
 #include "../Port/ChatRequest.h"
 #include "../Application/ContextDigest.h"
+#include "../Application/ToolLoop.h"
 #include "../utils/Live.h"
 #include "../utils/WallClock.h"
 #include "../Port/RecallTrace.h"
@@ -59,6 +60,33 @@ struct ChatReply
     // 可追溯（S3d，ADR-039）：回复前自动召回放进请求的条目，与她在工具里查到的条目；调用方并进执行记录
     RecallTrace recalled;
     RecallTrace toolRecalled;
+    // 这一轮查过什么、查到什么，要不要留给以后几轮由调用方定；程序停下来的那次没有
+    std::vector<ToolLookup> lookups;
+    bool toolsSawPersonal = false; // 有工具结果可能带着只该给说话人自己看的（ToolResult::personal）
+};
+
+// 除了对方这句话，这次回复还带什么；都不给 = 只有会话里的历史和这句话
+struct ReplyExtras
+{
+    std::optional<ChatImageContent> currentImage;
+    // 单轮情境注记（如“以前没有聊过”），追加在 system prompt 内——行为约束归 system 而非用户文本
+    //（约束力更强）；仅影响注入的那一轮，供应商前缀缓存代价为该用户一次性 miss
+    std::string situationNote;
+    // 只进入本次模型请求的临时上下文（如群聊背景），追加在当前 user 消息尾部；不写会话历史/数据库，
+    // 不参与记忆召回与提取
+    std::string requestContext;
+    // R1.c，affect.enforce=true 的 @ 路径。非空时分寸注记接在 situationNote 之后，工具表与工具循环的
+    // 开放名单按 tool_policy 收窄为同一份。来自 v2 计划时（经历层 E1）：不追加服务契约；taskNote 接在
+    // tailNote 之后尾插；模型回复在落库前经 affect::checkWithRetry 结构核对，不合格重说一次，结论与
+    // 偏差见 ChatReply（不发时 status 为 Silent、text 为空）
+    const ReplyConstraints *constraints = nullptr;
+    // R2.2 连发注记等：经 appendContextNote 以 "[系统注]" 尾插到本轮最后一条 user 消息（请求副本，不落库）
+    std::string tailNote;
+    // 用途标签，由调用方起，只给用量统计分组用，不进请求体；第一次请求之后的各轮在它后面加“后续”。空 = 没标
+    std::string usageLabel;
+    // 现成的历史，对方这句已经写在里面：原样放进请求，一个字不改。只这一次用的（召回到的、附上的图片、
+    // requestContext、tailNote 等）另起一条 user 消息放在它后面，没有就不起。要和 scope.historyOf 为空一起用
+    std::optional<std::vector<ChatMessage>> readyHistory;
 };
 
 class ChatService
@@ -72,30 +100,10 @@ public:
         : dock(dock), userSession(USS), models(models), tools(tools), memoryService(memoryService),
           chatConfig(chatConfig), managerId(managerId), clock(orSystemClock(std::move(clock))) {}
     // scope：这次回复的边界（谁在说话、历史与人格各取谁的），见 ConversationScope.h
-    // situationNote：单轮情境注记（如“以前没有聊过”），追加在 system prompt 内——
-    // 行为约束归 system 而非用户文本（约束力更强）；仅影响注入的那一轮，
-    // 供应商前缀缓存代价为该用户一次性 miss
-    // requestContext：只进入本次模型请求的临时上下文（如群聊背景），追加在当前
-    // user 消息尾部；不写会话历史/数据库，不参与记忆召回与提取。
-    // 上下文对所有用户开放（2026-09-19）：每句原文都写入会话并进长期记忆队列
-    // constraints（R1.c，affect.enforce=true 的 @ 路径）：可空 = 与此前逐字相同。非空时
-    // 分寸注记接在 situationNote 之后，工具表与工具循环的开放名单按 tool_policy 收窄为同一份
-    // tailNote（R2.2 连发注记等）：可空 = 与此前逐字相同。非空时经 appendContextNote 以
-    // "[系统注]" 尾插到本轮最后一条 user 消息（请求副本，不落库）
-    // 计划 v2（经历层 E1，constraints 来自 v2 计划时）：不追加服务契约；taskNote 接在 tailNote
-    // 之后尾插；模型回复在落库前经 affect::checkWithRetry 结构核对，不合格重说一次，结论与偏差
-    // 见 ChatReply（不发时 status 为 Silent、text 为空）
-    // usageLabel：这次回复的用途标签，由调用方起，只给用量统计分组用，不进请求体；第一次请求之后的
-    // 各轮在它后面加“后续”。空 = 没标
+    // 上下文对所有用户开放（2026-09-19）：每句原文都写入会话并进长期记忆队列。
     // 出错与没给内容时：用户那句已写进会话，但不写 assistant 消息、不进长期记忆队列
-    // scope.historyOf 为空时两句都不写、不进长期记忆队列，请求里只有当前这一句
-    ChatReply reply(const ConversationScope &scope, const std::string &text,
-                    std::optional<ChatImageContent> currentImage = std::nullopt,
-                    const std::string &situationNote = {},
-                    const std::string &requestContext = {},
-                    const ReplyConstraints *constraints = nullptr,
-                    const std::string &tailNote = {},
-                    const std::string &usageLabel = {});
+    // scope.historyOf 为空时两句都不写、不进长期记忆队列，请求里只有当前这一句（或 extras.readyHistory）
+    ChatReply reply(const ConversationScope &scope, const std::string &text, ReplyExtras extras = {});
     // 把没留历史的一轮送去提取长期记忆。她说没说出口只有调用方知道，所以由调用方在确定之后调用；
     // spoken 是她说出口的话，sourceId 取 ChatReply::source_id。留了历史的一轮 reply 自己会送，不要再调
     void rememberTurn(const ConversationScope &scope, const std::string &text, const std::string &spoken,

@@ -49,23 +49,6 @@ public:
         throw DumpError("离线导出不执行联网搜索");
     }
 };
-
-json requestJson(const ChatRequest &request)
-{
-    return {{"system", request.system_prompt},
-            {"messages", messagesJson(request)},
-            {"tools", toolsJson(request.tools)},
-            {"sampling", samplingJson(request)}};
-}
-
-// 这一轮是不是原样接着上一轮：system 与工具表一字不差，消息以上一轮的全部消息开头
-bool continues(const json &previous, const json &next)
-{
-    const json &before = previous.at("messages");
-    const json &after = next.at("messages");
-    return previous.at("system") == next.at("system") && previous.at("tools") == next.at("tools") &&
-           before.size() <= after.size() && std::equal(before.begin(), before.end(), after.begin());
-}
 } // namespace
 
 // 这一天对 kSceneGroup 的对照分组是“照常”（认识照常带），分组测试钉着这个结果

@@ -64,6 +64,7 @@ struct ToolResult {
     bool cancelled = false;                  // 进程停止，ChatService 立即放弃
     bool suppress_text_reply = false;        // 终态时不把 model_content 发给用户
     RecallTrace recalled;                    // 召回类工具报出返回了哪些条目（ADR-039）；循环合并后写进执行记录
+    bool personal = true;                    // 可能带着只该给说话人自己看的；确定不带的才写假（ADR-056）
 };
 inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.empty(); }
 ```
@@ -80,7 +81,7 @@ inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.e
 
 **工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`tidy_guidance`、`update_person_card`、`update_group_card` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
 
-**查到的留不留（ADR-056）**：`Tool::lookedUp(args)` 返回一句“这次查的是什么”（如“上网搜了‘X’”），默认空串 = 不留。给了的，工具循环把这句话和回灌的结果放进 `ToolLoopResult::lookups`，群聊的连续上下文打开时，话题会话轮把它留到以后几轮；对话路径不用。只有 `inspect_image`、`klein_web_search`、`klein_web_fetch` 给。结果里可能有别人不能知道的，就不要给。
+**查到的留不留（ADR-056）**：`Tool::lookedUp(args)` 返回一句“这次查的是什么”（如“上网搜了‘X’”），默认空串 = 不留。给了的，工具循环把这句话和回灌的结果放进 `ToolLoopResult::lookups`，群聊的连续上下文打开时，话题会话轮与群里被 @ 的回复把它留到以后几轮；私聊不用。被 @ 的那一轮只要有一个结果的 `ToolResult::personal` 为真，或召回到不是群里说的话，就一样都不留。只有 `inspect_image`、`klein_web_search`、`klein_web_fetch` 给。结果里可能有别人不能知道的，就不要给。
 
 ## 4. ActionTool 适配器（ActionTool.h）
 

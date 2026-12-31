@@ -28,6 +28,7 @@
 #include "../Memory/PersonCard.h"
 #include "../Application/InboundDescription.h"
 #include "../Port/RecallTrace.h"
+#include "../Port/ToolNames.h"
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -169,6 +170,89 @@ std::string Message::privateChatFact(const InboundMessage &data) const
 	return "你和 " + name + " 私聊过，最近一次是" + dayText(*last, clock()) + "。";
 }
 
+bool Message::usesContinuity(const InboundMessage &data, const AffectOptions &affect) const
+{
+	// 计划生效时提问与工具表逐轮变，接不成一条；主动接话也是同一个判断
+	return continuity != nullptr && splitConversations && data.message_type == "group" && !affect.enforce &&
+		   groupContext != nullptr && groupContext->observingGroup(data.group_id);
+}
+
+ContinuousAtReply Message::continuousAtReply(const AffectOptions &affect) const
+{
+	ContinuousAtReply::Sources sources;
+	sources.continuity = continuity;
+	sources.groupContext = groupContext;
+	sources.bot = continuityBot;
+	sources.personCards = personCards;
+	sources.groupCards = groupCards;
+	sources.knowledgeLedger = affect.enabled ? knowledgeLedger : nullptr;
+	sources.digestWorker = continuityWorker;
+	sources.conversationIdOf = conversationIdOf;
+	sources.clock = clock;
+	return ContinuousAtReply(std::move(sources));
+}
+
+ReplyMaterial Message::separateMaterial(const InboundMessage &data, const AffectOptions &affect,
+										const std::string &sceneNote, const std::string &burstNote,
+										std::string requestContext, std::vector<std::uint64_t> speakers) const
+{
+	ReplyMaterial material;
+	material.background = requestContext;
+	material.requestContext = std::move(requestContext);
+	// 取用（经历层，ADR-029）：同样只在群聊、affect 开着且接了账本时有。现场的人 = 群背景里入选的
+	// 群友 + 触发句的发送者（@ 路径唯一的回复候选）。表达请求的认识段并入尾注、接在现场事实之后
+	// （本轮 user 侧，绝不进 system）；judge 的那一份经 card 放在它 prompt 的尾部
+	// 说话方式（ADR-044）按现场里群友说的话带：这条路径的群背景由 assemble 选出、可能被压成摘要，拿不到
+	// 与它一致的群友原文，所以不给（peerTexts 为空 = 不带说话方式），请求与没有说话方式时相同
+	material.presentPeople = std::move(speakers);
+	if (data.user_id != 0)
+		material.presentPeople.push_back(data.user_id);
+	material.knowledge = affect::knowledgeCardFor(affect.enabled, this->knowledgeLedger,
+		{data.group_id, material.presentPeople},
+		// 对照组的日子只带教导（评测期，ADR-042）
+		affect::holdoutDay(data.group_id, localDateIsoOf(this->clock())));
+
+	std::string &tailNote = material.tailNote;
+	const auto append = [&tailNote](const std::string &section)
+	{
+		if (!section.empty())
+			tailNote += (tailNote.empty() ? "" : "\n") + section;
+	};
+	append(burstNote);
+	append(sceneNote);
+	// 人物卡（ADR-032）：@ 她的人当场建卡；在场的人（触发句发送者 + 群背景里入选的群友）各一行，
+	// 接在现场事实之后、她的认识之前（本轮 user 侧，绝不进 system）；判定器看同一份
+	// 群卡（ADR-036）：关于这个群的事实，排在在场的人之前（本轮 user 侧，绝不进 system）；判定器看同一份
+	if (this->groupCards != nullptr && this->groupCards->enabled())
+	{
+		material.groupCardLines = GroupCards::render(this->groupCards->load(data.group_id));
+		const std::string section = this->groupCards->section(data.group_id);
+		append(section);
+		if (!section.empty())
+			material.given.groupCards.push_back(data.group_id);
+	}
+	if (this->personCards != nullptr && this->personCards->enabled())
+	{
+		this->personCards->ensure(data.user_id, this->clock());
+		std::vector<PersonPresent> people;
+		people.push_back({data.user_id, !data.card.empty() ? data.card : data.nickname});
+		if (this->groupContext != nullptr)
+			for (const auto &[id, nickname] :
+				 this->groupContext->nicknamesOf(data.group_id, material.presentPeople))
+				people.push_back({id, nickname});
+		material.peopleLines = this->personCards->groupLines(people, &material.given.personCards,
+			scopeFor(data, {}).cardNotes);
+		append(PersonCards::groupSection(material.peopleLines));
+	}
+	// 她看不到私聊的内容，但知道有没有私聊过：要不要去翻由她自己想（ADR-050）
+	if (splitConversations)
+		append(privateChatFact(data));
+	append(material.knowledge.replySection);
+	if (!material.knowledge.replySection.empty())
+		material.given.knowledge = material.knowledge.replyIds;
+	return material;
+}
+
 void Message::handleMessage(const InboundMessage &current_data, const std::string &burstNote)
 {
 	Intent intent = classify(current_data);
@@ -254,7 +338,10 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 不参与记忆召回/提取；管理员前缀缓存仍保持逐字稳定
 		std::string requestContext;
 		// 取用的“现场的人”（ADR-029）：群背景里入选的群友；触发句的发送者另加
-		std::vector<std::uint64_t> presentPeople;
+		std::vector<std::uint64_t> speakers;
+		// 每条消息取一次 affect 快照（配置实时生效）：用哪种策略、影子与生效的判定、群里怎么拼都出自它
+		const Live<AffectOptions>::Snapshot affectNow = this->affectOptions.get();
+		const bool continuous = usesContinuity(current_data, *affectNow);
 		if (current_data.message_type == "group")
 		{
 			// @ 硬激活（意志层 v2）：回答走下方既有回复路径；话题会话的
@@ -263,18 +350,22 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 				this->groupContext->onAtActivated(current_data.group_id, current_data.plain_text,
 					triggerMessageId);
 
-			if (splitConversations)
+			if (continuous)
+			{
+				// 背景接在连续上下文后面，和资料一起读（见下）
+			}
+			else if (splitConversations)
 			{
 				// 没有个人历史兜着，背景要更全：没有检索词时也带最近几条，不退回一行热词
 				if (this->groupContext != nullptr)
 					requestContext = this->groupContext->assembleAround(current_data.group_id,
-						{triggerMessageId, current_data.plain_text}, &presentPeople);
+						{triggerMessageId, current_data.plain_text}, &speakers);
 			}
 			else
 			{
 				if (this->groupContext != nullptr)
 					requestContext = this->groupContext->assemble(current_data.group_id,
-						current_data.plain_text, &presentPeople);
+						current_data.plain_text, &speakers);
 				if (requestContext.empty() && this->perception != nullptr)
 					requestContext = this->perception->topicNoteFor(current_data.group_id);
 			}
@@ -309,10 +400,8 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// R1 影子期（群聊 @ + 非基线策略 + enforce=false）：决策改在投递之后由策略产出，
 		// 这里不写基线决策；请求、回复与投递与基线逐字相同（Application/ShadowDecision.h）
 		std::string decisionId;
-		// 记录开关问记录器（读 affect.enabled 活值，关着时不打开决策库）；用哪种策略、影子与
-		// 生效的判定出自每条消息取一次的 affect 快照（配置实时生效）
+		// 记录开关问记录器（读 affect.enabled 活值，关着时不打开决策库）
 		const bool recording = this->decisionRecorder != nullptr && this->decisionRecorder->enabled();
-		const Live<AffectOptions>::Snapshot affectNow = this->affectOptions.get();
 		affect::DecisionPolicy *const activePolicy = this->decisionPolicy != nullptr
 			? &this->decisionPolicy->resolve(*affectNow) : nullptr;
 		const bool policyDecides = recording && isGroup &&
@@ -327,64 +416,35 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 			? affect::factsCardFor(affectNow->enabled, this->deployerFacts, this->clock())
 			: affect::FactsCard{};
 		situationNote += facts.systemSection;
-		// 取用（经历层，ADR-029）：同样只在群聊、affect 开着且接了账本时有。现场的人 = 群背景里入选的
-		// 群友 + 触发句的发送者（@ 路径唯一的回复候选）。表达请求的认识段并入尾注、接在现场事实之后
-		// （本轮 user 侧，绝不进 system）；judge 的那一份经 card 放在它 prompt 的尾部
-		// 说话方式（ADR-044）按现场里群友说的话带：这条路径的群背景由 assemble 选出、可能被压成摘要，拿不到
-		// 与它一致的群友原文，所以不给（peerTexts 为空 = 不带说话方式），请求与没有说话方式时相同
-		if (isGroup && current_data.user_id != 0)
-			presentPeople.push_back(current_data.user_id);
-		const ConversationScope scope = scopeFor(current_data, presentPeople);
-		const affect::KnowledgeCard knowledge = isGroup
-			? affect::knowledgeCardFor(affectNow->enabled, this->knowledgeLedger,
-				{current_data.group_id, presentPeople},
-				// 对照组的日子只带教导（评测期，ADR-042）
-				affect::holdoutDay(current_data.group_id, localDateIsoOf(this->clock())))
-			: affect::KnowledgeCard{};
-		std::string tailNote = facts.sceneNote.empty() ? burstNote
-			: (burstNote.empty() ? facts.sceneNote : burstNote + "\n" + facts.sceneNote);
-		// 人物卡（ADR-032）：@ 她的人当场建卡；在场的人（触发句发送者 + 群背景里入选的群友）各一行，
-		// 接在现场事实之后、她的认识之前（本轮 user 侧，绝不进 system）；判定器看同一份
-		// 群卡（ADR-036）：关于这个群的事实，排在在场的人之前（本轮 user 侧，绝不进 system）；判定器看同一份
-		std::string groupCardLines;
-		if (isGroup && this->groupCards != nullptr && this->groupCards->enabled())
+		if (continuous)
 		{
-			groupCardLines = GroupCards::render(this->groupCards->load(current_data.group_id));
-			const std::string section = this->groupCards->section(current_data.group_id);
-			if (!section.empty())
-			{
-				tailNote += (tailNote.empty() ? "" : "\n") + section;
-				recallBefore.groupCards.push_back(current_data.group_id);
-			}
+			const std::vector<std::string> toolNames = this->chatService.toolNamesIn(ToolVenue::Group);
+			situationNote += ContinuousAtReply::systemNote(
+				std::find(toolNames.begin(), toolNames.end(), KleinRecallConversationToolName) != toolNames.end());
 		}
-		std::string peopleLines;
-		if (isGroup && this->personCards != nullptr && this->personCards->enabled())
+		// 群里被 @ 时带的背景与资料；私聊只有连发注记
+		std::optional<ContinuousTurn> continuousTurn;
+		AtQuestion question;
+		if (continuous)
 		{
-			this->personCards->ensure(current_data.user_id, this->clock());
-			std::vector<PersonPresent> people;
-			people.push_back({current_data.user_id,
-				!current_data.card.empty() ? current_data.card : current_data.nickname});
-			if (this->groupContext != nullptr)
-				for (const auto &[id, nickname] :
-					 this->groupContext->nicknamesOf(current_data.group_id, presentPeople))
-					people.push_back({id, nickname});
-			peopleLines = this->personCards->groupLines(people, &recallBefore.personCards, scope.cardNotes);
-			const std::string section = PersonCards::groupSection(peopleLines);
-			if (!section.empty())
-				tailNote += (tailNote.empty() ? "" : "\n") + section;
+			question = {current_data.group_id, current_data.user_id,
+				!current_data.card.empty() ? current_data.card : current_data.nickname, triggerMessageId,
+				current_data.plain_text, conversationText, !imagePlaceholder.empty(), burstNote};
+			if (this->personCards != nullptr && this->personCards->enabled())
+				this->personCards->ensure(current_data.user_id, this->clock());
+			continuousTurn = continuousAtReply(*affectNow).begin(question,
+				scopeFor(current_data, {}).cardNotes, facts.sceneNote);
 		}
-		// 她看不到私聊的内容，但知道有没有私聊过：要不要去翻由她自己想（ADR-050）
-		if (isGroup && splitConversations)
-		{
-			const std::string fact = privateChatFact(current_data);
-			if (!fact.empty())
-				tailNote += (tailNote.empty() ? "" : "\n") + fact;
-		}
-		if (!knowledge.replySection.empty())
-		{
-			tailNote += (tailNote.empty() ? "" : "\n") + knowledge.replySection;
-			recallBefore.knowledge = knowledge.replyIds;
-		}
+		ReplyMaterial material;
+		if (continuousTurn)
+			material = std::move(continuousTurn->material);
+		else if (isGroup)
+			material = separateMaterial(current_data, *affectNow, facts.sceneNote, burstNote,
+				std::move(requestContext), std::move(speakers));
+		else
+			material.tailNote = burstNote;
+		recallBefore.merge(material.given);
+		const ConversationScope scope = scopeFor(current_data, material.presentPeople);
 		// judge 只看内存材料：群背景 + 触发句；card 只含派生字段
 		const auto atCard = [&]()
 		{
@@ -393,14 +453,14 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 				this->perception != nullptr ? this->perception->topicNoteFor(current_data.group_id)
 											: std::string(),
 				this->chatService.toolNamesIn(ToolVenue::Group), localTimeOf(this->clock()).tm_hour);
-			card.knowledgeSection = knowledge.judgeSection;
-			card.knowledgeIds = knowledge.judgeIds;
-			card.peopleSection = peopleLines;
-			card.groupCardSection = groupCardLines;
+			card.knowledgeSection = material.knowledge.judgeSection;
+			card.knowledgeIds = material.knowledge.judgeIds;
+			card.peopleSection = material.peopleLines;
+			card.groupCardSection = material.groupCardLines;
 			return card;
 		};
 		const std::string judgeMaterial = policyDecides
-			? requestContext + "\n触发句：" + conversationText
+			? material.background + "\n触发句：" + conversationText
 			: std::string();
 		// 计划 v2 的可回应消息（经历层 E1）：@ 路径只有触发句这一条（只在内存里交给 judge 与任务句）
 		std::vector<affect::ReplyCandidate> atCandidates;
@@ -454,10 +514,17 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 		// 私聊 LLM 调用前触发"正在输入"（能力位门控在 TypingIndicator 内部，fire-and-forget）
 		if (typingIndicator != nullptr && current_data.message_type != "group")
 			typingIndicator->begin(current_data.user_id);
-		ChatReply chatReply = this->chatService.reply(
-			scope, conversationText, std::move(currentImage), situationNote, requestContext,
-			enforcedPolicy ? &constraints : nullptr, tailNote,
-			isGroup ? kGroupReplyUsageLabel : kPrivateReplyUsageLabel);
+		ReplyExtras extras;
+		extras.currentImage = std::move(currentImage);
+		extras.situationNote = situationNote;
+		extras.requestContext = std::move(material.requestContext);
+		extras.constraints = enforcedPolicy ? &constraints : nullptr;
+		extras.tailNote = std::move(material.tailNote);
+		extras.usageLabel = isGroup ? kGroupReplyUsageLabel : kPrivateReplyUsageLabel;
+		extras.readyHistory = std::move(material.readyHistory);
+		ChatReply chatReply = this->chatService.reply(scope, conversationText, std::move(extras));
+		if (continuousTurn)
+			continuousAtReply(*affectNow).keepLookups(question, *continuousTurn, chatReply, conversationKindOf);
 		const std::string &llm_text = chatReply.text;
 		const std::string programError = failureText(chatReply);
 		// 群聊收敛契约（T7b）：模型判定无增量时输出 [不回应] 标记，静默不发

@@ -1037,6 +1037,9 @@ int main(int argc, char **argv)
 		&deployerFacts, &knowledgeLedger, {}, splitConversations);
 	messageClass.setPersonCards(&personCards);
 	messageClass.setGroupCards(&groupCards);
+	// 被 @ 时也接同一条连续上下文（ADR-056）；要会话拆分也打开才用，由 Message 判断
+	messageClass.setContinuity(groupContinuity.get(), liveSettings.bot,
+							   makeWorkerSeam(workerEndpoint, "话题会话杂务"));
 	messageClass.setConversationIdOf(conversationIdOf);
 	messageClass.setConversationKindOf(onebot::conversationKindOf);
 	// notice/request 事件路由（v2.4.1 T4）+ 好友申请通报（T6）：

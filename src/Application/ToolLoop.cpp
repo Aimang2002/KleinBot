@@ -63,10 +63,18 @@ enum class CallPath
     Threw,        // 注册表工具抛异常（执行前先记成它，正常返回再改成 Executed）
 };
 
+// 循环自己说的一句话，不是工具拿到的内容
+ToolResult loopSays(const std::string &text)
+{
+    ToolResult result;
+    result.model_content = text;
+    result.personal = false;
+    return result;
+}
+
 ToolResult runCall(const ResponseToolCall &call, const ToolRegistry *tools,
                    const ToolContext &context, const ToolLoopHooks &hooks, CallPath &path)
 {
-    ToolResult result;
     if (isLocalTool(hooks, call.name))
     {
         path = CallPath::Local;
@@ -77,18 +85,16 @@ ToolResult runCall(const ResponseToolCall &call, const ToolRegistry *tools,
     if ((hooks.offered && !hooks.offered(call.name)) || !registryToolAvailable(tools, call.name))
     {
         path = CallPath::NotOffered;
-        result.model_content = "错误：未知工具 " + call.name;
         LOG_WARNING(hooks.log.caller + "调用了未开放的工具：" + call.name + hooks.log.notOfferedSuffix);
-        return result;
+        return loopSays("错误：未知工具 " + call.name);
     }
 
     Tool *tool = tools != nullptr ? tools->find(call.name) : nullptr;
     if (tool == nullptr)
     {
         path = CallPath::Unregistered;
-        result.model_content = "错误：未知工具 " + call.name;
         LOG_WARNING(hooks.log.caller + "调用了未注册的工具：" + call.name);
-        return result;
+        return loopSays("错误：未知工具 " + call.name);
     }
 
     if (hooks.permitted && !hooks.permitted(*tool))
@@ -98,10 +104,10 @@ ToolResult runCall(const ResponseToolCall &call, const ToolRegistry *tools,
     }
 
     path = CallPath::Threw;
-    result = tool->execute(hooks.normalizeExecutionArguments
-                               ? normalizeToolArguments(call.arguments)
-                               : call.arguments,
-                           context);
+    ToolResult result = tool->execute(hooks.normalizeExecutionArguments
+                                          ? normalizeToolArguments(call.arguments)
+                                          : call.arguments,
+                                      context);
     path = CallPath::Executed;
     if (hooks.log.doneLog == ToolDoneLog::OnSuccess)
         logDone(hooks.log, call.name, result);
@@ -119,9 +125,7 @@ bool isWrongArgument(const std::exception &error)
 
 ToolResult failedResult(const std::string &reason)
 {
-    ToolResult result;
-    result.model_content = "错误：" + reason + "。";
-    return result;
+    return loopSays("错误：" + reason + "。");
 }
 
 // 工具出错只在这里接：错误交给模型，循环继续，它可以改了参数再试（受轮数上限约束）
@@ -271,6 +275,7 @@ ToolLoopResult runToolLoop(std::vector<ChatMessage> &history, ChatResponse first
             if (!toolResult.context_content.empty())
                 result.context_annotations.push_back(toolResult.context_content);
             result.recalled.merge(toolResult.recalled);
+            result.personal = result.personal || toolResult.personal;
 
             if (hooks.honourTerminal)
             {

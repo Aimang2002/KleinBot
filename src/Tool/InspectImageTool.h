@@ -63,7 +63,9 @@ public:
         const auto arguments = parseToolArguments(args);
         const std::string question = json_read::valueOr(arguments, "question", "请详细分析这张图片");
         std::string resolveNote;
-        const auto asset = resolveImageAsset(assetStore, sharedAssets, ctx, arguments, &resolveNote);
+        ToolResult result;
+        const auto asset =
+            resolveImageAsset(assetStore, sharedAssets, ctx, arguments, &resolveNote, &result.personal);
         if (!asset)
             return {"错误：没有找到可查看的历史图片。", {}, {}};
 
@@ -79,11 +81,13 @@ public:
             LOG_WARNING("看图失败：" + service_failure::forLog(response.code, response.error_message));
             const std::string reason = response.refusal.empty() ? service_failure::reasonFor(response.code)
                                                                 : std::string("模型拒绝了这次请求");
-            return {"错误：看图失败：" + reason + "。", {}, {}};
+            result.model_content = "错误：看图失败：" + reason + "。";
+            return result;
         }
 
-        return {(resolveNote.empty() ? std::string() : "注意：" + resolveNote + "\n") +
-                    "图片视觉分析结果：\n" + response.content, {}, {}};
+        result.model_content = (resolveNote.empty() ? std::string() : "注意：" + resolveNote + "\n") +
+                               "图片视觉分析结果：\n" + response.content;
+        return result;
     }
 
 private:

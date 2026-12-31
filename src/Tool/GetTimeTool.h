@@ -27,7 +27,9 @@ public:
         const std::tm local = localTimeOf(std::time(nullptr));
         char buf[32];
         std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &local);
-        return {std::string(buf), {}, {}};
+        ToolResult result{std::string(buf), {}, {}};
+        result.personal = false;
+        return result;
     }
 };
 

@@ -853,6 +853,8 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 - 她真的说出口之后，`Message` 才调 `ChatService::rememberTurn` 送去提取长期记忆，来源是这个群、行号是借来的；
 - `#重置对话`、`#重置上下文`、`#删除上条对话`（含别名）在群里不执行，回一句固定的话。
 
+连续上下文（ADR-056）也打开、群有观察、计划没有生效时，群背景、群卡、在场的人与认识不再每次重拼，而是接在这个群的连续上下文后面（`Message/ContinuousAtReply`）；只给这一轮用的（自动召回、附上的图、更早的相关消息、连发注记）另起一条 user 消息，没有就不带。`ChatService::reply` 经 `ReplyExtras::readyHistory` 收下现成的历史，不知道它从哪来。
+
 **她的话与程序的报错分开传（#25）**：`ChatReply::status` 说明这次回复是哪一种，`text` 只放她的话。
 
 - `Spoke`：她说了话。
@@ -1001,7 +1003,7 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 轮次循环：主模型走 `ChatService::requestInCharacter`（人格 system 来自管理员会话装配的 soul/用户人格，**history 与工具完全由调用方给定**，不读任何真人会话镜像、不落库不入长期记忆——话题会话是公共临时上下文）。材料由 `prepareContext` 装配（每行经 `Perception/GroupLineFormat`，画出回复关系，ADR-026）：原文窗口最近 30 条（摘要水位之后），单条超 1000 token（UTF-8 启发式估算：CJK 1:1、ASCII 4:1）做**保头截断**——留前 120 字并退到最近句读收尾、附"……（后文略）"标记（2026-09-17 起，替代旧版整条占位符：对着"省略"说话会让输出变公文腔）；总预算 3000 token，超预算把最旧一段（保底留最后 3 条原文尾巴）经轻量模型合并进**滚动摘要**（`digest` + `compressedUpToSeq` 水位存会话；压缩 prompt 要求保留原话关键词、梗与语气词，不书面化改写）。每轮动作三选一（行为约束在 system 契约）：`group_say(text)` 说话 / 不调工具 = pass（2026-11-21 起只计数进情境卡、不再收场，ADR-031）/ `leave_topic(reason, final_text)` 离场（可带最后一句）。**发进群里的只有 `group_say` 的 text 与离场的 final_text**：不调工具直接写出的文字，不论内容如何，一律按沉默处理、不发出，会话推进与决策/执行记录和她主动选择沉默完全一样，只记一条含码点数与群号的 `LOG_WARNING`（原文可能引用群友的话，不进日志）。这是 ADR-017 的 L3 程序护栏，判定的唯一实现是 `Application/EngagementTurn` 的纯函数 `parseEngagementTurn`（2026-11-14）。此前无工具的非空裸文本被宽容视为说话，与契约"文字内容只有经 group_say 才会被发出"矛盾，截至 2026-11-14 主动轮发进群的 459 条里有 5 条整句是她写给自己的旁白（如"（没有说话，继续留意后续）"）；被 @ 的回复与私聊不经这里。契约在动作机制之外叠加一小段**语用层**（2026-10-31 改写为"先看懂再开口"，见下文"诚实优先"；2026-09-17/09-18 的十条"像真人一样说话"清单已删除）。会话另带**情绪基调**字段（`moodLine`，纯内存）：每 3 个发言轮经轻量模型把最新发言概括成一句话，下一轮材料置顶注入（"接着这个状态说话，别突然归零"）——针对真机反馈"情绪过于稳定/调节太快"的跨轮情绪惯性。窗口外的更早记录可经 `recall_context` 工具按关键词检索（主模型出关键词、`TextRecall` 词面匹配，**每会话限 1 次**，剩余次数写入 system 契约）。
 
-**连续上下文（ADR-056，代码常量 `kContinuousContextEnabled`，默认关）**：打开后会话轮不再每轮重拼材料，而是在上一轮的请求后面接一段（新消息、没写过的资料、此刻、提问），上面的 30 条窗口、3000 token 预算与 `digest` 都不用。机制在 `Application/ContinuousContext`，群的部分在 `Perception/GroupContinuity`（每群一份，组合根持有，只在内存里）。超过 10000 token 把旧的并进摘要、留下不超过 4000 token 的原文；写过的资料每轮逐条核对，有一条不再成立就重开。她用工具查到的截短后留到以后几轮。`forget_guidance` 按群、按人忘掉，以及 `#重置上下文`，都会当场清掉它。`affect.enforce` 生效的轮次仍走上面的拼法。
+**连续上下文（ADR-056，代码常量 `kContinuousContextEnabled`，默认关）**：打开后会话轮不再每轮重拼材料，而是在上一轮的请求后面接一段（新消息、没写过的资料、此刻、提问），上面的 30 条窗口、3000 token 预算与 `digest` 都不用。机制在 `Application/ContinuousContext`，群的部分在 `Perception/GroupContinuity`（每群一份，组合根持有，只在内存里）。超过 10000 token 把旧的并进摘要、留下不超过 4000 token 的原文；写过的资料每轮逐条核对，有一条不再成立就重开。她用工具查到的截短后留到以后几轮。`forget_guidance` 按群、按人忘掉，以及 `#重置上下文`，都会当场清掉它。`affect.enforce` 生效的轮次仍走上面的拼法。会话拆分也打开时，群里被 @ 的回复接在同一条后面（见上文“会话拆分打开后群里被 @”）。
 
 **会话轮注册表工具（2026-10-30）**：组合根 `engagementService.setTools(&tools, {"inspect_image", "generate_image", "send_image"})` 把三个图片工具开放给会话轮（过滤掉未注册与 `requiresAdmin()` 的名字），schema 经 `ToolRegistry::schemaFor` 追加在动作工具之后，开放任一图片工具时契约追加"图片占位符 `|` 后只是瞥视印象，要细节调 `inspect_image`；`generate_image` 直接把图发到群里、`send_image` 可重发 24h 内的图"的系统注；工具的 `outbound_messages` 在回灌前经 `OutboundRecorder` seam（组合根适配 `GroupContextService::recordOutbound`，占位符与 @ 路径一致）入群缓冲、再经 `deliverMessage` 投递到群（关联键只给第一条），不算她的发言、不挂执行记录（起因：10-30 18:08 群友点名让她画图，她只能嘴上说）；定案前的工具轮（召回 + 注册表工具）合计至多 3 趟，到顶按沉默处理。工具以 `user_id=0`、`shared_scope_id=群号` 执行，只看本群 24h 群库。起因：群友发图后主动轮只看得到瞥视一句话，@ 路径却能看图（2026-10-30 真机缺陷）。未 `setTools` 时行为与此前一致。2026-11-15（L2.a）起每轮开头再按工具当前是否可用筛出本轮开放的名单，工具表、使用规则、情境卡的工具列表与工具循环的开放判断都只认它。
 
@@ -2260,7 +2262,7 @@ cmake --build --preset windows-mingw-release
 
 离线评测留在生产边缘：`tools/replay` 经真实会话轮导出第一份模型请求，默认不接注册表工具；`--web-tools` 只接联网搜索、抓取的真实定义与群会话轮使用说明，执行端用离线假件。`scripts/affect_eval/probe.py` 复用回放脚本做多次采样，只记录第一步动作、不执行工具；在库外 `replay.sqlite` 的 `probes` 表逐条提交，按场景、变体与模型补足样本并输出计数汇总，不写生产库。对应 C++ 回归与 `AffectEvalProbePython` 的覆盖见 tech-max 卷21。
 
-`tools/replay` 的 `--at-reply` 经真实的 `Message::handleMessage` 导出群里被 @ 后的第一份模型请求，配 14 个虚构场景，供改这条路前后逐字节对照。它与 `tests/AtReplyBaselineTests.cpp` 钉住的都是**现状**：会话历史、滚动摘要、召回、长期记忆、人格和模型按提问者存取，不分私聊和群，所以私聊内容会进群聊的请求。带“现状基线”字样的几条是已知问题，会话拆分打开时会有意改掉；打开后的样子写在同一个文件里名字以 `WhenSplit` 结尾的用例与 `tests/ConversationSplitTests.cpp`，整份请求用 `--at-reply --split` 导出（ADR-050）。导出时的时间由注入的时钟给出：这条路上的 `Message`、`ChatService`、`UserSessionService`、`GroupContextService`、`PerceptionChannel`、`MemoryService` 与 `MemoryStore` 构造时都可以收一个 `WallClock`（`utils/WallClock.h`），不给就是系统时间，生产装配不传。
+`tools/replay` 的 `--at-reply` 经真实的 `Message::handleMessage` 导出群里被 @ 后的第一份模型请求，配 14 个虚构场景，供改这条路前后逐字节对照。它与 `tests/AtReplyBaselineTests.cpp` 钉住的都是**现状**：会话历史、滚动摘要、召回、长期记忆、人格和模型按提问者存取，不分私聊和群，所以私聊内容会进群聊的请求。带“现状基线”字样的几条是已知问题，会话拆分打开时会有意改掉；打开后的样子写在同一个文件里名字以 `WhenSplit` 结尾的用例与 `tests/ConversationSplitTests.cpp`，整份请求用 `--at-reply --split` 导出（ADR-050），连续上下文也打开后的几轮用 `--at-reply --split --continuous`（ADR-056）。导出时的时间由注入的时钟给出：这条路上的 `Message`、`ChatService`、`UserSessionService`、`GroupContextService`、`PerceptionChannel`、`MemoryService` 与 `MemoryStore` 构造时都可以收一个 `WallClock`（`utils/WallClock.h`），不给就是系统时间，生产装配不传。
 
 行为变更至少应验证：
 

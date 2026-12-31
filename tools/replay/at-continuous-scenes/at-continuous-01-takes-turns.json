@@ -1,0 +1,120 @@
+{
+  "id": "at-continuous-01-takes-turns",
+  "pins": "被 @ 与主动接话交替五轮，没有尾巴：各自原样接着自己上一次的请求",
+  "bot": {
+    "name": "小满"
+  },
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "facts": "你住在一座靠海的小城。你养了一只叫芝麻的黑猫。",
+  "asker": {
+    "user": 1001,
+    "nickname": "阿青"
+  },
+  "group_card": [
+    {
+      "attribute": "常聊的话题",
+      "value": "吃的、钓鱼、猫"
+    }
+  ],
+  "people": [
+    {
+      "user": 1002,
+      "notes": [
+        {
+          "text": "喜欢钓鱼，话痨",
+          "venue": "group",
+          "group": 10001
+        }
+      ]
+    }
+  ],
+  "lines": [
+    {
+      "user": 1002,
+      "nickname": "老余",
+      "text": "周末水库有人去吗",
+      "ts": -60,
+      "id": "m1"
+    },
+    {
+      "user": 1003,
+      "nickname": "栗子",
+      "text": "我想去，但是不会钓",
+      "ts": -30,
+      "id": "m2",
+      "reply_to": "m1"
+    }
+  ],
+  "at": {
+    "text": "你去不去",
+    "id": "m3"
+  },
+  "later_turns": [
+    {
+      "trigger": "join",
+      "after": 90,
+      "lines": [
+        {
+          "self": true,
+          "text": "去啊，我负责吃",
+          "ts": -80
+        },
+        {
+          "user": 1002,
+          "nickname": "老余",
+          "text": "那吃的谁带",
+          "ts": -40
+        }
+      ]
+    },
+    {
+      "trigger": "at",
+      "after": 60,
+      "lines": [
+        {
+          "self": true,
+          "text": "栗子带，她不会钓",
+          "ts": -50
+        }
+      ],
+      "asker": {
+        "user": 1003,
+        "nickname": "栗子"
+      },
+      "at": {
+        "text": "凭什么我带",
+        "id": "m6"
+      }
+    },
+    {
+      "trigger": "join",
+      "after": 120,
+      "lines": [
+        {
+          "self": true,
+          "text": "因为你做饭好吃",
+          "ts": -110
+        },
+        {
+          "user": 1001,
+          "nickname": "阿青",
+          "text": "这个我同意",
+          "ts": -90
+        }
+      ]
+    },
+    {
+      "trigger": "at",
+      "after": 60,
+      "lines": [],
+      "asker": {
+        "user": 1001,
+        "nickname": "阿青"
+      },
+      "at": {
+        "text": "",
+        "id": "m9"
+      }
+    }
+  ]
+}

@@ -92,6 +92,7 @@ public:
         result.model_content = memoryService.recall(ctx.user_id, queries, limit, factQueries,
                                                     ctx.user_message_id, &result.recalled,
                                                     ctx.recall_reach);
+        result.personal = false; // 每条从哪来报在 recalled.origins 里，由调用方判断
         return result;
     }
 

@@ -18,6 +18,10 @@ struct ToolResult
     bool suppress_text_reply = false;
     // 这次调用召回到的条目（S3d 可追溯，ADR-039）；不召回的工具留空
     RecallTrace recalled;
+    // 结果里可能有只该给说话人自己看的（私聊里说的、卡片、个人库里的图）。有过这样的结果，这一轮查到的都不
+    // 留给以后几轮（ADR-056），因为后面查的词里可能带着它。默认按有算；肯定没有的，或来源另报在
+    // recalled.origins 里的，才写假
+    bool personal = true;
 };
 
 inline bool terminatesToolRound(const ToolResult &result)

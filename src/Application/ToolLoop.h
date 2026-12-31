@@ -60,6 +60,7 @@ struct ToolLoopResult
     int rounds = 0;                                 // 实际执行过的工具轮数
     RecallTrace recalled;                           // 全部工具结果的 recalled 合并（S3d，ADR-039）
     std::vector<ToolLookup> lookups;                // 真正执行过、工具又说要留的，按先后；本地工具由调用方自己留
+    bool personal = false;                          // 有工具结果可能带着只该给说话人自己看的（ToolResult::personal）
 };
 
 // "<toolLabel>X 完成，回灌 N 字符<doneSuffix>"日志的时机：保持两个调用方原有日志

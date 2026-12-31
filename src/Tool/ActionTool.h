@@ -37,8 +37,10 @@ public:
                                             context.model_name, context.whole_cards,
                                             context.card_notes, context.echo_whole_cards,
                                             context.reminder_place_of});
-        return {result.content, result.outbound_messages, result.context_content,
-                result.terminal, false, false};
+        ToolResult toolResult{result.content, result.outbound_messages, result.context_content,
+                              result.terminal, false, false};
+        toolResult.personal = lookedUp(args).empty(); // 说了要留给以后几轮的，就不会是个人的
+        return toolResult;
     }
 
 private:

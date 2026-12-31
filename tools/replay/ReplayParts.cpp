@@ -2,6 +2,7 @@
 
 #include "Port/OutboundDelivery.h"
 
+#include <algorithm>
 #include <fstream>
 
 namespace replay
@@ -130,5 +131,21 @@ json samplingJson(const ChatRequest &request)
     return {{"temperature", request.temperature},
             {"frequency_penalty", request.frequency_penalty},
             {"presence_penalty", request.presence_penalty}};
+}
+
+json requestJson(const ChatRequest &request)
+{
+    return {{"system", request.system_prompt},
+            {"messages", messagesJson(request)},
+            {"tools", toolsJson(request.tools)},
+            {"sampling", samplingJson(request)}};
+}
+
+bool continues(const json &previous, const json &next)
+{
+    const json &before = previous.at("messages");
+    const json &after = next.at("messages");
+    return previous.at("system") == next.at("system") && previous.at("tools") == next.at("tools") &&
+           before.size() <= after.size() && std::equal(before.begin(), before.end(), after.begin());
 }
 } // namespace replay

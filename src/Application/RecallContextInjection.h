@@ -4,7 +4,10 @@
 #include "../Port/ChatRequest.h"
 #include <string>
 
+// 前插到最后一条 user 消息，证据之后标明“当前用户问题”
 bool attachRecallContext(ChatRequest &request, const std::string &evidence);
+// 同上，但最后一条 user 消息不是提问（提问在更前面）时用：只放证据，不标
+bool attachRecallAsBackground(ChatRequest &request, const std::string &evidence);
 
 // 私聊滚动摘要（2026-11-08）：与召回证据同一注入点与格式约定——前插到最后一条 user 消息，
 // 只改请求副本、不落库。须在 attachRecallContext 之后调用，摘要块位于召回块之前。

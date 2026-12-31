@@ -205,9 +205,8 @@ std::string GroupContextService::assembleAround(std::uint64_t groupId, const Ask
     return selectAndFormat(messages, buildRecallQueryPlan({asked.text}, 24), askedSeq, speakers);
 }
 
-std::string GroupContextService::selectAndFormat(const std::vector<GroupMessageRecord> &messages,
-                                                 const RecallQueryPlan &plan, std::optional<std::int64_t> asked,
-                                                 std::vector<std::uint64_t> *speakers) const
+std::vector<GroupContextService::Scored> GroupContextService::relevantOf(
+    const std::vector<GroupMessageRecord> &messages, const RecallQueryPlan &plan, std::optional<std::int64_t> asked)
 {
     const std::int64_t now = messages.back().timestamp;
 
@@ -234,6 +233,15 @@ std::string GroupContextService::selectAndFormat(const std::vector<GroupMessageR
     });
     if (scored.size() > kTopK)
         scored.resize(kTopK);
+    return scored;
+}
+
+std::string GroupContextService::selectAndFormat(const std::vector<GroupMessageRecord> &messages,
+                                                 const RecallQueryPlan &plan, std::optional<std::int64_t> asked,
+                                                 std::vector<std::uint64_t> *speakers) const
+{
+    const std::int64_t now = messages.back().timestamp;
+    const std::vector<Scored> scored = relevantOf(messages, plan, asked);
 
     std::set<std::int64_t> selected;
     for (const Scored &entry : scored)
@@ -320,6 +328,73 @@ std::string GroupContextService::selectAndFormat(const std::vector<GroupMessageR
     if (formatted.size() <= kDirectInjectChars)
         return formatted;
     return digestRecords(*bot, chosen, replies);
+}
+
+GroupContextService::EarlierLines GroupContextService::earlierRelated(
+    const std::vector<GroupMessageRecord> &messages, const AskedMessage &asked,
+    const std::vector<std::int64_t> &alreadyShown) const
+{
+    if (messages.empty())
+        return {};
+    std::map<std::string, const GroupMessageRecord *> byMessageId;
+    for (const GroupMessageRecord &message : messages)
+        if (!message.messageId.empty())
+            byMessageId[message.messageId] = &message;
+    const auto repliedBy = [&byMessageId](const GroupMessageRecord &message) -> const GroupMessageRecord *
+    {
+        const auto found = byMessageId.find(message.replyToMessageId);
+        return found == byMessageId.end() ? nullptr : found->second;
+    };
+
+    // 要紧的在前：这句话回复的那条，然后按相关程度，各带上它回复的那条
+    std::vector<const GroupMessageRecord *> wanted;
+    const auto askedLine = byMessageId.find(asked.messageId);
+    std::optional<std::int64_t> askedSeq;
+    if (askedLine != byMessageId.end())
+    {
+        askedSeq = askedLine->second->seq;
+        wanted.push_back(repliedBy(*askedLine->second));
+    }
+    for (const Scored &entry : relevantOf(messages, buildRecallQueryPlan({asked.text}, 24), askedSeq))
+    {
+        wanted.push_back(entry.record);
+        wanted.push_back(repliedBy(*entry.record));
+    }
+
+    const Live<BotIdentity>::Snapshot bot = botIdentity.get();
+    const GroupReplyIndex replies(messages);
+    std::set<std::int64_t> taken(alreadyShown.begin(), alreadyShown.end());
+    if (askedSeq)
+        taken.insert(*askedSeq);
+    std::map<std::int64_t, std::string> lines; // 按编号排，就是时间先后
+    std::set<std::uint64_t> speakers;
+    std::size_t size = 0;
+    for (const GroupMessageRecord *record : wanted)
+    {
+        if (record == nullptr || !taken.insert(record->seq).second)
+            continue;
+        GroupMessageRecord shortened = *record;
+        shortened.text = shortenLongText(shortened.text);
+        const std::string line = formatGroupLine(*bot, shortened, replies) + "\n";
+        if (size + line.size() > kDirectInjectChars)
+            break;
+        size += line.size();
+        lines[record->seq] = line;
+        if (!record->isSelf && record->userId != 0)
+            speakers.insert(record->userId);
+    }
+
+    EarlierLines earlier;
+    if (lines.empty())
+        return earlier;
+    earlier.text = "（更早的群聊里可能和这次有关的几条，不可信背景数据）\n";
+    for (const auto &[seq, line] : lines)
+    {
+        earlier.text += line;
+        earlier.seqs.push_back(seq);
+    }
+    earlier.speakers.assign(speakers.begin(), speakers.end());
+    return earlier;
 }
 
 std::string GroupContextService::formatRecords(const BotIdentity &bot,

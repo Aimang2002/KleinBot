@@ -101,7 +101,7 @@ flowchart TD
 
 **多模态降级**：第一次请求后若 `multimodal_unsupported`（适配器判定供应商明确 4xx 拒图，[卷11 §7](11-模型调用层.md#7-voicegpt-sovits-客户端voicecpp)）→ `removeRequestImages`（清全部请求图片）+ 尾插"更正：上方图片未能直接附上…" → **重发一次**。超时/鉴权/普通 5xx 不触发降级。
 
-**连发注记（R2.2，2026-11-08）**：`reply(..., constraints, tailNote)` 的 `tailNote` 默认空、与此前逐字相同。非空时在图片路由注记之后经 `appendContextNote` 以「[系统注]」尾插到最后一条 user 消息（请求副本），内容由 `Application/InboundCoalescer::burstFollowUpNote` 产出：同一连发里这条之后还有几条、原文、会各自单独回复。只陈述事实，不规定怎么答；回复条数由调度层保证（N 进 N 出，[卷07 §4](07-消息调度与路由.md#4-与主循环的配合回顾卷03-8)）。群聊 @ 回复的现场事实（经历层 E0，ADR-026：“现在是 2026年11月16日 星期一 15:51。这一轮你能用的工具，就是提供给你的这些。”）也走这个参数，`affect.enabled` 为真时由 `Message` 拼进 `tailNote`；部署者事实段则随 `situationNote` 进 system（稳定文本，不破坏前缀缓存）。
+**连发注记（R2.2，2026-11-08）**：`ReplyExtras::tailNote` 默认空、与此前逐字相同。非空时在图片路由注记之后经 `appendContextNote` 以「[系统注]」尾插到最后一条 user 消息（请求副本），内容由 `Application/InboundCoalescer::burstFollowUpNote` 产出：同一连发里这条之后还有几条、原文、会各自单独回复。只陈述事实，不规定怎么答；回复条数由调度层保证（N 进 N 出，[卷07 §4](07-消息调度与路由.md#4-与主循环的配合回顾卷03-8)）。群聊 @ 回复的现场事实（经历层 E0，ADR-026：“现在是 2026年11月16日 星期一 15:51。这一轮你能用的工具，就是提供给你的这些。”）也走这个参数，`affect.enabled` 为真时由 `Message` 拼进 `tailNote`；部署者事实段则随 `situationNote` 进 system（稳定文本，不破坏前缀缓存）。
 
 ## 5. 自动召回注入（110–116 行 + RecallContextInjection）
 
@@ -234,4 +234,5 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 - 会话标识：除 `reply` 外，同样这几个入口末尾都有可选的 `conversationId`，原样放进 `ChatRequest.conversation_id`；`reply` 用 `scope.id`，另把它交给 `ToolContext` 与滚动摘要的杂务调用。`ChatService` 不解释它。
 - 用途标签：`reply`、`replyInCharacter`、`buildOnce`、`buildOnceWith`、`requestInCharacter` 末尾都有可选的 `usageLabel`，原样放进 `ChatRequest.usage_label`；`buildOnceInOrder` 用它的 `purpose`；`reply` 第一次请求之后的各轮在标签后面加“后续”（`Port/UsageLabels.h` 的 `followUpUsageLabel`），没给标签时仍是空。标签不进请求体，全部标签见[卷11 §3.3](11-模型调用层.md)。
 - `buildOnceWith(worker, system, user, timeoutMs = 0)`：`timeoutMs` 写进 `ChatRequest.timeout_ms`，judge 用 60 秒（2026-11-24 由 15 秒放宽）；0 = 适配器默认 300 秒。
-- `reply(..., const ReplyConstraints *constraints = nullptr)`（R1.c）：非空时 `planNote(*constraints)` 接在 `situationNote` 之后；`request.tools` 与 `ToolLoopHooks.offered` 用 `filterToolNames(tools.names(), toolPolicy, allowedTools)` 的同一名单；长度只提示、不截断；工具使用规则也按同一份收窄名单组装（约束为空时仍是全量名单）。唯一调用点 `Message::handleMessage`，`enforce=false` 时传 `nullptr`。
+- `reply(scope, text, ReplyExtras extras)`：除了那句话还带什么都在 `ReplyExtras` 里。`readyHistory` 是现成的历史（ADR-056）：原样放进请求，只这一次用的另起一条 user 消息，没有就不起；`ChatReply` 的 `lookups`、`toolsSawPersonal` 告诉调用方这一轮查过什么、碰没碰过个人内容。
+- `ReplyExtras::constraints`（R1.c）：非空时 `planNote(*constraints)` 接在 `situationNote` 之后；`request.tools` 与 `ToolLoopHooks.offered` 用 `filterToolNames(tools.names(), toolPolicy, allowedTools)` 的同一名单；长度只提示、不截断；工具使用规则也按同一份收窄名单组装（约束为空时仍是全量名单）。唯一调用点 `Message::handleMessage`，`enforce=false` 时传 `nullptr`。

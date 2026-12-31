@@ -60,6 +60,10 @@ void writePersonCard(const nlohmann::json &person, PersonCards &cards, const Ent
 nlohmann::json messagesJson(const ChatRequest &request);
 nlohmann::json toolsJson(const std::vector<std::string> &schemas);
 nlohmann::json samplingJson(const ChatRequest &request);
+// 一次请求的 system / messages / tools / sampling
+nlohmann::json requestJson(const ChatRequest &request);
+// 这一轮是不是原样接着上一轮：system 与工具表一字不差，消息以上一轮的全部消息开头
+bool continues(const nlohmann::json &previous, const nlohmann::json &next);
 } // namespace replay
 
 #endif // TOOLS_REPLAY_PARTS_H

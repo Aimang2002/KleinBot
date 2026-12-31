@@ -63,11 +63,12 @@ inline std::optional<ImageAsset> resolveImageAsset(const ImageAssetStore &store,
 // 任何人发的、她生成的图都在这里，24h 内可见；再查触发者本人的个人永久库。
 // 私聊只查个人库
 // ctx.user_images_by_id_only 时个人库只参加第 1 级（ADR-050）
+// fromPersonal 非空时写入这张图是不是从个人库里取的
 inline std::optional<ImageAsset> resolveImageAsset(const ImageAssetStore &personal,
                                                    const ImageAssetStore *shared,
                                                    const ToolContext &ctx,
                                                    const nlohmann::json &arguments,
-                                                   std::string *note = nullptr)
+                                                   std::string *note = nullptr, bool *fromPersonal = nullptr)
 {
     const std::string assetId = json_read::valueOr(arguments, "asset_id", "");
     const std::string source = json_read::valueOr(arguments, "source", "");
@@ -77,11 +78,14 @@ inline std::optional<ImageAsset> resolveImageAsset(const ImageAssetStore &person
         std::optional<ImageAsset> asset;
         if (groupScope)
             asset = image_tool_detail::stage(*shared, ctx.shared_scope_id, level, assetId, source);
+        const bool foundInGroup = asset.has_value();
         const bool mayUsePersonal = level == 1 || !ctx.user_images_by_id_only;
         if (!asset && ctx.user_id != 0 && mayUsePersonal)
             asset = image_tool_detail::stage(personal, ctx.user_id, level, assetId, source);
         if (asset)
         {
+            if (fromPersonal != nullptr)
+                *fromPersonal = !foundInGroup;
             if (note != nullptr && level > 1 && !assetId.empty())
                 *note = "指定的 asset_id " + assetId + " 未找到，已改用最近一张（" +
                         asset->asset_id + "）。";

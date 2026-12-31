@@ -73,10 +73,12 @@ public:
         const Outcome outcome = writeCard(ctx.shared_scope_id, attribute, value);
         if (!outcome.ok)
             return {"没改：" + outcome.text + "。", {}, {}};
-        return {outcome.text.empty() ? std::string("改好了，群卡现在是空的。")
-                                     : "改好了，群卡现在是——\n" + outcome.text,
-                {},
-                {}};
+        ToolResult result{outcome.text.empty() ? std::string("改好了，群卡现在是空的。")
+                                               : "改好了，群卡现在是——\n" + outcome.text,
+                          {},
+                          {}};
+        result.personal = false; // 群卡是全群的
+        return result;
     }
 
 private:

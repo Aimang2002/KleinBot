@@ -898,3 +898,35 @@ TEST(ReplayDumpTest, ContinuousScenesContinueUntilTheyMustReopen)
             EXPECT_EQ(turns[index].at("continues_previous").get<bool>(), continues[index]) << name << " 第 " << index + 1 << " 轮";
     }
 }
+
+// 被 @ 与主动接话交替（ADR-056）：没有尾巴时各自接着自己上一次；尾巴里的只在那一轮
+TEST(AtReplyDumpTest, ContinuousScenesTakeTurnsAndDropTheTail)
+{
+    const auto turnsOf = [](const std::string &name)
+    {
+        std::ifstream input(kAtScenesDir.parent_path() / "at-continuous-scenes" / (name + ".json"));
+        EXPECT_TRUE(input) << name;
+        TemporaryDirectory directory;
+        return replay::dumpContinuousAtReplyScene(json::parse(input), directory.path()).at("turns");
+    };
+    const auto continued = [](const json &turns)
+    {
+        std::vector<bool> result;
+        for (const json &turn : turns)
+            result.push_back(turn.at("continues_same_kind").get<bool>());
+        return result;
+    };
+    EXPECT_EQ(continued(turnsOf("at-continuous-01-takes-turns")), (std::vector<bool>{false, false, true, true, true}));
+
+    const json turns = turnsOf("at-continuous-02-tail-is-dropped");
+    EXPECT_EQ(continued(turns), (std::vector<bool>{false, false, false, false, true})) << "带过尾巴的那次不会是后来的开头";
+    const auto has = [&turns](std::size_t index, const std::string &text)
+    { return turns.at(index).dump().find(text) != std::string::npos; };
+    for (std::size_t index = 0; index < turns.size(); ++index)
+    {
+        EXPECT_EQ(has(index, "豆包"), index == 0) << index;
+        EXPECT_EQ(has(index, "水库钓鱼要提前办证"), index == 2) << index;
+        EXPECT_FALSE(has(index, "年糕")) << "私聊里说的不自动带";
+        EXPECT_FALSE(has(index, "备考")) << index;
+    }
+}

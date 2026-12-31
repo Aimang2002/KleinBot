@@ -564,7 +564,9 @@ TEST(ModelUsageLabelTest, ReplyLabelsFirstRequestAndLaterRoundsApart)
                                                   return response;
                                               }));
 
-    fixture.chat.reply(scopeOf(7), "在吗", std::nullopt, {}, {}, nullptr, {}, "甲");
+    ReplyExtras extras;
+    extras.usageLabel = "甲";
+    fixture.chat.reply(scopeOf(7), "在吗", extras);
     EXPECT_EQ(labels, (std::vector<std::string>{"甲", "甲后续", "甲后续"}));
 
     labels.clear();
@@ -641,7 +643,9 @@ TEST(ModelUsageConversationTest, ReplyHandsTheConversationToLaterRoundsAndTools)
 
     ConversationScope scope = scopeOf(7);
     scope.id = "会话甲";
-    fixture.chat.reply(scope, "在吗", std::nullopt, {}, {}, nullptr, {}, "回复");
+    ReplyExtras extras;
+    extras.usageLabel = "回复";
+    fixture.chat.reply(scope, "在吗", extras);
 
     EXPECT_EQ(conversations, (std::vector<std::string>{"会话甲", "会话甲"}));
     EXPECT_EQ(seenByTool, (std::vector<std::string>{"会话甲"}));

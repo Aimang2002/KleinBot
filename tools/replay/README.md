@@ -13,6 +13,8 @@
 | `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
 | `kleinbot_replay_dump --continuous` | 本目录，C++ | 给一个多轮场景，导出连续几轮的请求 |
 | 多轮场景 | `continuous-scenes/`，2 个 | 虚构的连续几轮，看后一轮是不是以前一轮开头 |
+| `kleinbot_replay_dump --at-reply --split --continuous` | 本目录，C++ | 给一个多轮场景，导出被 @ 与主动接话交替的连续几轮 |
+| 交替场景 | `at-continuous-scenes/`，2 个 | 虚构的几轮，看各自是不是接着自己上一次、尾巴有没有留下 |
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
 | 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
 | 被 @ 场景 | `at-scenes/`，14 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
@@ -368,9 +370,31 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply \
     tools/replay/at-scenes/at-01-private-only.json /tmp/at-01.json
 ```
 
-`--at-reply` 不能和 `--reflection`、`--web-tools` 同时使用。
+`--at-reply` 不能和 `--reflection`、`--web-tools` 同时使用；和 `--continuous` 一起用时要加 `--split`。
 
 加 `--split` 按会话拆分打开后的样子装配（ADR-050，线上开关 `kConversationSplitEnabled` 默认关）：群里不读提问者的个人会话，召回按来源限定，在场的人只带别人能知道的称呼与备注（ADR-052），工具表多一个 `read_person_card`；`history`、由它整理出的 `memories` 与人物卡的称呼、备注按 `venue` 记来源。同一个场景加与不加各导一份，就是打开前后的差别；场景里写了 `context_digest` 也不会用到。
+
+### 被 @ 与主动接话交替
+
+`--at-reply --split --continuous` 按会话拆分与连续上下文都打开后的样子（ADR-056）导出连续几轮：
+
+```bash
+build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply --split --continuous \
+    tools/replay/at-continuous-scenes/at-continuous-01-takes-turns.json /tmp/at-continuous-01.json
+```
+
+场景格式同下面的被 @ 场景，那是第一轮；另加 `later_turns`，每一轮写：
+
+- `trigger`：`at`（被 @，另写 `asker` 与 `at`）或 `join`（她主动接话）；
+- `after`：离上一轮多少秒；
+- `lines`：这中间群里说的话，`ts` 是相对这一轮的负秒数。她说过的话写成 `"self": true` 的行，因为导出不调模型。
+
+导出的 `turns` 每一项多一个 `continues_same_kind`：是不是原样接着上一次同一种轮次。两种轮次的 system 与工具表不同，只能和同一种比。
+
+| 场景 | 看什么 |
+| --- | --- |
+| `at-continuous-01-takes-turns` | 交替五轮，都没有尾巴：两种各自接着自己上一次 |
+| `at-continuous-02-tail-is-dropped` | 第一轮带召回到的旧话，第三轮带更早的群消息：只在那一轮，后面一个字也没有 |
 
 ### 它钉住的现状
 

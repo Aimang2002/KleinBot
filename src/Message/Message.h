@@ -11,7 +11,9 @@
 #include "../ChatService/ChatService.h"
 #include "../Asset/ImageAssetStore.h"
 #include "../Action/Action.h"
+#include "ContinuousAtReply.h"
 #include "MessageOptions.h"
+#include "ReplyMaterial.h"
 #include "../Affect/AffectOptions.h"
 #include "../utils/Live.h"
 #include "../utils/WallClock.h"
@@ -84,6 +86,14 @@ public:
 	// 各一行并入本轮尾注。cards 由组合根持有、须比本对象活得久；启动线程前设置一次
 	void setPersonCards(class PersonCards *cards) { this->personCards = cards; }
 	void setGroupCards(class GroupCards *cards) { this->groupCards = cards; }
+	// 群聊的连续上下文（ADR-056），和 EngagementService 用同一个对象；可空 = 被 @ 时照旧单独拼一份。
+	// bot 是名字会随配置更新的那份，worker 把太长的旧消息并成摘要。同样启动线程前设置一次
+	void setContinuity(class GroupContinuity *continuity, const Live<BotIdentity> &bot, DigestWorker worker)
+	{
+		this->continuity = continuity;
+		this->continuityBot = &bot;
+		this->continuityWorker = std::move(worker);
+	}
 	// 会话标识的写法（Port/Conversation.h）：给用量统计标明每次回复属于哪个会话。同样启动线程前设置一次
 	void setConversationIdOf(ConversationIdOf conversationIdOf) { this->conversationIdOf = std::move(conversationIdOf); }
 
@@ -119,6 +129,15 @@ private:
 	// 说话人和她私聊过时的一句事实（最近一次是哪天），没有就是空串
 	std::string privateChatFact(const InboundMessage &data) const;
 
+	// 被 @ 的这一轮接在连续上下文后面，还是照旧单独拼一份
+	bool usesContinuity(const InboundMessage &data, const AffectOptions &affect) const;
+	ContinuousAtReply continuousAtReply(const AffectOptions &affect) const;
+	// 照旧单独拼一份：群背景、现场事实、群卡、在场的人、她的认识都写在这一次的请求里，用完就丢。
+	// requestContext 与 speakers 是挑出来的群背景和里面的群友
+	ReplyMaterial separateMaterial(const InboundMessage &data, const AffectOptions &affect,
+								   const std::string &sceneNote, const std::string &burstNote,
+								   std::string requestContext, std::vector<std::uint64_t> speakers) const;
+
 	// 把 OutboundMessage 按 message_type 路由到 send_private / send_group。
 	// withReplyContext=false 时不带引用+@（同一轮的第一条出站之后）。
 	// correlationId 非空时该投递要回执（R0.2）。observeOutbound=false 时不把这条出站记为
@@ -153,6 +172,9 @@ private:
     affect::KnowledgeLedger *knowledgeLedger = nullptr;    // 可空：取用（ADR-029）
     class PersonCards *personCards = nullptr;              // 可空：人物卡（ADR-032）
     class GroupCards *groupCards = nullptr;                // 可空：群卡（ADR-036）
+    class GroupContinuity *continuity = nullptr;           // 可空：群聊的连续上下文（ADR-056）
+    const Live<BotIdentity> *continuityBot = nullptr;
+    DigestWorker continuityWorker;
     ConversationIdOf conversationIdOf = noConversationId;
     ConversationKindOf conversationKindOf = noConversationKind;
     // 可空：群资产库（ADR-019）。群聊的当前图片进这里（24h），不进发送者个人库；

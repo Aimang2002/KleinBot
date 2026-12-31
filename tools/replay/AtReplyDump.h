@@ -20,6 +20,15 @@ namespace replay
  */
 nlohmann::json dumpAtReplyScene(const nlohmann::json &scene, const std::string &workDir,
                                 bool splitConversations = false);
+
+/*
+ * 会话拆分与群聊的连续上下文（ADR-056）都打开后的连续几轮，被 @ 与她主动接话可以交替。
+ * 场景另加 later_turns，写法见 README。
+ *
+ * 返回 {"scene_id", "kind":"at_reply_continuous", "turns":[…每一轮一份 trigger / system / messages / tools /
+ *       sampling / continues_same_kind…], "notes"}
+ */
+nlohmann::json dumpContinuousAtReplyScene(const nlohmann::json &scene, const std::string &workDir);
 } // namespace replay
 
 #endif // TOOLS_REPLAY_AT_REPLY_DUMP_H

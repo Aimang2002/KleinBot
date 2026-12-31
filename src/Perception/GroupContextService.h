@@ -97,6 +97,20 @@ public:
     std::string assembleAround(std::uint64_t groupId, const AskedMessage &asked,
                                std::vector<std::uint64_t> *speakers = nullptr) const;
 
+    // 连续上下文里被 @ 时用（ADR-056）：和这句话对得上关键词的、这句话回复的，以及它们各自回复的那条，
+    // 去掉已经在请求里的。水位线、信箱那些必选的不要：那会让几乎每次被 @ 都多带一段
+    struct EarlierLines
+    {
+        std::string text; // 一条都没有时为空
+        std::vector<std::int64_t> seqs;
+        std::vector<std::uint64_t> speakers; // 群友，不含她自己
+    };
+    EarlierLines earlierRelated(const std::vector<GroupMessageRecord> &messages, const AskedMessage &asked,
+                                const std::vector<std::int64_t> &alreadyShown) const;
+
+    // 该群此刻是否在观察（总开关 + 监控集，实时查询以便即时生效）
+    bool observingGroup(std::uint64_t groupId) const;
+
     // 这些人在群缓冲里最近一次的昵称快照（人物卡，ADR-032）；缓冲里没有的人不返回
     std::vector<std::pair<std::uint64_t, std::string>> nicknamesOf(
         std::uint64_t groupId, const std::vector<std::uint64_t> &ids) const;
@@ -122,8 +136,9 @@ private:
         double score = 0.0;
     };
 
-    // 该群此刻是否在观察（总开关 + 监控集，实时查询以便即时生效）
-    bool observingGroup(std::uint64_t groupId) const;
+    // 和检索词对得上的，相关的在前，至多 kTopK 条。asked 那条不算
+    static std::vector<Scored> relevantOf(const std::vector<GroupMessageRecord> &messages, const RecallQueryPlan &plan,
+                                          std::optional<std::int64_t> asked);
     // 从全部缓冲里选出要带的，写成注记块。asked 是被 @ 的那一句的 seq：总是带上，不占必选的名额；空 = 不特别对待
     std::string selectAndFormat(const std::vector<GroupMessageRecord> &messages, const RecallQueryPlan &plan,
                                 std::optional<std::int64_t> asked, std::vector<std::uint64_t> *speakers) const;
