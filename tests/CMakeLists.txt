@@ -44,6 +44,7 @@ add_executable(kleinbot_tests
     ImagePlaceholderTests.cpp
     InboundCoalescerTests.cpp
     InboundDescriptionTests.cpp
+    InboundHandlerTests.cpp
     JsonReadTests.cpp
     KnowledgeLedgerTests.cpp
     KnowledgeRecallTests.cpp
@@ -51,6 +52,7 @@ add_executable(kleinbot_tests
     LogPrivacyTests.cpp
     MemoryOriginTests.cpp
     MemoryRecallTests.cpp
+    MessageFailureTests.cpp
     ModelCatalogTests.cpp
     ModelEndpointResolverTests.cpp
     ModelFailoverTests.cpp

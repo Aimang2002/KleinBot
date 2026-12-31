@@ -94,6 +94,16 @@ ChatResponse serviceDown()
     return response;
 }
 
+// 被截断的回答
+ChatResponse unreadable()
+{
+    ChatResponse response;
+    response.code = 200;
+    response.content = R"({"memories":[{"memory_key":"profile.ho)";
+    response.finish_reason = "length";
+    return response;
+}
+
 ChatResponse answerWith(const std::string &entries)
 {
     ChatResponse response;
@@ -162,9 +172,13 @@ struct LearningWorld
     // 说完一轮，模型这样整理它
     void say(const std::string &text, const ChatResponse &extracted)
     {
+        say(text, [extracted](const std::string &) { return extracted; });
+    }
+    void say(const std::string &text, ExtractionPort::Answer extracted)
+    {
         const std::int64_t asked = conversations.append(kUser, "user", text, 1000, kHere);
         const std::int64_t answered = conversations.append(kUser, "assistant", "好的", 1000, kHere);
-        answer = [extracted](const std::string &) { return extracted; };
+        answer = std::move(extracted);
         const int before = calls;
         withService([&](MemoryService &service)
         {
@@ -328,6 +342,85 @@ TEST(FactOrderTest, RewritingStopsAfterTheUsualNumberOfRetries)
     }
     EXPECT_EQ(world.stored().front().retryAfter, 0) << "次数用完，等模型恢复";
     EXPECT_EQ(world.calls, 1);
+}
+
+// ---------- 回答整份读不出 ----------
+
+TEST(UnreadableAnswerTest, SecondReadableAnswerIsRemembered)
+{
+    LearningWorld world;
+    world.say("我住在甲城", [&world](const std::string &)
+              { return world.calls == 1 ? unreadable() : answerWith(livesIn("甲城", "profile.home")); });
+    EXPECT_EQ(world.calls, 2);
+    EXPECT_EQ(world.facts(), Lines{"甲城"});
+    EXPECT_TRUE(world.stored().empty());
+}
+
+// 两次都读不出就放弃：不进积压，也不算模型恢复，等着的积压不会因此提前重发
+TEST(UnreadableAnswerTest, GivesUpAfterTwoAndLeavesTheBacklogAlone)
+{
+    LearningWorld world;
+    world.say("我住在甲城", serviceDown());
+    ASSERT_EQ(world.stored().size(), 1U);
+    const std::int64_t retryAfter = world.stored().front().retryAfter;
+    const int before = world.calls;
+    world.say("我养了一只猫", unreadable());
+    EXPECT_EQ(world.calls, before + 2);
+    ASSERT_EQ(world.stored().size(), 1U);
+    EXPECT_EQ(world.stored().front().retryAfter, retryAfter);
+}
+
+TEST(UnreadableAnswerTest, BacklogEntryIsAskedTwiceThenRemoved)
+{
+    LearningWorld world;
+    world.say("我住在甲城", serviceDown());
+    world.say("我养了一只猫", serviceDown());
+    ASSERT_EQ(world.stored().size(), 2U);
+    const std::int64_t other = world.stored().back().id;
+    const int before = world.calls;
+    world.replay(unreadable());
+    EXPECT_EQ(world.calls, before + 2);
+    ASSERT_EQ(world.stored().size(), 1U) << "只删补过的那一条，另一条不跟着一口气耗掉";
+    EXPECT_EQ(world.stored().front().id, other);
+    EXPECT_TRUE(world.memories().empty());
+}
+
+TEST(UnreadableAnswerTest, BacklogEntryIsRememberedWhenTheSecondAnswerIsReadable)
+{
+    LearningWorld world;
+    world.say("我住在甲城", serviceDown());
+    world.now += LearningBacklogRules::kRetryIntervalSeconds;
+    const int before = world.calls;
+    world.answer = [&world, before](const std::string &)
+    { return world.calls == before + 1 ? unreadable() : answerWith(livesIn("甲城", "profile.home")); };
+    world.withService([&](MemoryService &) { EXPECT_TRUE(waitUntil([&] { return world.stored().empty(); })); });
+    EXPECT_EQ(world.calls, before + 2);
+    EXPECT_EQ(world.facts(), Lines{"甲城"});
+}
+
+// 积压里存着的回答读不出：不问模型，直接删；删不掉时也不会再问
+TEST(UnreadableAnswerTest, StoredAnswerThatIsUnreadableIsRemovedWithoutAsking)
+{
+    LearningWorld world;
+    ASSERT_NE(world.backlog.store(MemoryService::kBacklogKind, kUser, "系统", "用户", R"({"answer":"读不出"})"), 0);
+    world.now += LearningBacklogRules::kRetryIntervalSeconds;
+    world.withService([&](MemoryService &) { EXPECT_TRUE(waitUntil([&] { return world.stored().empty(); })); });
+    EXPECT_EQ(world.calls, 0);
+}
+
+TEST(UnreadableAnswerTest, EntryThatCouldNotBeRemovedIsNotAskedAgain)
+{
+    LearningWorld world;
+    world.say("我住在甲城", serviceDown());
+    {
+        const Blocked blocked(world.dbPath, "DELETE", "learning_backlog");
+        world.replay(unreadable());
+    }
+    ASSERT_EQ(world.stored().size(), 1U);
+    const int before = world.calls;
+    world.now += LearningBacklogRules::kRetryIntervalSeconds;
+    world.withService([&](MemoryService &) { EXPECT_TRUE(waitUntil([&] { return world.stored().empty(); })); });
+    EXPECT_EQ(world.calls, before);
 }
 
 // 写进去了、原件却没删成：留着的那份是空的，之后只补删，不会再写一遍

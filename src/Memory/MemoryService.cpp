@@ -612,6 +612,14 @@ void MemoryService::processBatch(uint64_t user_id, const std::vector<MemoryTurn>
             storeInBacklog(user_id, request, "换过的模型都没成");
         return;
     }
+    if (outcome.status == ExtractionOutcome::Status::Unreadable)
+    {
+        // 不进积压：模型恢复时积压的次数会清零，进去了总重试次数没有上限。
+        // 也不算模型恢复（不调 recovered）：把积压全排上，会一条条都换来读不出、都被删掉
+        if (counts)
+            LOG_ERROR("长期记忆提取：用户 " + std::to_string(user_id) + " 的这一批问了 2 次，回答都整份读不出，没有记下");
+        return;
+    }
     if (backlog != nullptr)
         backlog->recovered(); // 学习调用成功一次 = 模型恢复了：积压全部重新排上（ADR-037）
     if (counts && !applyMutations(user_id, outcome.mutations))
@@ -691,9 +699,9 @@ bool MemoryService::replayDue(const std::string &modelName)
     const uint64_t user_id = entry->owner;
     const bool answered = !request.answer.empty();
     const ExtractionOutcome outcome =
-        answered ? ExtractionOutcome{ExtractionOutcome::Status::Done,
-                                     MemoryExtractor::readAnswer(user_id, request, request.answer), request.answer}
+        answered ? MemoryExtractor::readAnswer(user_id, request, request.answer)
                  : send(user_id, request, modelName); // 原样重发存下的那份（ADR-037）
+    const bool unreadable = outcome.status == ExtractionOutcome::Status::Unreadable;
 
     std::lock_guard<std::mutex> undoing(undoMutex);
     const bool counts = finishExtracting();
@@ -704,20 +712,25 @@ bool MemoryService::replayDue(const std::string &modelName)
         retryLater(*entry, "重发没成");
         return false;
     }
-    if (!answered)
-        backlog->recovered(); // 只补写、没问模型的那次说明不了模型恢复了
+    if (!answered && !unreadable)
+        backlog->recovered(); // 只补写、没问模型的那次说明不了模型恢复了；读不出的也不算，理由见 processBatch
     if (!counts)
         return true;
-    // 写进去了才删原件。没删成就只留一份空的回答：下次只补删，不重问、不重写
+    const std::string head = "长期记忆提取：积压 #" + std::to_string(entry->id) + "（用户 " + std::to_string(user_id) + "）";
+    if (unreadable)
+        LOG_ERROR(head + (answered ? "存下的回答" : "问了 2 次，回答都") + "整份读不出，没有记下，不再补");
+    // 写进去了才删原件；读不出的没有可写的，直接删，不再重发。没删成就只留一份空的回答：下次只补删，不重问、不重写
     const bool written = applyMutations(user_id, outcome.mutations);
     if (!written || !backlog->done(entry->id))
     {
         keepAnswer(*entry, request, written ? R"({"memories":[]})" : outcome.answer);
-        retryLater(*entry, written ? "补上了，但没从积压里删掉" : "的结果没写进库");
+        retryLater(*entry, written ? "处理完了，但没从积压里删掉" : "的结果没写进库");
         return false;
     }
     keptAnswers.erase(entry->id);
-    LOG_INFO("长期记忆提取：积压 #" + std::to_string(entry->id) + "（用户 " + std::to_string(user_id) + "）补上了");
+    if (unreadable)
+        return false; // 不马上补下一条，免得模型不正常时把积压一口气耗光
+    LOG_INFO(head + "补上了");
     return true;
 }
 

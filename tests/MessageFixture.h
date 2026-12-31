@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -125,6 +126,8 @@ public:
     void deliver(OutboundDelivery delivery) override
     {
         std::lock_guard<std::mutex> lock(mutex); // 两轮可能同时在发；读要等发的线程都结束
+        if (beforeDeliver)
+            beforeDeliver();
         if (const auto *text = std::get_if<TextMessage>(&delivery.message))
         {
             texts.push_back(text->content);
@@ -132,6 +135,7 @@ public:
         }
     }
     std::vector<std::string> texts;
+    std::function<void()> beforeDeliver; // 可空；抛异常 = 这一条没发出去。发的线程起来之前设好
     std::vector<bool> quotesTrigger; // 与 texts 一一对应：这条有没有引用并 @ 发起人
 
 private:

@@ -1,6 +1,5 @@
 #include "MemoryExtractor.h"
 #include "../Log/Log.h"
-#include "../Log/LogText.h"
 #include "../ModelApiCaller/ModelFailover.h"
 #include "../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
@@ -122,6 +121,15 @@ ExtractionRequest MemoryExtractor::buildRequest(uint64_t user_id, const std::vec
 ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionRequest &extraction,
                                         const EndpointChain &chain)
 {
+    ExtractionOutcome outcome = ask(user_id, extraction, chain);
+    if (outcome.status == ExtractionOutcome::Status::Unreadable)
+        outcome = ask(user_id, extraction, chain);
+    return outcome;
+}
+
+ExtractionOutcome MemoryExtractor::ask(uint64_t user_id, const ExtractionRequest &extraction,
+                                       const EndpointChain &chain)
+{
     if (chain.empty())
         return {ExtractionOutcome::Status::Failed, {}, {}};
     ChatRequest request;
@@ -143,77 +151,69 @@ ExtractionOutcome MemoryExtractor::send(uint64_t user_id, const ExtractionReques
         LOG_WARNING("长期记忆提取失败，模型返回码：" + std::to_string(response.code));
         return {ExtractionOutcome::Status::Failed, {}, {}};
     }
-    return {ExtractionOutcome::Status::Done, readAnswer(user_id, extraction, response.content), response.content};
+    return readAnswer(user_id, extraction, response.content);
 }
 
-std::vector<MemoryMutation> MemoryExtractor::readAnswer(uint64_t user_id, const ExtractionRequest &extraction,
-                                                        const std::string &answer)
+ExtractionOutcome MemoryExtractor::readAnswer(uint64_t user_id, const ExtractionRequest &extraction,
+                                              const std::string &answer)
 {
-    std::vector<MemoryMutation> mutations;
-    try
-    {
-        nlohmann::json root = nlohmann::json::parse(json_read::objectText(answer));
-        if (!root.contains("memories") || !root["memories"].is_array())
-            return mutations;
+    const nlohmann::json root = nlohmann::json::parse(json_read::objectText(answer), nullptr, false);
+    const nlohmann::json *const memories = json_read::member(root, "memories");
+    if (memories == nullptr || !memories->is_array())
+        return {ExtractionOutcome::Status::Unreadable, {}, {}};
 
-        for (const auto &entry : root["memories"])
+    ExtractionOutcome outcome{ExtractionOutcome::Status::Done, {}, answer};
+    for (const auto &entry : *memories)
+    {
+        if (!entry.is_object())
+            continue;
+        MemoryMutation mutation;
+        mutation.action = json_read::valueOr(entry, "action", "upsert");
+        mutation.item.user_id = user_id;
+        mutation.item.memory_key = json_read::valueOr(entry, "memory_key", "");
+        mutation.item.memory_type = json_read::valueOr(entry, "memory_type", "event");
+        mutation.item.canonical_text = json_read::valueOr(entry, "canonical_text", "");
+        mutation.item.search_text = json_read::valueOr(entry, "search_text", mutation.item.canonical_text);
+        mutation.item.subject_key = json_read::valueOr(entry, "subject_key", "");
+        mutation.item.subject_type = json_read::valueOr(entry, "subject_type", "");
+        mutation.item.subject_name = json_read::valueOr(entry, "subject_name", "");
+        mutation.item.predicate = json_read::valueOr(entry, "predicate", "");
+        mutation.item.value_text = json_read::valueOr(entry, "value_text", "");
+        if (entry.contains("subject_aliases") && entry["subject_aliases"].is_array())
         {
-            if (!entry.is_object())
-                continue;
-            MemoryMutation mutation;
-            mutation.action = json_read::valueOr(entry, "action", "upsert");
-            mutation.item.user_id = user_id;
-            mutation.item.memory_key = json_read::valueOr(entry, "memory_key", "");
-            mutation.item.memory_type = json_read::valueOr(entry, "memory_type", "event");
-            mutation.item.canonical_text = json_read::valueOr(entry, "canonical_text", "");
-            mutation.item.search_text = json_read::valueOr(entry, "search_text", mutation.item.canonical_text);
-            mutation.item.subject_key = json_read::valueOr(entry, "subject_key", "");
-            mutation.item.subject_type = json_read::valueOr(entry, "subject_type", "");
-            mutation.item.subject_name = json_read::valueOr(entry, "subject_name", "");
-            mutation.item.predicate = json_read::valueOr(entry, "predicate", "");
-            mutation.item.value_text = json_read::valueOr(entry, "value_text", "");
-            if (entry.contains("subject_aliases") && entry["subject_aliases"].is_array())
+            for (const auto &alias : entry["subject_aliases"])
             {
-                for (const auto &alias : entry["subject_aliases"])
-                {
-                    if (alias.is_string() && !alias.get<std::string>().empty())
-                        mutation.item.subject_aliases.push_back(alias.get<std::string>());
-                }
+                if (alias.is_string() && !alias.get<std::string>().empty())
+                    mutation.item.subject_aliases.push_back(alias.get<std::string>());
             }
-            mutation.item.importance = clampScore(json_read::valueOr(entry, "importance", 0.5));
-            mutation.item.confidence = clampScore(json_read::valueOr(entry, "confidence", 0.5));
-            mutation.item.source_start_id = extraction.sourceStartId;
-            mutation.item.source_end_id = extraction.sourceEndId;
-            mutation.item.origin = extraction.origin;
-            mutation.item.has_source_rows = extraction.hasSourceRows;
-
-            // 忘掉一件事不需要值：主体与谓词就说清了是哪一项
-            const bool forgetting = mutation.action == "delete";
-            const bool namesFact = !mutation.item.subject_key.empty() && !mutation.item.predicate.empty() &&
-                                   (forgetting || !mutation.item.value_text.empty());
-            if (!namesFact)
-            {
-                mutation.item.subject_key.clear();
-                mutation.item.subject_type.clear();
-                mutation.item.subject_name.clear();
-                mutation.item.subject_aliases.clear();
-                mutation.item.predicate.clear();
-                mutation.item.value_text.clear();
-            }
-            if (mutation.item.memory_key.empty() && namesFact)
-                mutation.item.memory_key = mutation.item.subject_key + "." + mutation.item.predicate;
-            if (mutation.item.memory_key.empty())
-                continue;
-            if (!forgetting && mutation.item.canonical_text.empty())
-                continue;
-            mutations.push_back(std::move(mutation));
         }
+        mutation.item.importance = clampScore(json_read::valueOr(entry, "importance", 0.5));
+        mutation.item.confidence = clampScore(json_read::valueOr(entry, "confidence", 0.5));
+        mutation.item.source_start_id = extraction.sourceStartId;
+        mutation.item.source_end_id = extraction.sourceEndId;
+        mutation.item.origin = extraction.origin;
+        mutation.item.has_source_rows = extraction.hasSourceRows;
+
+        // 忘掉一件事不需要值：主体与谓词就说清了是哪一项
+        const bool forgetting = mutation.action == "delete";
+        const bool namesFact = !mutation.item.subject_key.empty() && !mutation.item.predicate.empty() &&
+                               (forgetting || !mutation.item.value_text.empty());
+        if (!namesFact)
+        {
+            mutation.item.subject_key.clear();
+            mutation.item.subject_type.clear();
+            mutation.item.subject_name.clear();
+            mutation.item.subject_aliases.clear();
+            mutation.item.predicate.clear();
+            mutation.item.value_text.clear();
+        }
+        if (mutation.item.memory_key.empty() && namesFact)
+            mutation.item.memory_key = mutation.item.subject_key + "." + mutation.item.predicate;
+        if (mutation.item.memory_key.empty())
+            continue;
+        if (!forgetting && mutation.item.canonical_text.empty())
+            continue;
+        outcome.mutations.push_back(std::move(mutation));
     }
-    catch (const std::exception &error)
-    {
-        // 整份读不出（如回复被截断）这批就不记，也不算没成：同样的输入重发多半还是读不出，
-        // 而学习积压在模型恢复时把次数清零，进去了总重试次数没有上限
-        LOG_ERROR("长期记忆 JSON 解析失败：" + log_text::reasonOf(error));
-    }
-    return mutations;
+    return outcome;
 }

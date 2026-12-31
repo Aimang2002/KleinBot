@@ -171,10 +171,7 @@ TEST(ModelFailoverTest, MemoryExtractionMovesToTheNextModelWhenThePreferredOneFa
     EXPECT_TRUE(none.mutations.empty());
     EXPECT_EQ(called.size(), 2u);
 
-    // 模型回了但解析不出：算有结果（不再重试）；关机取消：单独一种
-    MemoryExtractor garbage([](const ModelEndpointOptions &, const ChatRequest &) { return answered("不是 JSON"); },
-                            registry);
-    EXPECT_EQ(garbage.extract(10, {turn}, chain).status, ExtractionOutcome::Status::Done);
+    // 关机取消：单独一种
     MemoryExtractor cancelled(
         [](const ModelEndpointOptions &, const ChatRequest &)
         {
@@ -186,7 +183,7 @@ TEST(ModelFailoverTest, MemoryExtractionMovesToTheNextModelWhenThePreferredOneFa
     EXPECT_EQ(cancelled.extract(10, {turn}, chain).status, ExtractionOutcome::Status::Cancelled);
 }
 
-// Issue #21：几条里坏一条只丢那一条；整份读不出时这批不记，仍算有结果、不重试
+// Issue #21：几条里坏一条只丢那一条；整份读不出是单独一种结果
 TEST(ModelFailoverTest, MemoryExtractionDropsOnlyTheBadEntryAndRecordsNothingFromUnreadableReplies)
 {
     EmptyRegistry file;
@@ -215,12 +212,49 @@ TEST(ModelFailoverTest, MemoryExtractionDropsOnlyTheBadEntryAndRecordsNothingFro
     EXPECT_EQ(partial.mutations[1].action, "upsert");
     EXPECT_DOUBLE_EQ(partial.mutations[1].item.importance, 0.8);
 
-    // 被截断、或能解析但没给 memories 数组：都算有结果、没有改动
-    for (const char *nothing : {R"({"memories":[{"memory_key":"pet.cat"},{"memory_key":"ev)", "{}", R"({"memories":null})"})
+    const ExtractionOutcome nothing = extract(R"({"memories":[]})");
+    EXPECT_EQ(nothing.status, ExtractionOutcome::Status::Done) << "没什么可记是正常的回答";
+    EXPECT_TRUE(nothing.mutations.empty());
+
+    for (const char *unreadable : {"不是 JSON", R"({"memories":[{"memory_key":"pet.cat"},{"memory_key":"ev)", "{}",
+                                   R"({"memories":null})", R"([{"memory_key":"pet.cat"}])"})
     {
-        const ExtractionOutcome outcome = extract(nothing);
-        EXPECT_EQ(outcome.status, ExtractionOutcome::Status::Done) << nothing;
-        EXPECT_TRUE(outcome.mutations.empty()) << nothing;
+        const ExtractionOutcome outcome = extract(unreadable);
+        EXPECT_EQ(outcome.status, ExtractionOutcome::Status::Unreadable) << unreadable;
+        EXPECT_TRUE(outcome.mutations.empty()) << unreadable;
+    }
+}
+
+// 整份读不出时原样再问一次，至多一次；第二次按它自己的结果算
+TEST(ModelFailoverTest, UnreadableExtractionIsAskedOnceMoreWithTheSameRequest)
+{
+    EmptyRegistry file;
+    ModelRegistry registry(file.string());
+    MemoryTurn turn;
+    turn.user_text = "我最喜欢玩原神";
+    turn.assistant_text = "记住了";
+    ChatResponse cancelled;
+    cancelled.cancelled = true;
+    using Status = ExtractionOutcome::Status;
+    const std::vector<std::pair<ChatResponse, Status>> secondAnswers{
+        {answered(kExtraction), Status::Done}, {answered("还是读不出"), Status::Unreadable},
+        {failed(504), Status::Failed}, {cancelled, Status::Cancelled}};
+    for (const auto &[second, expected] : secondAnswers)
+    {
+        std::vector<ChatRequest> received;
+        MemoryExtractor extractor(
+            [&received, &second = second](const ModelEndpointOptions &, const ChatRequest &request)
+            {
+                received.push_back(request);
+                return received.size() == 1 ? answered("读不出") : second;
+            },
+            registry);
+        const ExtractionOutcome outcome = extractor.extract(10, {turn}, EndpointChain{target("only")});
+        EXPECT_EQ(outcome.status, expected);
+        EXPECT_EQ(outcome.mutations.size(), expected == Status::Done ? 1U : 0U);
+        ASSERT_EQ(received.size(), 2U);
+        EXPECT_EQ(received[1].system_prompt, received[0].system_prompt);
+        EXPECT_EQ(received[1].history.back().content, received[0].history.back().content);
     }
 }
 

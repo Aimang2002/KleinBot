@@ -11,7 +11,6 @@
 #include <vector>
 #include <curl/curl.h>
 #include "Application/EventRouter.h"
-#include "Application/InboundCoalescer.h"
 #include "Port/ToolNames.h"
 #include "Bootstrap/ConfigReloader.h"
 #include "Bootstrap/ConfigSnapshotStore.h"
@@ -22,6 +21,8 @@
 #include "Configuration/ModelReferenceCheck.h"
 #include "Message/ConversationReach.h"
 #include "Message/ConversationSplit.h"
+#include "Message/InboundHandler.h"
+#include "Message/InboundLoop.h"
 #include "Message/Message.h"
 #include "Log/Log.h"
 #include "Log/LogText.h"
@@ -205,54 +206,6 @@ void pollingThread(TimerLoop &timer, const std::atomic<bool> &running)
 {
 	timer.run(running);
 	LOG_INFO("定时任务线程已退出");
-}
-
-// 子线程
-void workingThread(Message &messageClass, EventRouter &eventRouter,
-				   PerceptionChannel &perception, GroupContextService &groupContext,
-				   InboundMessage data, std::size_t maxMessageTokens,
-				   const std::string &burstNote = {})
-{
-	// notice/request 事件：不过消息过滤，按 key 路由给已注册 handler（v2.4.1 T6 起有订阅者）
-	if (data.post_type != "message")
-	{
-		eventRouter.dispatch(data);
-		return;
-	}
-
-	// UTF-8 下 1 汉字 ≈ 3 字节；OpenAI 分词器以汉字数计 token，这里按 3 倍粗略放宽上限
-	if (data.payload_size_bytes >
-		(maxMessageTokens * 3))
-	{
-		if (data.message_type == "group" && !messageClass.messageFilter(data))
-		{
-			LOG_INFO("群消息且非AT消息触发的错误警告，该消息将会不会被处理和发送...");
-			return;
-		}
-		messageClass.sendError(data, "系统提示：消息长度超过最大限度，请减少单次发送的字符数量...");
-		return;
-	}
-
-	// 群内容入库（T7b）：白名单群的 @ 与非 @ 消息都是群内容（超长的刷屏
-	// 分支已在上文 return，不计入库）；服务内部有开关/白名单/群聊三重门控。
-	// 例外：会被当作 #命令 处理的消息不是群聊内容，不入库也不喂话题会话
-	// （否则 "@她 #坏" 会被会话当成点名而多回一句，2026-10-28）
-	// 过滤只做一次：群聊开关是活值，同一条消息的入库判断与回应判断用同一个结果
-	const bool accepted = messageClass.messageFilter(data);
-	const bool command = accepted && messageClass.isCommand(data);
-	if (!command)
-		groupContext.observe(data);
-
-	if (!accepted)
-	{
-		// 非 @ 群消息等过滤失败路径：观察通道只看不说（T7，白名单外/关闭时内部 no-op）
-		perception.observeMessage(data);
-		return;
-	}
-
-	// @bot 已处理消息进互动计数
-	perception.observeInteraction(data);
-	messageClass.handleMessage(data, burstNote);
 }
 
 void resourceCleanup(std::atomic<bool> &running, WebSocketApiChannel &apiChannel,
@@ -1052,6 +1005,12 @@ int main(int argc, char **argv)
 		settings.bot.managerId);
 	EventRouter eventRouter;
 	eventRouter.subscribe("request.friend", friendRequestNotifier);
+	// 执行器的任务引用它，所以声明在执行器之前、后于执行器析构
+	const InboundHandler inboundHandler(messageClass, eventRouter,
+		{[&groupContextService](const InboundMessage &data) { groupContextService.observe(data); },
+		 [&perceptionChannel](const InboundMessage &data) { perceptionChannel.observeMessage(data); },
+		 [&perceptionChannel](const InboundMessage &data) { perceptionChannel.observeInteraction(data); }},
+		liveSettings.chat);
 	KeyedTaskScheduler messageWorkers(settings.messageExecution, logTaskErrors("消息处理任务"));
 	// 话题会话任务提交（意志层 v2）：会话轮进群 lane（高位标志避免与
 	// user_id 撞车），同群串行、跨群并行，模型调用不阻塞 worker/polling 线程
@@ -1148,29 +1107,9 @@ int main(int argc, char **argv)
 	// 整桶放行；命令、图片/附件、群聊与事件直通（先放行同用户已攒的桶，保证顺序）。
 	// 一个 Burst 提交为该用户 lane 上的一个任务，任务内逐条处理、逐条回复（N 进 N 出），
 	// 每条请求尾部带"后面还有哪几条"的事实性注记。只在主线程使用，不新增线程
-	InboundCoalescer inboundCoalescer;
-	const auto submitBurst = [&](Burst burst)
-	{
-		auto shared = std::make_shared<Burst>(std::move(burst));
-		const TaskSubmitResult submitResult = messageWorkers.submit(
-			shared->user_id,
-			[&messageClass, &eventRouter, &perceptionChannel, &groupContextService,
-			 &liveSettings, shared]() {
-			// 长度上限在任务开头从活值取一次（ADR-023），重载后下一批消息即用新值
-			const std::size_t maxMessageTokens = liveSettings.chat.get()->maxMessageTokens;
-			for (std::size_t index = 0; index < shared->messages.size(); ++index)
-				workingThread(messageClass, eventRouter, perceptionChannel, groupContextService,
-							  shared->messages[index], maxMessageTokens,
-							  burstFollowUpNote(shared->messages, index));
-		});
-		if (submitResult == TaskSubmitResult::Full)
-		{
-			LOG_WARNING("消息执行队列已满，拒绝新的入站消息");
-			for (const InboundMessage &message : shared->messages)
-				if (messageClass.messageFilter(message))
-					messageClass.sendError(message, "系统繁忙，请稍后重试。");
-		}
-	};
+	InboundLoop inboundLoop(inboundQueue, messageClass, inboundHandler,
+		[&messageWorkers](std::uint64_t lane, std::function<void()> task)
+		{ return messageWorkers.submit(lane, std::move(task)); });
 
 	while (running.load())
 	{
@@ -1180,28 +1119,14 @@ int main(int argc, char **argv)
 			running.store(false);
 			break;
 		}
-
-		auto msg = inboundQueue.tryPop();
-		const std::int64_t nowMs = inboundCoalescer.nowMs();
-		if (msg)
-		{
-			for (Burst &burst : inboundCoalescer.offer(std::move(*msg), nowMs))
-				submitBurst(std::move(burst));
-		}
-		for (Burst &burst : inboundCoalescer.flushDue(nowMs))
-			submitBurst(std::move(burst));
-		if (!msg)
+		if (!inboundLoop.runOnce())
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	}
 
 	// 退出时尚在连发桶里的消息不再提交（执行器即将停止），只记日志
-	{
-		std::size_t dropped = 0;
-		for (const Burst &burst : inboundCoalescer.flushAll())
-			dropped += burst.messages.size();
-		if (dropped > 0)
-			LOG_INFO("退出时丢弃连发桶中尚未处理的私聊消息 " + std::to_string(dropped) + " 条");
-	}
+	const std::size_t dropped = inboundLoop.discardPending();
+	if (dropped > 0)
+		LOG_INFO("退出时丢弃连发桶中尚未处理的私聊消息 " + std::to_string(dropped) + " 条");
 
 	resourceCleanup(running, webSocketApiChannel, messageWorkers, renderWorkers, glanceService,
 					memoryService, reflectionService, timingThread, transportThread, panelThread);

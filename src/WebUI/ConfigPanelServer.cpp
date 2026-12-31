@@ -16,6 +16,7 @@
 #include "../Version/VersionInfo.h"
 #include "../utils/JsonRead.h"
 #include "../utils/LocalDate.h"
+#include "../utils/StepGuard.h"
 #include "../../Library/httplib/httplib.h"
 
 #include <algorithm>
@@ -269,6 +270,57 @@ bool sleepWhileRunning(const std::atomic<bool> &running, std::chrono::millisecon
     while (running.load() && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     return running.load();
+}
+
+// 看门狗：running 置假后调 stop() 让阻塞中的 listen 返回。
+// 停下与 join 放在析构里：监听中途抛异常也走得到，否则析构一个还没 join 的线程会让整个进程退出
+class StopWatchdog
+{
+public:
+    StopWatchdog(httplib::Server &server, const std::atomic<bool> &running)
+        : server(server), thread([this, &running] {
+              while (active.load() && running.load())
+                  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+              if (!running.load())
+                  this->server.stop();
+          })
+    {
+    }
+    ~StopWatchdog()
+    {
+        active.store(false);
+        server.stop();
+        thread.join();
+    }
+    StopWatchdog(const StopWatchdog &) = delete;
+    StopWatchdog &operator=(const StopWatchdog &) = delete;
+
+private:
+    httplib::Server &server;
+    std::atomic<bool> active{true};
+    std::thread thread; // 用到上面两样，要最后构造
+};
+
+// 启动一次，监听到停止或中断为止
+void serveOnce(const ConfigPanelServer::ServerFactory &makeServer, const std::string &bind, int port,
+               const std::atomic<bool> &running)
+{
+    const std::string endpoint = bind + ":" + std::to_string(port);
+    const std::unique_ptr<httplib::Server> server = makeServer();
+    const StopWatchdog watchdog(*server, running);
+
+    // “已启动”必须晚于 bind：旧顺序先打印成功再 listen，端口被占用时
+    // 日志会自相矛盾（面板显示已启动，实际根本没有监听成功）
+    if (!server->bind_to_port(bind, port))
+    {
+        if (running.load())
+            LOG_ERROR("Web 配置面板监听失败（" + endpoint + "）：地址已被占用或无权绑定，10 秒后重试");
+        return;
+    }
+    LOG_INFO("Web 配置面板已启动：http://" + endpoint + "/（访问令牌来自 webui.access_token）");
+    server->listen_after_bind();
+    if (running.load())
+        LOG_ERROR("配置面板监听中断（" + endpoint + "），10 秒后重试");
 }
 
 // 供应商外呼接口共用的密钥解析：请求显式携带明文优先；
@@ -1061,48 +1113,18 @@ void ConfigPanelServer::run(WebUiSettings settings, std::string configPath,
     }
     page.close();
 
-    const std::string endpoint =
-        settings.bind + ":" + std::to_string(settings.port);
+    serve([&] { return buildServer(settings, configPath, store, reloader, models, groups, apiChannel, usage); },
+          settings.bind, static_cast<int>(settings.port), running);
+    LOG_INFO("Web 配置面板已退出");
+}
+
+void ConfigPanelServer::serve(const ServerFactory &makeServer, const std::string &bind, int port,
+                              const std::atomic<bool> &running, std::chrono::milliseconds retryDelay)
+{
     while (running.load())
     {
-        std::unique_ptr<httplib::Server> server =
-            buildServer(settings, configPath, store, reloader, models, groups, apiChannel, usage);
-        std::atomic<bool> serverActive{true};
-        // 看门狗：running 置假后调 stop() 让阻塞中的 listen 返回
-        std::thread watchdog([&running, &serverActive, &server]() {
-            while (serverActive.load() && running.load())
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            if (!running.load())
-                server->stop();
-        });
-
-        // “已启动”必须晚于 bind：旧顺序先打印成功再 listen，端口被占用时
-        // 日志会自相矛盾（面板显示已启动，实际根本没有监听成功）
-        if (!server->bind_to_port(settings.bind.c_str(), static_cast<int>(settings.port)))
-        {
-            serverActive.store(false);
-            server->stop();
-            watchdog.join();
-            if (!running.load())
-                break;
-            LOG_ERROR("Web 配置面板监听失败（" + endpoint +
-                      "）：地址已被占用或无权绑定，10 秒后重试");
-            sleepWhileRunning(running, std::chrono::seconds(10));
-            continue;
-        }
-
-        LOG_INFO("Web 配置面板已启动：http://" + endpoint +
-                 "/（访问令牌来自 webui.access_token）");
-        server->listen_after_bind();
-
-        serverActive.store(false);
-        server->stop();
-        watchdog.join();
-
-        if (!running.load())
-            break;
-        LOG_ERROR("配置面板监听中断（" + endpoint + "），10 秒后重试");
-        sleepWhileRunning(running, std::chrono::seconds(10));
+        // 每次一份，不限频：与监听失败一样，每重试一次记一条
+        StepGuard("配置面板线程").run("启动与监听", [&] { serveOnce(makeServer, bind, port, running); });
+        sleepWhileRunning(running, retryDelay);
     }
-    LOG_INFO("Web 配置面板已退出");
 }

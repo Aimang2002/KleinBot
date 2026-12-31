@@ -31,7 +31,7 @@ public:
     // clock：消息自己没带时间时用它；空 = 系统时钟
     PerceptionChannel(GroupListService *state, PerceptionStore *store = nullptr, WallClock clock = {});
 
-    // 非 @ 群消息（workingThread 过滤失败路径）
+    // 非 @ 群消息（InboundHandler 过滤失败路径）
     void observeMessage(const InboundMessage &message);
     // @bot 已处理消息（过滤通过路径）
     void observeInteraction(const InboundMessage &message);

@@ -79,7 +79,8 @@ public:
 	// 处理一条入站消息：分类 → 命令 / 普通对话，结果直接经由 sender 发出
 	// burstNote（R2.2 私聊连发）：同一连发里这条之后还有哪些消息的事实性注记
 	// （burstFollowUpNote 产出），只进本轮请求尾部；空 = 与此前逐字相同。
-	// 每条消息仍各自一次回复（N 进 N 出），不改回复条数、分段与语音路径
+	// 每条消息仍各自一次回复（N 进 N 出），不改回复条数、分段与语音路径。
+	// 群消息只在通过 messageFilter 之后才交进来。不抛异常：处理中出错而什么都没发出去时，回一句固定的出错提示
 	void handleMessage(const InboundMessage &current_data, const std::string &burstNote = {});
 
 	// 人物卡（ADR-032）：可空 = 不带。私聊里对方的卡片进 system（稳定文本）；群聊 @ 回复里在场的人
@@ -121,6 +122,15 @@ private:
 	};
 	Intent classify(const InboundMessage &data);
 
+	// 一轮走到哪了，中途出异常时据此善后
+	struct TurnProgress
+	{
+		bool settled = false;    // 已经发出过东西，或者本来就没有要发的：不再补出错提示
+		std::string executionId; // 这一轮的执行记录，还没落行时改它没有作用
+	};
+	// 命令或对话，出错就抛
+	void respond(const InboundMessage &current_data, const std::string &burstNote, TurnProgress &progress);
+
 	// 这次回复的边界：历史、人格、召回各取谁的，看得到谁的卡片，只在这里定（ADR-048、ADR-050）。
 	// present 是这一轮在场的人，含说话人；私聊为空
 	ConversationScope scopeFor(const InboundMessage &data, const std::vector<std::uint64_t> &present) const;
@@ -149,8 +159,8 @@ private:
 	// 文本超长自动分段发送（utf-8 安全切分）；群聊只有第一段带引用+@。
 	// 关联键每段都带：首段用裸 correlationId（驱动执行记录状态），后续段用
 	// "correlationId#序号"，回执到达后 message_id 都聚合到同一条执行记录——
-	// 引用任意一段打反馈都能精确命中
-	void dispatchText(const InboundMessage &data, const std::string &text,
+	// 引用任意一段打反馈都能精确命中。发出第一段起 progress 就算有交代了
+	void dispatchText(const InboundMessage &data, const std::string &text, TurnProgress &progress,
 					  bool withReplyContext = true, const std::string &correlationId = {});
 	// 在下面添加新的函数用于拓展其他内容...
 

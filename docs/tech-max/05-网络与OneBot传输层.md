@@ -322,7 +322,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | 客户端模式单连接 | 同一时刻只服务一个连接：监听器常驻，会话期间第二个协议端连上来只会滞留内核 backlog，当前连接结束后按序被接受（不再因 acceptor 析构被重置）。对端断网而没有关连接时，至多 90 秒由心跳判活断开旧会话（§2），新连接随即被接受。读升级请求有时限（代码默认 10 秒，不是配置键）：连上不发数据、或只发半截请求头的连接会在时限到时被断开，监听器随即服务下一个 |
 | 入站多图简化 | 一条消息多张图只留最后一张的 URL |
 | 事件服务明文 HTTP | 无 TLS；公网部署须由反向代理终止 TLS |
-| 心跳/notice/request 进队列 | decode 只滤 meta_event；notice/request 进入队列后在 `workingThread` 交给 `EventRouter` 路由（v2.4.1 起，无订阅者静默丢弃） |
+| 心跳/notice/request 进队列 | decode 只滤 meta_event；notice/request 进入队列后在 `InboundHandler` 交给 `EventRouter` 路由（v2.4.1 起，无订阅者静默丢弃） |
 
 ## 附：出站回执（R0.2，2026-10-28）
 

@@ -19,6 +19,7 @@ using json = nlohmann::json;
 #include "utils/LocalDate.h"
 #include "../Library/httplib/httplib.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -31,6 +32,7 @@ using json = nlohmann::json;
 #include <regex>
 #include <sstream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -1824,4 +1826,49 @@ TEST_F(PanelUsageTest, SaysSoWhenTheRecordsAreUnavailable)
     ASSERT_TRUE(closed);
     EXPECT_EQ(closed->status, 503);
     server->stop();
+}
+
+// 面板线程（Issue #22）：启动时抛、监听中抛（这时看门狗线程已经起来）都不穿出线程函数，隔一会儿重开；停止照常
+TEST(PanelServeTest, FailuresWhileStartingOrListeningAreRetriedUntilStopped)
+{
+    int port = 0;
+    {
+        httplib::Server probe;
+        port = probe.bind_to_any_port("127.0.0.1");
+        probe.stop();
+    }
+    ASSERT_GT(port, 0);
+    std::atomic<bool> running{true};
+    std::atomic<int> attempts{0};
+    const auto makeServer = [&attempts]
+    {
+        const int attempt = ++attempts;
+        if (attempt == 1)
+            throw std::runtime_error("启动时坏了");
+        if (attempt == 2)
+            throw 42;
+        auto server = std::make_unique<httplib::Server>();
+        if (attempt == 3)
+            server->new_task_queue = []() -> httplib::TaskQueue * { throw std::runtime_error("监听时坏了"); };
+        server->Get("/ping", [](const httplib::Request &, httplib::Response &response)
+                    { response.set_content("pong", "text/plain"); });
+        return server;
+    };
+    std::thread panel([&]
+                      { ConfigPanelServer::serve(makeServer, "127.0.0.1", port, running, std::chrono::milliseconds(1)); });
+
+    std::string answer;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (answer.empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        httplib::Client client("127.0.0.1", port);
+        if (const auto response = client.Get("/ping"))
+            answer = response->body;
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    running.store(false);
+    panel.join();
+    EXPECT_EQ(answer, "pong");
+    EXPECT_EQ(attempts.load(), 4) << "前三次各坏一种，第四次好了就一直用着";
 }

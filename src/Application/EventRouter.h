@@ -8,7 +8,7 @@
 #include <vector>
 
 // 事件处理器：由组合根构造并注册，worker 线程内同步执行；
-// 抛异常由 KeyedTaskScheduler 的统一 errorHandler 兜底，不会炸掉 worker
+// 抛异常只跳过这一个事件（Message/InboundHandler），不会炸掉 worker
 class EventHandler
 {
 public:

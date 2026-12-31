@@ -14,13 +14,15 @@
 #include <utility>
 #include <vector>
 
-// 一次提取的结果：Done = 模型给了回复（解析出几条算几条，解析不出也算）；Failed = 换过的模型都没成（或没有
+// 一次提取的结果：Done = 模型的回答读得出（几条算几条，没什么可记也算）；Unreadable = 模型答了，但整份读不出
+//（不是 JSON 对象、没有 memories 数组、被截断），已经再问过一次，这一批放弃；Failed = 换过的模型都没成（或没有
 // 可用的模型），这次的请求该存进学习积压（ADR-037）；Cancelled = 关机取消
 struct ExtractionOutcome
 {
     enum class Status
     {
         Done,
+        Unreadable,
         Failed,
         Cancelled
     };
@@ -66,17 +68,19 @@ public:
     // 列在对话之前，让模型沿用已有的名字；空 = 不列
     ExtractionRequest buildRequest(uint64_t user_id, const std::vector<MemoryTurn> &turns,
                                    const ExtractionContext &known = {}) const;
-    // 按顺序换模型（ADR-037）发一次请求并解析：chain 依次试，首选没成或超时就改用下一个；都没成或 chain 为空算没成
+    // 按顺序换模型（ADR-037）发请求并解析：chain 依次试，首选没成或超时就改用下一个；都没成或 chain 为空算没成。
+    // 回答整份读不出时原样再问一次，至多一次
     ExtractionOutcome send(uint64_t user_id, const ExtractionRequest &request, const EndpointChain &chain);
-    // 从模型的回答里读出要写的；读不出来就是没有
-    static std::vector<MemoryMutation> readAnswer(uint64_t user_id, const ExtractionRequest &request,
-                                                  const std::string &answer);
+    // 从模型的回答里读出要写的，不问模型：结果只会是 Done 或 Unreadable。坏一条丢一条
+    static ExtractionOutcome readAnswer(uint64_t user_id, const ExtractionRequest &request, const std::string &answer);
     // 只有一个模型名时的顺序：注册了就是它自己；没注册记 ERROR、返回空
     EndpointChain singleModel(const std::string &modelName) const;
     // buildRequest + send；没有对话时什么都不调
     ExtractionOutcome extract(uint64_t user_id, const std::vector<MemoryTurn> &turns, const EndpointChain &chain);
 
 private:
+    ExtractionOutcome ask(uint64_t user_id, const ExtractionRequest &request, const EndpointChain &chain);
+
     Requester requester;
     const ModelRegistry &models;
     ConversationIdOf conversationIdOf;

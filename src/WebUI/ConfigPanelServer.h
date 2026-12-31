@@ -6,6 +6,8 @@
 #include "../Bootstrap/RuntimeSettings.h"
 
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -39,12 +41,18 @@ public:
                                                         OneBotApiChannel *apiChannel = nullptr,
                                                         ModelUsageStore *usage = nullptr);
 
-    // main 侧线程入口；监听失败每 10 秒重试，running 置假后退出
+    // main 侧线程入口；监听失败或中途抛异常都是等 10 秒重开，running 置假后退出
     static void run(WebUiSettings settings, std::string configPath,
                     const ConfigSnapshotStore &store, ConfigReloader &reloader,
                     ModelRegistry &models, GroupListService *groups,
                     const std::atomic<bool> &running, OneBotApiChannel *apiChannel = nullptr,
                     ModelUsageStore *usage = nullptr);
+
+    // run 里反复启动与监听的那一段；单独列出来是为了测试能换掉服务器、缩短等待
+    using ServerFactory = std::function<std::unique_ptr<httplib::Server>()>;
+    static void serve(const ServerFactory &makeServer, const std::string &bind, int port,
+                      const std::atomic<bool> &running,
+                      std::chrono::milliseconds retryDelay = std::chrono::seconds(10));
 };
 
 #endif

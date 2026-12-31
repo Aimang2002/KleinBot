@@ -1,12 +1,8 @@
 #include "ReplyStatusText.h"
 
-std::string failureText(const ChatReply &reply)
+std::string failureText(ReplyFailure failure)
 {
-    if (reply.status == ReplyStatus::NoContent)
-        return "系统提示：模型无返回内容！";
-    if (!reply.failure)
-        return {};
-    switch (*reply.failure)
+    switch (failure)
     {
     case ReplyFailure::ModelNotRegistered:
         return "系统提示：当前模型未注册，请管理员检查 ModelsName.json。";
@@ -16,6 +12,13 @@ std::string failureText(const ChatReply &reply)
         return "系统提示：模型服务暂时不可用，请稍后再试。";
     }
     return {};
+}
+
+std::string failureText(const ChatReply &reply)
+{
+    if (reply.status == ReplyStatus::NoContent)
+        return "系统提示：模型无返回内容！";
+    return reply.failure ? failureText(*reply.failure) : std::string();
 }
 
 std::string noticeText(ReplyNotice notice)

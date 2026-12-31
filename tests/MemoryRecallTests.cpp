@@ -723,7 +723,7 @@ TEST(MemoryServiceWorkerTest, ThrowingExtractionSkipsThatStepAndKeepsTheWorkerAl
     EXPECT_EQ(backlog.list(MemoryService::kBacklogKind).size(), 1U) << "没补成的积压还在";
 }
 
-// 模型答了但整份读不出（如 JSON 被截断）：这批丢掉、不进学习积压（积压的总重试次数没有上限），后面的批次照常提取
+// 模型答了但整份读不出（如 JSON 被截断）：再问一次还读不出就丢掉、不进学习积压（积压的总重试次数没有上限），后面的批次照常提取
 TEST(MemoryServiceWorkerTest, UnreadableExtractionReplyIsDroppedWithoutEnteringTheBacklog)
 {
     RecallTemporaryDirectory temporaryDirectory;
@@ -748,10 +748,11 @@ TEST(MemoryServiceWorkerTest, UnreadableExtractionReplyIsDroppedWithoutEnteringT
     MemoryService service(databasePath, conversations, dock, models, options, {}, &backlog);
 
     service.enqueueTurn(11, "我养了一只猫", "真好", 1, 2);
-    ASSERT_EQ(log.waitFor(1).size(), 1U);
+    ASSERT_EQ(log.waitFor(2).size(), 2U);
     service.enqueueTurn(12, "明天去爬山", "注意安全", 3, 4);
-    EXPECT_EQ(log.waitFor(2).size(), 2U) << "上一批读不出，下一批照常提取";
+    EXPECT_EQ(log.waitFor(4).size(), 4U) << "上一批读不出，下一批照常提取";
     service.shutdown(); // 等手上这一批处理完
+    EXPECT_EQ(log.waitFor(4).size(), 4U) << "每批至多问两次";
     ASSERT_TRUE(backlog.open());
     EXPECT_TRUE(backlog.list(MemoryService::kBacklogKind).empty());
 }
