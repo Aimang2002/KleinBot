@@ -3,7 +3,6 @@
 #include "../utils/TextTokenize.h"
 
 #include <algorithm>
-#include <chrono>
 
 namespace
 {
@@ -11,14 +10,11 @@ namespace
 constexpr std::time_t kWindowSeconds = 2 * 60 * 60;
 constexpr std::size_t kWindowMaxEntries = 500;
 constexpr std::size_t kWindowMaxNgrams = 2000;
-// flush 节流：30s 间隔或累计 delta ≥100（pollingThread 3s 轮询触发）
-constexpr std::time_t kFlushIntervalSeconds = 30;
-constexpr std::size_t kFlushThresholdDeltas = 100;
 constexpr std::time_t kHourSeconds = 60 * 60;
 } // namespace
 
-PerceptionChannel::PerceptionChannel(GroupListService *state, PerceptionStore *store, WallClock clock)
-    : state(state), store(store), clock(orSystemClock(std::move(clock)))
+PerceptionChannel::PerceptionChannel(GroupListService *state, WallClock clock)
+    : state(state), clock(orSystemClock(std::move(clock)))
 {
 }
 
@@ -28,17 +24,7 @@ bool PerceptionChannel::observingGroup(std::uint64_t groupId) const
     return state != nullptr && state->featureEnabled() && state->isMonitored(groupId);
 }
 
-void PerceptionChannel::observeMessage(const InboundMessage &message)
-{
-    observe(message, false);
-}
-
-void PerceptionChannel::observeInteraction(const InboundMessage &message)
-{
-    observe(message, true);
-}
-
-void PerceptionChannel::observe(const InboundMessage &message, bool interaction)
+void PerceptionChannel::observe(const InboundMessage &message)
 {
     if (message.message_type != "group" || !observingGroup(message.group_id))
         return;
@@ -66,14 +52,6 @@ void PerceptionChannel::observe(const InboundMessage &message, bool interaction)
         }
         window.counts.erase(minimal);
     }
-
-    AffinityAggregate &aggregate = affinity[message.user_id][message.group_id];
-    if (interaction)
-        ++aggregate.interaction;
-    else
-        ++aggregate.observed;
-    aggregate.lastSeen = eventTime;
-    ++pendingDeltas;
 
     ++hourMessages;
     hourActiveGroups.insert(message.group_id);
@@ -131,81 +109,21 @@ std::vector<std::string> PerceptionChannel::extractNgrams(const std::string &pla
     return ngrams;
 }
 
-void PerceptionChannel::flushDue(std::time_t now)
+void PerceptionChannel::logHourlySummary(std::time_t now)
 {
     if (state == nullptr || !state->featureEnabled())
         return;
 
-    // 节流判断与快照同锁：pendingDeltas 由 worker 线程递增，读必须持锁
-    bool hourRollover = false;
-    std::vector<AffinityDelta> deltas;
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        if (lastHourLog == 0)
-            lastHourLog = now;
-        hourRollover = now - lastHourLog >= kHourSeconds;
-        const bool due = pendingDeltas > 0 &&
-                         (now - lastFlush >= kFlushIntervalSeconds ||
-                          pendingDeltas >= kFlushThresholdDeltas);
-        if (due)
-        {
-            deltas.reserve(affinity.size());
-            for (const auto &perUser : affinity)
-            {
-                for (const auto &perGroup : perUser.second)
-                {
-                    deltas.push_back({perUser.first, perGroup.first,
-                                      perGroup.second.observed,
-                                      perGroup.second.interaction,
-                                      perGroup.second.lastSeen});
-                }
-            }
-            affinity.clear();
-            pendingDeltas = 0;
-            lastFlush = now;
-        }
-        else if (!hourRollover)
-        {
-            return; // 节流窗口外的空转：只检查整点汇总，不动库
-        }
-    }
-
-    // 锁外写库：SQLite IO 不阻塞 worker 的观察入口
-    if (!deltas.empty())
-    {
-        const auto started = std::chrono::steady_clock::now();
-        if (store != nullptr && store->isOpen())
-        {
-            store->upsertBatch(deltas);
-        }
-        else
-        {
-            if (!warnedStoreUnavailable)
-            {
-                LOG_WARNING("观察通道存储不可用，亲密度计数将被丢弃（仅告警一次）");
-                warnedStoreUnavailable = true;
-            }
-        }
-        const std::chrono::duration<double, std::milli> elapsed =
-            std::chrono::steady_clock::now() - started;
-        std::lock_guard<std::mutex> lock(mutex);
-        ++hourFlushCount;
-        hourFlushMillis += elapsed.count();
-    }
-
-    if (hourRollover)
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        LOG_INFO("观察通道小时汇总：消息 " + std::to_string(hourMessages) +
-                 " 条，活跃群 " + std::to_string(hourActiveGroups.size()) + " 个，flush " +
-                 std::to_string(hourFlushCount) + " 次共 " +
-                 std::to_string(static_cast<long>(hourFlushMillis)) + "ms");
-        hourMessages = 0;
-        hourActiveGroups.clear();
-        hourFlushCount = 0;
-        hourFlushMillis = 0.0;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (lastHourLog == 0)
         lastHourLog = now;
-    }
+    if (now - lastHourLog < kHourSeconds)
+        return;
+    LOG_INFO("观察通道小时汇总：消息 " + std::to_string(hourMessages) +
+             " 条，活跃群 " + std::to_string(hourActiveGroups.size()) + " 个");
+    hourMessages = 0;
+    hourActiveGroups.clear();
+    lastHourLog = now;
 }
 
 std::vector<std::pair<std::string, double>> PerceptionChannel::hotTopics(

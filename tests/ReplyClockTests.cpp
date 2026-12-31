@@ -8,7 +8,6 @@
 #include "Affect/KnowledgeRecall.h"
 #include "Memory/MemoryStore.h"
 #include "Perception/PerceptionChannel.h"
-#include "Perception/PerceptionStore.h"
 #include "Port/ToolNames.h"
 #include "utils/WallClock.h"
 
@@ -160,16 +159,15 @@ TEST(ReplyClockTest, GroupBufferUsesTheGivenClockWhenAMessageHasNoTime)
 TEST(ReplyClockTest, TopicWindowUsesTheGivenClockWhenAMessageHasNoTime)
 {
     ObservedGroup observed;
-    PerceptionStore store(observed.directory.path() + "/perception.db");
     std::int64_t now = december(8, 9);
-    PerceptionChannel perception(&observed.state, &store, [&now] { return now; });
+    PerceptionChannel perception(&observed.state, [&now] { return now; });
 
-    perception.observeMessage(groupAt("水库"));
-    perception.observeMessage(groupAt("水库"));
+    perception.observe(groupAt("水库"));
+    perception.observe(groupAt("水库"));
     EXPECT_TRUE(contains(perception.topicNoteFor(kGroup), "水库"));
     now += kSecondsPerDay;
-    perception.observeMessage(groupAt("面包"));
-    perception.observeMessage(groupAt("面包"));
+    perception.observe(groupAt("面包"));
+    perception.observe(groupAt("面包"));
 
     const std::string note = perception.topicNoteFor(kGroup);
     EXPECT_TRUE(contains(note, "面包")) << note;

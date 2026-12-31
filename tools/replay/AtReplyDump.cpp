@@ -19,7 +19,6 @@
 #include "Perception/GroupContinuity.h"
 #include "Perception/GroupListService.h"
 #include "Perception/PerceptionChannel.h"
-#include "Perception/PerceptionStore.h"
 #include "Persistence/ConversationStore.h"
 #include "Port/BotIdentity.h"
 #include "Protocol/OneBot/OneBotEventTranslator.h"
@@ -278,10 +277,7 @@ void replayGroupLines(const json &scene, std::int64_t triggerTime, std::int64_t 
         if (mentionsBot)
             message.mentioned_ids.push_back(kSceneBot);
         groupContext.observe(message);
-        if (mentionsBot)
-            perception.observeInteraction(message);
-        else
-            perception.observeMessage(message);
+        perception.observe(message);
     }
     now = triggerTime;
 }
@@ -391,8 +387,7 @@ json dumpWith(const json &scene, const std::string &workDir, bool splitConversat
     groupList.setFeatureEnabled(true);
     groupList.setMonitored(kSceneGroup, scene.value("group_monitored", true));
     GroupContextStore groupStore(dbPath);
-    PerceptionStore perceptionStore(dbPath);
-    PerceptionChannel perception(&groupList, &perceptionStore, clock);
+    PerceptionChannel perception(&groupList, clock);
     GroupContextService groupContext(&groupList, identity, &groupStore, nullptr, clock);
     bool groupSummaryNeeded = false;
     groupContext.setSummarizer(
@@ -447,7 +442,7 @@ json dumpWith(const json &scene, const std::string &workDir, bool splitConversat
         if (!message.messageFilter(trigger))
             throw DumpError("这一句没有通过消息过滤");
         groupContext.observe(trigger);
-        perception.observeInteraction(trigger);
+        perception.observe(trigger);
         message.handleMessage(trigger);
     };
     replayGroupLines(scene, triggerTime, now, groupContext, perception);

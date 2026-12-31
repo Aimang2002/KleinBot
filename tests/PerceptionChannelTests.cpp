@@ -3,14 +3,11 @@
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupListService.h"
 #include "Perception/PerceptionChannel.h"
-#include "Perception/PerceptionStore.h"
 
 #include <chrono>
-#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <fstream>
-#include <sqlite3.h>
 #include <string>
 #include <vector>
 
@@ -85,35 +82,6 @@ std::unique_ptr<GroupListService> observingState(const std::string &dbPath, bool
     return state;
 }
 
-std::vector<std::string> readAffinityRows(const std::string &dbPath)
-{
-    std::vector<std::string> rows;
-    sqlite3 *database = nullptr;
-    if (sqlite3_open(dbPath.c_str(), &database) != SQLITE_OK)
-    {
-        sqlite3_close(database);
-        return rows;
-    }
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(database,
-                           "SELECT user_id, group_id, observed_count, interaction_count,"
-                           " last_seen_ts FROM affinity ORDER BY user_id;",
-                           -1, &statement, nullptr) == SQLITE_OK)
-    {
-        while (sqlite3_step(statement) == SQLITE_ROW)
-        {
-            rows.push_back(std::to_string(sqlite3_column_int64(statement, 0)) + "," +
-                           std::to_string(sqlite3_column_int64(statement, 1)) + "," +
-                           std::to_string(sqlite3_column_int64(statement, 2)) + "," +
-                           std::to_string(sqlite3_column_int64(statement, 3)) + "," +
-                           std::to_string(sqlite3_column_int64(statement, 4)));
-        }
-        sqlite3_finalize(statement);
-    }
-    sqlite3_close(database);
-    return rows;
-}
-
 std::string readFileBytes(const std::filesystem::path &path)
 {
     std::ifstream input(path, std::ios::binary);
@@ -128,58 +96,49 @@ TEST(PerceptionChannelTest, ObservesOnlyWhitelistedEnabledGroups)
 {
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
-    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    PerceptionStore store(dbPath);
 
-    // 总开关关闭：一切 no-op
+    // 总开关关闭：什么都不看，之后打开也找不到关着时说的话
     auto disabledState = observingState(temporaryDirectory.path() + "/disabled.db", false);
-    PerceptionChannel closed(disabledState.get(), &store);
-    closed.observeMessage(groupMessage(10, 8823, "你好", 1000));
-    closed.observeInteraction(groupMessage(10, 8823, "在吗", 1001));
-    closed.flushDue(100000);
-    EXPECT_TRUE(readAffinityRows(dbPath).empty());
+    PerceptionChannel closed(disabledState.get());
+    closed.observe(groupMessage(10, 8823, "你好", 1000));
+    EXPECT_TRUE(closed.hotTopics(8823, 5).empty());
+    disabledState->setFeatureEnabled(true);
+    disabledState->setMonitored(8823, true);
     EXPECT_TRUE(closed.hotTopics(8823, 5).empty());
 
     // 开启但群不在白名单 / 私聊：不观察
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), &store);
-    channel.observeMessage(groupMessage(10, 9999, "别的群", 1000));
-    channel.observeInteraction(privateMessage(10, "私聊不算群观察"));
-    channel.flushDue(100000);
-    EXPECT_TRUE(readAffinityRows(dbPath).empty());
+    PerceptionChannel channel(state.get());
+    channel.observe(groupMessage(10, 9999, "别的群", 1000));
+    InboundMessage inPrivate = privateMessage(10, "私聊不算群观察");
+    inPrivate.group_id = 8823; // 就算带着在观察的群号，也只看消息种类
+    channel.observe(inPrivate);
     EXPECT_TRUE(channel.hotTopics(9999, 5).empty());
+    EXPECT_TRUE(channel.hotTopics(8823, 5).empty());
 }
 
-TEST(PerceptionChannelTest, AffinityAggregatesAndFlushesToStore)
+// 每满一小时记一行：这一小时看了多少条、几个群，随后重新数
+TEST(PerceptionChannelTest, LogsOneSummaryPerHour)
 {
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
-    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    PerceptionStore store(dbPath);
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), &store);
+    PerceptionChannel channel(state.get());
+    const auto logAt = [&channel](std::time_t now)
+    {
+        testing::internal::CaptureStdout();
+        channel.logHourlySummary(now);
+        return testing::internal::GetCapturedStdout();
+    };
 
-    channel.observeMessage(groupMessage(10, 8823, "早上好", 1000));
-    channel.observeMessage(groupMessage(10, 8823, "吃什么", 1005));
-    channel.observeInteraction(groupMessage(10, 8823, "@机器人 帮我查天气", 1010));
-    channel.observeMessage(groupMessage(20, 8823, "路过", 1000));
-
-    channel.flushDue(100000);
-    const auto rows = readAffinityRows(dbPath);
-    ASSERT_EQ(rows.size(), 2U);
-    EXPECT_EQ(rows[0], "10,8823,2,1,1010");
-    EXPECT_EQ(rows[1], "20,8823,1,0,1000");
-
-    // 节流：间隔不足 30s 且未达 delta 阈值，新计数滞留内存不写库
-    channel.observeMessage(groupMessage(10, 8823, "再来一条", 1015));
-    channel.flushDue(100001);
-    EXPECT_EQ(readAffinityRows(dbPath).size(), 2U);
-
-    // 间隔到期：增量累加落库
-    channel.flushDue(100031);
-    const auto accumulated = readAffinityRows(dbPath);
-    ASSERT_EQ(accumulated.size(), 2U);
-    EXPECT_EQ(accumulated[0], "10,8823,3,1,1015");
+    EXPECT_EQ(logAt(1000), "") << "第一次只记下从什么时候数起";
+    channel.observe(groupMessage(10, 8823, "早上好", 1000));
+    channel.observe(groupMessage(20, 8823, "吃什么", 1005));
+    channel.observe(groupMessage(10, 9999, "没在观察的群", 1010));
+    EXPECT_EQ(logAt(1000 + 3599), "");
+    EXPECT_NE(logAt(1000 + 3600).find("消息 2 条，活跃群 1 个"), std::string::npos);
+    EXPECT_EQ(logAt(1000 + 3603), "");
+    EXPECT_NE(logAt(1000 + 7200).find("消息 0 条，活跃群 0 个"), std::string::npos);
 }
 
 TEST(PerceptionChannelTest, WindowEvictsByCount)
@@ -187,11 +146,11 @@ TEST(PerceptionChannelTest, WindowEvictsByCount)
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), nullptr);
+    PerceptionChannel channel(state.get());
 
     // 600 条不同 ASCII 词消息：条数上限 500，最旧 100 条连同计数淘汰
     for (int index = 0; index < 600; ++index)
-        channel.observeMessage(groupMessage(10, 8823, "gg" + std::to_string(index),
+        channel.observe(groupMessage(10, 8823, "gg" + std::to_string(index),
                                             1000 + index));
 
     const auto topics = channel.hotTopics(8823, 100000);
@@ -215,11 +174,11 @@ TEST(PerceptionChannelTest, WindowEvictsByTime)
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), nullptr);
+    PerceptionChannel channel(state.get());
 
-    channel.observeMessage(groupMessage(10, 8823, "旧话题", 100000));
+    channel.observe(groupMessage(10, 8823, "旧话题", 100000));
     // 2 小时窗口外的新消息触发对旧条目的淘汰
-    channel.observeMessage(groupMessage(10, 8823, "新话题", 100000 + 7201));
+    channel.observe(groupMessage(10, 8823, "新话题", 100000 + 7201));
 
     const auto topics = channel.hotTopics(8823, 200000);
     bool hasOld = false;
@@ -245,15 +204,14 @@ TEST(PerceptionChannelTest, RedLinePlaintextNeverPersisted)
 {
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
-    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    PerceptionStore store(dbPath);
-    auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), &store);
+    const std::string dbPath = temporaryDirectory.path() + "/state.db";
+    auto state = observingState(dbPath);
+    PerceptionChannel channel(state.get());
 
     // 全小写标记：normalizeText 只小写化 ASCII，避免大小写转换让碎片对不上原文
     const std::string secret = "绝密原文标记zeroonetwo不要外传";
-    channel.observeMessage(groupMessage(10, 8823, secret, 1000));
-    channel.flushDue(100000);
+    channel.observe(groupMessage(10, 8823, secret, 1000));
+    ASSERT_FALSE(channel.hotTopics(8823, 100).empty());
 
     // 主库与 WAL 页都要干净
     EXPECT_EQ(readFileBytes(dbPath).find(secret), std::string::npos);
@@ -274,13 +232,13 @@ TEST(PerceptionChannelTest, HotTopicsReturnsTopNOrdered)
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), nullptr);
+    PerceptionChannel channel(state.get());
 
     for (int index = 0; index < 3; ++index)
-        channel.observeMessage(groupMessage(10, 8823, "苹果", 1000 + index));
+        channel.observe(groupMessage(10, 8823, "苹果", 1000 + index));
     for (int index = 0; index < 2; ++index)
-        channel.observeMessage(groupMessage(10, 8823, "香蕉", 1100 + index));
-    channel.observeMessage(groupMessage(10, 8823, "橘子", 1200));
+        channel.observe(groupMessage(10, 8823, "香蕉", 1100 + index));
+    channel.observe(groupMessage(10, 8823, "橘子", 1200));
 
     const auto topics = channel.hotTopics(8823, 2);
     ASSERT_EQ(topics.size(), 2U);
@@ -295,12 +253,12 @@ TEST(PerceptionChannelTest, ExtractNgramsFiltersStopTerms)
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), nullptr);
+    PerceptionChannel channel(state.get());
 
     // 高频功能词出现最多，但不是话题：不进热度
     for (int index = 0; index < 5; ++index)
-        channel.observeMessage(groupMessage(10, 8823, "我们", 1000 + index));
-    channel.observeMessage(groupMessage(10, 8823, "苹果", 2000));
+        channel.observe(groupMessage(10, 8823, "我们", 1000 + index));
+    channel.observe(groupMessage(10, 8823, "苹果", 2000));
 
     const auto topics = channel.hotTopics(8823, 10);
     for (const auto &topic : topics)
@@ -318,27 +276,27 @@ TEST(PerceptionChannelTest, TopicNoteGatesAndFormat)
 
     // 关闭：不生成注记
     auto disabledState = observingState(temporaryDirectory.path() + "/disabled.db", false);
-    PerceptionChannel closed(disabledState.get(), nullptr);
-    closed.observeMessage(groupMessage(10, 8823, "苹果", 1000));
-    closed.observeMessage(groupMessage(10, 8823, "苹果", 1001));
+    PerceptionChannel closed(disabledState.get());
+    closed.observe(groupMessage(10, 8823, "苹果", 1000));
+    closed.observe(groupMessage(10, 8823, "苹果", 1001));
     EXPECT_TRUE(closed.topicNoteFor(8823).empty());
 
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), nullptr);
+    PerceptionChannel channel(state.get());
 
     // 只出现过一次的碎片：不算"常聊"，不给注记
-    channel.observeMessage(groupMessage(10, 8823, "苹果", 1000));
+    channel.observe(groupMessage(10, 8823, "苹果", 1000));
     EXPECT_TRUE(channel.topicNoteFor(8823).empty());
 
     // 非白名单群：空
-    channel.observeMessage(groupMessage(10, 9999, "香蕉", 1000));
-    channel.observeMessage(groupMessage(10, 9999, "香蕉", 1001));
+    channel.observe(groupMessage(10, 9999, "香蕉", 1000));
+    channel.observe(groupMessage(10, 9999, "香蕉", 1001));
     EXPECT_TRUE(channel.topicNoteFor(9999).empty());
 
     // 重复出现：注记含碎片与最小标记，无"事件/任务"类元词汇
-    channel.observeMessage(groupMessage(10, 8823, "苹果", 1001));
-    channel.observeMessage(groupMessage(20, 8823, "香蕉", 1002));
-    channel.observeMessage(groupMessage(20, 8823, "香蕉", 1003));
+    channel.observe(groupMessage(10, 8823, "苹果", 1001));
+    channel.observe(groupMessage(20, 8823, "香蕉", 1002));
+    channel.observe(groupMessage(20, 8823, "香蕉", 1003));
     const std::string note = channel.topicNoteFor(8823);
     ASSERT_FALSE(note.empty());
     EXPECT_NE(note.find("苹果"), std::string::npos);
@@ -348,26 +306,24 @@ TEST(PerceptionChannelTest, TopicNoteGatesAndFormat)
     EXPECT_EQ(note.find("任务"), std::string::npos);
 }
 
-// 成本主张的证据（计划 §七）：1 万条消息观察 + flush 的耗时冒烟，
+// 成本主张的证据（计划 §七）：1 万条消息观察的耗时冒烟，
 // 上界给到 10s——真实的量级是毫秒级，超限说明实现退化成了平方复杂度
 TEST(PerceptionChannelTest, PerfSmokeTenThousandMessages)
 {
     TemporaryDirectory temporaryDirectory;
     ASSERT_FALSE(temporaryDirectory.path().empty());
-    PerceptionStore store(temporaryDirectory.path() + "/conversation.db");
     auto state = observingState(temporaryDirectory.path() + "/state.db");
-    PerceptionChannel channel(state.get(), &store);
+    PerceptionChannel channel(state.get());
 
     const auto started = std::chrono::steady_clock::now();
     for (int index = 0; index < 10000; ++index)
     {
-        channel.observeMessage(groupMessage(10 + index % 20, 8823,
+        channel.observe(groupMessage(10 + index % 20, 8823,
                                             "第" + std::to_string(index) + "条群聊内容",
                                             1000 + index));
     }
-    channel.flushDue(100000);
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
 
     EXPECT_LT(elapsed.count(), 10.0);
-    EXPECT_EQ(readAffinityRows(temporaryDirectory.path() + "/conversation.db").size(), 20U);
+    EXPECT_FALSE(channel.hotTopics(8823, 1).empty());
 }

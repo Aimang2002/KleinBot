@@ -8,7 +8,6 @@
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupContextStore.h"
 #include "Perception/GroupListService.h"
-#include "Perception/PerceptionStore.h"
 #include "Persistence/ConversationStore.h"
 #include "Persistence/LearningBacklog.h"
 #include "Persistence/ModelUsageStore.h"
@@ -187,8 +186,18 @@ const std::vector<std::string> kSchemaBeforeVersions = {
     "table|user_persona|CREATE TABLE user_persona ( user_id INTEGER PRIMARY KEY, prompt TEXT NOT NULL)",
 };
 
+// 现在的程序该有的表与索引：上面那份，去掉 group_list 第 2 步删掉的 affinity（连同它的主键索引）
+std::vector<std::string> currentSchema()
+{
+    std::vector<std::string> schema;
+    for (const std::string &row : kSchemaBeforeVersions)
+        if (row.find("|affinity|") == std::string::npos && row.find("|sqlite_autoindex_affinity_") == std::string::npos)
+            schema.push_back(row);
+    return schema;
+}
+
 const std::vector<std::string> kComponents = {
-    "affinity", "conversation", "decision", "group_context", "group_image_assets", "group_list",
+    "conversation", "decision", "group_context", "group_image_assets", "group_list",
     "image_assets", "knowledge", "learning_backlog", "memory", "model_usage", "reminder"};
 
 class TemporaryDatabase
@@ -222,8 +231,7 @@ struct Stores
         : conversation(database.path()), backlog(database.path()), reminder(database.path()), usage(database.path()),
           memory(database.path()), images(database.path(), database.images()),
           groupImages(database.path(), database.images() + "/group", "group_image_assets", "gimg_"),
-          decision(database.path()), knowledge(database.path()), perception(database.path()),
-          groupContext(database.path())
+          decision(database.path()), knowledge(database.path()), groupContext(database.path())
     {
         EXPECT_TRUE(decision.open());
         EXPECT_TRUE(knowledge.open());
@@ -231,7 +239,6 @@ struct Stores
         EXPECT_TRUE(reminder.isOpen());
         EXPECT_TRUE(usage.isOpen());
         EXPECT_TRUE(memory.isOpen());
-        EXPECT_TRUE(perception.isOpen());
         EXPECT_TRUE(groupContext.isOpen());
     }
 
@@ -244,7 +251,6 @@ struct Stores
     ImageAssetStore groupImages;
     affect::DecisionStore decision;
     affect::KnowledgeLedger knowledge;
-    PerceptionStore perception;
     GroupContextStore groupContext;
 };
 
@@ -329,12 +335,18 @@ void openEveryStore(const TemporaryDatabase &database)
     EXPECT_TRUE(groupList.isOpen());
 }
 
-std::vector<std::string> everyComponentAtVersionOne()
+std::vector<std::string> everyComponentUpToDate()
 {
     std::vector<std::string> versions;
     for (const std::string &component : kComponents)
-        versions.push_back(component + "|1");
+        versions.push_back(component + (component == "group_list" ? "|2" : "|1"));
     return versions;
+}
+
+// 别的连接每提交一次改动，这个数就变一次；没有真正写过就不变
+std::string dataVersionOf(sqlite3 *db)
+{
+    return joined(rowsOf(db, "PRAGMA data_version;"));
 }
 
 std::string outputOf(const std::function<void()> &action)
@@ -352,14 +364,14 @@ bool has(const std::string &output, const std::string &part)
 }
 } // namespace
 
-TEST(StoreSchemaTest, ANewDatabaseHasTheSameTablesAsBeforeAndAVersionForEachStore)
+TEST(StoreSchemaTest, ANewDatabaseHasEveryTableAndAVersionForEachStore)
 {
     TemporaryDatabase database;
     openEveryStore(database);
 
     const SqliteConnection db = SqliteConnection::openExisting(database.path());
-    EXPECT_EQ(schemaOf(db), kSchemaBeforeVersions);
-    EXPECT_EQ(versionsOf(db), everyComponentAtVersionOne());
+    EXPECT_EQ(schemaOf(db), currentSchema());
+    EXPECT_EQ(versionsOf(db), everyComponentUpToDate());
 }
 
 TEST(StoreSchemaTest, ADatabaseFromBeforeVersionsKeepsItsTablesAndRows)
@@ -367,14 +379,15 @@ TEST(StoreSchemaTest, ADatabaseFromBeforeVersionsKeepsItsTablesAndRows)
     TemporaryDatabase database;
     const SqliteConnection db = SqliteConnection::openOrCreate(database.path());
     buildDatabaseBeforeVersions(db);
-    const auto rowsBefore = everyRow(db);
+    auto rowsBefore = everyRow(db);
     ASSERT_EQ(rowsBefore.at("conversations"), std::vector<std::string>{"1|1|旧|旧|1|旧"});
+    ASSERT_EQ(rowsBefore.erase("affinity"), 1U);
 
     openEveryStore(database);
 
-    EXPECT_EQ(schemaOf(db), kSchemaBeforeVersions);
+    EXPECT_EQ(schemaOf(db), currentSchema());
     EXPECT_EQ(everyRow(db), rowsBefore);
-    EXPECT_EQ(versionsOf(db), everyComponentAtVersionOne());
+    EXPECT_EQ(versionsOf(db), everyComponentUpToDate());
 }
 
 // 更早的库缺后来补上的列：补齐，旧行原有的列不变，补的列取约定的默认值
@@ -401,6 +414,7 @@ TEST(StoreSchemaTest, AnOlderDatabaseGetsTheMissingColumnsAndKeepsItsRows)
     for (const AddedColumns &each : added)
         for (const std::string &column : each.columns)
             executeSql(db, "ALTER TABLE " + each.table + " DROP COLUMN " + column + ";");
+    executeSql(db, "DROP TABLE affinity;"); // 它不留下，单有用例
     std::map<std::string, std::string> oldColumns;
     for (const std::string &table : tablesOf(db))
         oldColumns[table] = columnsOf(db, table);
@@ -414,7 +428,37 @@ TEST(StoreSchemaTest, AnOlderDatabaseGetsTheMissingColumnsAndKeepsItsRows)
         EXPECT_EQ(rowsOf(db, "SELECT " + joined(each.columns) + " FROM " + each.table + ";"),
                   std::vector<std::string>{each.valuesInOldRow})
             << each.table;
-    EXPECT_EQ(versionsOf(db), everyComponentAtVersionOne());
+    EXPECT_EQ(versionsOf(db), everyComponentUpToDate());
+}
+
+// 上一版程序用着的库：每个模块都在第 1 版，affinity 里有数据
+TEST(StoreSchemaTest, TheUnusedAffinityTableIsDroppedOnceAndNothingElseChanges)
+{
+    TemporaryDatabase database;
+    const SqliteConnection db = SqliteConnection::openOrCreate(database.path());
+    buildDatabaseBeforeVersions(db);
+    executeSql(db, "CREATE TABLE schema_meta (component TEXT PRIMARY KEY, version INTEGER NOT NULL);"
+                   "INSERT INTO schema_meta VALUES ('affinity', 1);");
+    for (const std::string &component : kComponents)
+        executeSql(db, "INSERT INTO schema_meta VALUES ('" + component + "', 1);");
+    auto rowsBefore = everyRow(db);
+    ASSERT_EQ(rowsBefore.at("affinity").size(), 1U);
+    rowsBefore.erase("affinity");
+
+    openEveryStore(database);
+    EXPECT_EQ(schemaOf(db), currentSchema());
+    EXPECT_EQ(everyRow(db), rowsBefore);
+    EXPECT_EQ(versionsOf(db), everyComponentUpToDate());
+
+    // 再打开时已经是最新，一个字都不写
+    const std::string dataVersion = dataVersionOf(db);
+    openEveryStore(database);
+    EXPECT_EQ(dataVersionOf(db), dataVersion);
+
+    // 换回旧程序：版本记录也没了，它会从第 1 步起重新建表
+    EXPECT_TRUE(upgradeSchema(db, "affinity", {[](sqlite3 *old)
+        { executeSql(old, "CREATE TABLE affinity (user_id INTEGER);"); }}));
+    EXPECT_TRUE(hasColumn(db, "affinity", "user_id"));
 }
 
 // 每次启动都走到这里。别的连接正写着库，也不该等它
@@ -506,28 +550,19 @@ TEST(StoreSchemaTest, ADatabaseNewerThanTheProgramIsUsedAsItIs)
 }
 
 // 早已废弃的结构（伪名列 speaker_id）还原不出是谁，整张表重建
-TEST(StoreSchemaTest, TablesWithTheAbandonedSpeakerColumnAreRebuilt)
+TEST(StoreSchemaTest, ATableWithTheAbandonedSpeakerColumnIsRebuilt)
 {
     TemporaryDatabase database;
     const SqliteConnection db = SqliteConnection::openOrCreate(database.path());
-    executeSql(db, "CREATE TABLE affinity (speaker_id TEXT NOT NULL, group_id INTEGER NOT NULL);"
-                   "INSERT INTO affinity VALUES ('伪名', 1);"
-                   "CREATE TABLE group_messages (seq INTEGER PRIMARY KEY, speaker_id TEXT NOT NULL, text TEXT);"
+    executeSql(db, "CREATE TABLE group_messages (seq INTEGER PRIMARY KEY, speaker_id TEXT NOT NULL, text TEXT);"
                    "INSERT INTO group_messages VALUES (1, '伪名', '旧消息');");
 
-    PerceptionStore perception(database.path());
     GroupContextStore groupContext(database.path());
 
-    ASSERT_TRUE(perception.isOpen());
     ASSERT_TRUE(groupContext.isOpen());
-    for (const std::string table : {"affinity", "group_messages"})
-    {
-        EXPECT_FALSE(hasColumn(db, table, "speaker_id")) << table;
-        EXPECT_TRUE(hasColumn(db, table, "user_id")) << table;
-        EXPECT_TRUE(rowsOf(db, "SELECT * FROM " + table + ";").empty()) << table;
-    }
-    perception.upsertBatch({{10, 1, 1, 0, 5}});
-    EXPECT_EQ(rowsOf(db, "SELECT * FROM affinity;"), std::vector<std::string>{"10|1|1|0|5"});
+    EXPECT_FALSE(hasColumn(db, "group_messages", "speaker_id"));
+    EXPECT_TRUE(hasColumn(db, "group_messages", "user_id"));
+    EXPECT_TRUE(rowsOf(db, "SELECT * FROM group_messages;").empty());
 }
 
 namespace

@@ -582,7 +582,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 | --- | --- | --- |
 | 主线程 | 轮询 `InboundMessageQueue`、提交消息任务、监测退出信号 | 设置 `running=false` |
 | 消息执行器 Worker | 按 `user_id` 串行执行长度检查、过滤、命令和模型处理 | `running=false` 先取消活动模型/语音 HTTP 请求；`KeyedTaskScheduler::shutdown()` 拒绝新任务、丢弃尚未开始的任务并等待活动任务退出 |
-| 定时任务线程 | `utils/TimerLoop` 每 3 秒按登记的顺序跑一遍各步，只判断到点没有，不等模型（ADR-055）：把到期提醒交给渲染执行器、把每日早安投进主动消息出口，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道落库（`PerceptionChannel::flushDue`，内部 30s 或累计 delta≥100 才真正写）；每 5 分钟（启动后立刻一次）做一次配置引用自检；每轮末尾 `HealthAggregator::collect` → 投进出口 → `OutreachOutbox::flush`，不经模型的主动消息在这条线程上发出（ADR-043）。会等网络的只有能力探测与群列表刷新，各至多 5 秒，失败后冷却 60 秒 | `running=false` 后退出；正在等协议端答复的由 `WebSocketApiChannel::close()`（HTTP 模式由 curl 取消）立即放开 |
+| 定时任务线程 | `utils/TimerLoop` 每 3 秒按登记的顺序跑一遍各步，只判断到点没有，不等模型（ADR-055）：把到期提醒交给渲染执行器、把每日早安投进主动消息出口，驱动能力协商探测（`CapabilityBroker`，成功后缓存不再探测）与观察通道小时汇总日志（`PerceptionChannel::logHourlySummary`）；每 5 分钟（启动后立刻一次）做一次配置引用自检；每轮末尾 `HealthAggregator::collect` → 投进出口 → `OutreachOutbox::flush`，不经模型的主动消息在这条线程上发出（ADR-043）。会等网络的只有能力探测与群列表刷新，各至多 5 秒，失败后冷却 60 秒 | `running=false` 后退出；正在等协议端答复的由 `WebSocketApiChannel::close()`（HTTP 模式由 curl 取消）立即放开 |
 | 渲染执行器 | 第二个 `KeyedTaskScheduler`，平时 1 条线程、至多 4 条，至多 64 件：用她的口吻写到期提醒（按收件人分 lane）与早安并投递，每次模型请求至多 60 秒 | 定时线程退出后 `shutdown()`；进行中的请求随 `running=false` 取消，没送出去的提醒留在“发送中”，下次启动补发 |
 | 活动通信线程 | 按 `communication.active_transport` 运行服务器模式 WS、客户端模式 WS 或 HTTP 组合模式；WS 模式下每秒清扫未兑现的业务投递回执（R0.2，60s 未兑现记 unknown）；服务器模式每次连接前短暂开一个域名解析线程，停止时不等它（系统的解析函数没法中断，#40） | `running=false`，取消 socket/curl 并 join；HTTP 模式内部含 API sender 子线程 |
 | 配置面板线程 | `webui.enabled` 时运行嵌入式 HTTP 服务器（cpp-httplib），提供配置读写接口 | 看门狗观察到 `running=false` 后调用 `Server::stop()` 使 `listen()` 返回，主清理流程 join |
@@ -652,7 +652,7 @@ ADR-018、ADR-021 两个编号预留给尚未实施的规划，没有正文。
 
 1. 用协议适配器记录的 `payload_size_bytes` 与 `MODEL_SIGLE_TOKEN_MAX * 3` 做粗略字节长度检查；
 3. 超长群消息若未 @ 机器人直接丢弃，其他超长消息发送错误提示；
-4. 调用 `Message::messageFilter`；过滤失败（非 @ 群消息等）先交给观察通道 `observeMessage` 再返回，过滤通过则在处理前交给 `observeInteraction`（白名单外/功能关闭时内部 no-op，见 §10.8）；
+4. 调用 `Message::messageFilter`；过滤失败（非 @ 群消息等）先交给观察通道 `PerceptionChannel::observe` 再返回，过滤通过则在处理前交给它（白名单外/功能关闭时内部 no-op，见 §10.8）；
 5. 通过 `Message::handleMessage` 处理。
 
 这个长度检查不是 tokenizer 算法。`3` 只是针对 UTF-8 中文字节数的保守放宽，不能等价于模型 token 数。超长消息分支不经观察通道（超长内容多为刷屏，计入热度反而失真）。
@@ -978,7 +978,8 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 - 已经是最新：只读一次版本，不写库、不等写锁；
 - 不是最新：逐步升，每一步连同版本号在一个 `BEGIN IMMEDIATE` 事务里提交，拿到锁后先再读一次版本；
-- 没有版本记录的旧库算第 0 版，从第 1 步开始；第 1 步只建缺的表、补缺的列，已有的行不动；只有带 `speaker_id` 列的废弃结构（`affinity`、`group_messages`）整表重建；
+- 没有版本记录的旧库算第 0 版，从第 1 步开始；第 1 步只建缺的表、补缺的列，已有的行不动；只有带 `speaker_id` 列的废弃结构（`group_messages`）整表重建；
+- 废弃的表由升级步骤删掉：发言计数表 `affinity` 没有地方读，在 `group_list` 的第 2 步连同它的版本记录一起删（版本记录留着的话，换回的旧程序不会重新建表）；
 - 一步没成：这一步撤销，记 ERROR，这个模块按打不开降级，别的模块照常；
 - 库比程序新：不动表，照常使用，记 WARNING。
 
@@ -1002,14 +1003,13 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 
 群消息不参与入站连发合并（R2.2，2026-11-08 只做私聊）：群 @ 路径每条有自己的决策记录与回执，合并留到 `affect.enforce` 之后再议。
 
-观察通道（`src/Perception/`）覆盖被观察群的计数积累与**内容级话题跟进**。**总开关与监控群集是运行时状态，唯一真值来源是数据库**（`perception_meta.feature_enabled` 与 `monitored_groups` 表，项目规则 2026-09-15；`monitored_groups` 与协议端群列表缓存 `group_cache` 分开存，刷新只重写缓存，#37）——配置体系没有 perception 节，面板改动直接落库并即时生效、无需重启。门控为"总开关 + 该群监控中 + 群聊消息"三重，私聊与非监控群一律 no-op；组合根只在总开关开启时构造各 Store（关闭时不建表、不读内容，只按时间清掉以前存下、过了 24 小时的群消息，#48），而状态服务 `GroupListService` 恒构造（面板选择器与开关在关闭时也要可用）。挂在四条线程上：`InboundHandler` 全量群消息入内容库（超长刷屏分支除外）并喂话题会话；`pollingThread` 每 3 秒做亲密度 flush、内容库 TTL 清理与会话 pump；`Message::dispatch` 把她的群出站入库；话题会话轮任务经 `KeyedTaskScheduler` 按**群 lane**（user_id 高位标志位）在 worker 内执行。
+观察通道（`src/Perception/`）覆盖被观察群的话题热度与**内容级话题跟进**。**总开关与监控群集是运行时状态，唯一真值来源是数据库**（`perception_meta.feature_enabled` 与 `monitored_groups` 表，项目规则 2026-09-15；`monitored_groups` 与协议端群列表缓存 `group_cache` 分开存，刷新只重写缓存，#37）——配置体系没有 perception 节，面板改动直接落库并即时生效、无需重启。门控为"总开关 + 该群监控中 + 群聊消息"三重，私聊与非监控群一律 no-op；组合根只在总开关开启时构造各 Store（关闭时不建表、不读内容，只按时间清掉以前存下、过了 24 小时的群消息，#48），而状态服务 `GroupListService` 恒构造（面板选择器与开关在关闭时也要可用）。挂在四条线程上：`InboundHandler` 全量群消息入内容库（超长刷屏分支除外）并喂话题会话；`pollingThread` 每 3 秒做内容库 TTL 清理与会话 pump；`Message::dispatch` 把她的群出站入库；话题会话轮任务经 `KeyedTaskScheduler` 按**群 lane**（user_id 高位标志位）在 worker 内执行。
 
-四条数据链路：
+三条数据链路：
 
 - **group_messages 内容短时缓冲（T7b，D7 修订）**：白名单群消息原文（含她的出站，占位符标记图片/语音）存 `GroupContextStore`——内存 deque 镜像为读路径（零 SQL），write-through 落 `group_messages` 表供重启重建；双上限**每群 300 条 / 24 小时 TTL**（项目规则）；TTL 以磁盘上的时间为准，先删磁盘再动镜像，没删成就都留着、下一轮再试，与观察通道开没开无关（#48）。行含原始 QQ、昵称快照、`mentions_bot`/`is_self` 标记、原始 message_id 与被引用 id（回复链解析）。
 - **topic_heat（纯内存）**：每群 2 小时/500 条滑窗 n-gram 热度（`utils/TextTokenize` 共享工具，停用词过滤），`hotTopics` 供检索，重启丢失可接受。
 - **话题注入（消费端分层）**：被 @ 时 `GroupContextService::assemble` 以触发句为查询复用长期记忆的 `buildRecallQueryPlan`/`scoreRecallText` 对群消息打分 ×新近衰减取 top24，必选集=水位线 5 条+信箱 3 条（@她/提名字）+她的近期出站 2 条+回复链一跳——并行话题与他人反驳由此天然入选，无预分割；材料 ≤2500 字直灌原文块，超出走 `buildOnce` 摘要（不可信数据契约），失败退回原文、按整行截断。每行经 `Perception/GroupLineFormat`（与会话轮材料同一个格式化点，ADR-026），引用回复时画出回复的是谁的哪句（`[15:51] 阿青（回复 你：「…」）: 也是`），回复索引按全部缓冲构建，被回复的那条没入选也照样画出。注记只附在**请求副本**的当前用户消息尾部（数据注记不进 system，管理员前缀缓存逐字稳定；2026-10-25 起不写会话历史/数据库，不参与自动召回与长期记忆提取）；内容层空选时退回关键词热点注记。
-- **affinity（SQLite 计数）**：`(user_id, group_id) → {observed, interaction, last_seen}`（user_id 为原始 QQ） 批量 UPSERT（30s 间隔或 delta≥100，锁外写库）。只回答"谁发了多少条、互动多少次、最后活跃何时"；"这个人是谁"式注入属 v2.4.2 心境系统。
 
 **话题会话（EngagementService，意志层 v2，2026-09-16 起）**：每群**至多一个存活会话**（项目规则），一次话题跟进的完整生命周期为"激活 → 轮次循环 → 结束保留 2 小时 → 清扫/被新会话覆盖"。激活两条路：**@ 是硬激活**（回答仍走既有回复路径，`GroupContextService::onAtActivated` 只开会话；会话存活期间再次 @ 并入会话，不重置轮次计数）；**提名字无 @ 直入入场轮**（2026-10-31 起）——无存活会话时，过提名字激活预算（资源护栏：每群 60 秒最小间隔 + 每小时 6 次上限）即清旧建新（旧上下文让位）并提交**入场轮**；是不是在叫她**由她本人（人格主模型）读现场判断**：入场轮 ask 说明"有人提到你的名字但没有 @ 你"，并附上"提到你的那句是：「…」"，叫她就 `group_say` 自然回应，只是聊起她或顺嘴用到这个词就 `leave_topic`（她自己选沉默是正当结果，入场轮决策照常记 `engagement_turn`）。此前由 `models.worker` 杂务模型判定器先判 `YES`/`NO` 再开会话，10-31 真机上模型回"介入输出 YES"被前缀判断误读成 NO，别名点名"克莱茵在吗"无人应答；产品定规：点名是否在叫她不得由独立分类器加字符串判断决定，判定器随之退役。
 

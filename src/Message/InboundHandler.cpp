@@ -72,7 +72,7 @@ void InboundHandler::handleOne(const InboundMessage &data, std::size_t maxMessag
         return;
     }
 
-    // @bot 已处理消息进互动计数
-    guard.run("互动计数", [&] { observers.interaction(data); });
+    // 归她回应的消息同样进观察通道，话题热度两种都算
+    guard.run("观察归她回应的消息", [&] { observers.interaction(data); });
     message.handleMessage(data, burstNote);
 }

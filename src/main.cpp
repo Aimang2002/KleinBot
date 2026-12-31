@@ -54,7 +54,6 @@
 #include "Reminder/ReminderCourier.h"
 #include "Reminder/ReminderService.h"
 #include "Perception/PerceptionChannel.h"
-#include "Perception/PerceptionStore.h"
 #include "Perception/GroupContextStore.h"
 #include "Perception/ReflectionService.h"
 #include "Perception/GroupContextService.h"
@@ -802,11 +801,9 @@ int main(int argc, char **argv)
 	std::unique_ptr<GroupListService> groupListService =
 		std::make_unique<GroupListService>(dbPath, activeApiChannel);
 	// 各 Store 仅在功能启用时构造：关闭时不动用户数据库（不改状态、不写表）
-	std::unique_ptr<PerceptionStore> perceptionStore;
 	std::unique_ptr<GroupContextStore> groupContextStore;
 	if (groupListService->featureEnabled())
 	{
-		perceptionStore = std::make_unique<PerceptionStore>(dbPath);
 		groupContextStore = std::make_unique<GroupContextStore>(dbPath);
 		LOG_INFO("观察通道已启用，监控群 " +
 				 std::to_string(groupListService->monitoredCount()) +
@@ -815,7 +812,7 @@ int main(int argc, char **argv)
 	// 群自消息 message_id 回填（R0.2）：store 为空时 no-op
 	SelfMessageReceiptSink selfMessageReceiptSink(groupContextStore.get());
 	receiptFanout.addSink(&selfMessageReceiptSink);
-	PerceptionChannel perceptionChannel(groupListService.get(), perceptionStore.get());
+	PerceptionChannel perceptionChannel(groupListService.get());
 	GroupContextService groupContextService(groupListService.get(), liveSettings.bot,
 											groupContextStore.get(), &messageSender);
 	groupContextService.setSummarizer([&chatService](const std::string &systemPrompt,
@@ -1008,8 +1005,8 @@ int main(int argc, char **argv)
 	// 执行器的任务引用它，所以声明在执行器之前、后于执行器析构
 	const InboundHandler inboundHandler(messageClass, eventRouter,
 		{[&groupContextService](const InboundMessage &data) { groupContextService.observe(data); },
-		 [&perceptionChannel](const InboundMessage &data) { perceptionChannel.observeMessage(data); },
-		 [&perceptionChannel](const InboundMessage &data) { perceptionChannel.observeInteraction(data); }},
+		 [&perceptionChannel](const InboundMessage &data) { perceptionChannel.observe(data); },
+		 [&perceptionChannel](const InboundMessage &data) { perceptionChannel.observe(data); }},
 		liveSettings.chat);
 	KeyedTaskScheduler messageWorkers(settings.messageExecution, logTaskErrors("消息处理任务"));
 	// 话题会话任务提交（意志层 v2）：会话轮进群 lane（高位标志避免与
@@ -1044,7 +1041,7 @@ int main(int argc, char **argv)
 		{ configReferenceHealth.poll(*configStore.current()->schema, models.modelNames()); },
 		kConfigReferenceCheckSeconds);
 	timer.add("到期提醒", [&](std::int64_t now) { reminderCourier.dispatchDue(now); });
-	timer.add("观察通道落库", [&](std::int64_t now) { perceptionChannel.flushDue(now); });
+	timer.add("观察通道小时汇总", [&](std::int64_t now) { perceptionChannel.logHourlySummary(now); });
 	// 群里的原文与图片只留 24 小时，与观察通道现在开没开无关：关着启动时没有内容库，直接清磁盘上的
 	if (groupContextStore != nullptr)
 		timer.add("群内容库清理", [&](std::int64_t now) { groupContextStore->prune(now); });

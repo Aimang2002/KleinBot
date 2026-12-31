@@ -12,7 +12,6 @@
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContextStore.h"
 #include "Perception/GroupListService.h"
-#include "Perception/PerceptionStore.h"
 #include "Persistence/LearningBacklog.h"
 #include "Persistence/ModelUsageStore.h"
 #include "Persistence/ReminderStore.h"
@@ -670,7 +669,6 @@ TEST(WriteFailureTest, EveryStoreReportsAWriteThatFailed)
     ReminderStore reminders(path);
     ModelUsageStore usage(path);
     ImageAssetStore images(path, database.images());
-    PerceptionStore perception(path);
     GroupContextStore groups(path);
     NoApi api;
     GroupListService groupList(path, api);
@@ -713,7 +711,6 @@ TEST(WriteFailureTest, EveryStoreReportsAWriteThatFailed)
         {"image_assets", "INSERT", "登记一张图片",
          [&] { EXPECT_FALSE(images.saveBase64(kUser, "aGVsbG8=", "inbound", "", 2)); }},
         {"image_assets", "UPDATE", "把图片挂到会话消息上", [&] { images.attachToConversation(kUser, image, 9); }},
-        {"affinity", "INSERT", "观察通道亲密度写入", [&] { perception.upsertBatch({{kUser, kSomeGroup, 1, 0, 1}}); }},
         {"group_messages", "INSERT", "群内容写入", [&] { groups.append(groupMessage("二", 2)); }},
         {"group_messages", "UPDATE", "改写群消息文本", [&] { groups.updateText(kSomeGroup, seq, "改"); }},
         {"engagement_cold", "INSERT", "冷启动状态落库", [&] { groups.saveEngagementCold(kSomeGroup, {}); }},

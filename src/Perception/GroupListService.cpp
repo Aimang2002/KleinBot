@@ -35,10 +35,19 @@ void createTables(sqlite3 *db)
                "CREATE TABLE IF NOT EXISTS monitored_groups ("
                " group_id INTEGER PRIMARY KEY);");
 }
+
+// 发言计数表 affinity 没有任何地方读，连同它的版本记录一起清掉。版本记录也要删：
+// 换回旧程序时，旧程序见到“已经是最新”就不会再建表，每次写计数都会报错。
+// 放在这个模块，是因为观察通道关着时别的观察模块不构造，只有它总会打开库
+void dropAffinity(sqlite3 *db)
+{
+    executeSql(db, "DROP TABLE IF EXISTS affinity;"
+                   "DELETE FROM schema_meta WHERE component='affinity';");
+}
 }
 
 GroupListService::GroupListService(const std::string &dbPath, OneBotApiChannel &api)
-    : db(openStore(dbPath, "group_list", {createTables}, "观察通道与面板群列表不可用")), api(api)
+    : db(openStore(dbPath, "group_list", {createTables, dropAffinity}, "观察通道与面板群列表不可用")), api(api)
 {
     if (db == nullptr)
         return;
