@@ -87,7 +87,7 @@ MemoryItem favoriteGame(const std::string &value, std::int64_t start, std::int64
 
 std::vector<StructuredFactResult> games(MemoryStore &store, const std::string &temporal)
 {
-    return store.searchFacts(kUser, {{"user:self", "favorite_game", temporal}}, 10);
+    return store.searchFacts(kUser, {{"user:self", "favorite_game", temporal}}, 10).value();
 }
 
 Lines values(const std::vector<StructuredFactResult> &facts)
@@ -286,11 +286,11 @@ TEST(MemoryOriginStoreTest, OldDatabaseGainsTheColumnsAndSurvivesRestarts)
     {
         MemoryStore store(path);
         ASSERT_TRUE(store.isOpen()) << "第 " << start << " 次启动";
-        const std::vector<MemoryItem> memories = store.search(kUser, {"下棋"}, 5);
+        const std::vector<MemoryItem> memories = store.search(kUser, {"下棋"}, 5).value();
         ASSERT_EQ(memories.size(), 1U);
         EXPECT_EQ(memories[0].origin, "");
         EXPECT_TRUE(memories[0].has_source_rows);
-        const std::vector<StructuredFactResult> facts = store.searchFacts(kUser, {{"user:self", "hobby", "timeline"}}, 5);
+        const std::vector<StructuredFactResult> facts = store.searchFacts(kUser, {{"user:self", "hobby", "timeline"}}, 5).value();
         ASSERT_EQ(facts.size(), 1U);
         EXPECT_EQ(facts[0].origin, "");
         EXPECT_TRUE(facts[0].has_source_rows);
@@ -379,8 +379,8 @@ TEST(MemoryOriginStoreTest, UndoByNumberLeavesBorrowedNumbersAlone)
 
     store.deactivateBySourceFrom(kUser, 20);
 
-    EXPECT_TRUE(store.search(kUser, {"钓鱼"}, 5).empty());
-    EXPECT_EQ(store.search(kUser, {"山海棋"}, 5).size(), 1U);
+    EXPECT_TRUE(store.search(kUser, {"钓鱼"}, 5).value().empty());
+    EXPECT_EQ(store.search(kUser, {"山海棋"}, 5).value().size(), 1U);
     EXPECT_EQ(values(games(store, "current")), Lines{"山海棋"});
 }
 
@@ -532,7 +532,7 @@ TEST(CurrentValueTest, LateForgetRequestLeavesNewerStatementsAlone)
 
     EXPECT_EQ(store.forget(favoriteGame("", 5, 6, kThere)), MemoryWriteResult::NotFound);
     EXPECT_EQ(values(games(store, "current")), Lines{"云上牌"});
-    EXPECT_EQ(store.search(kUser, {"云上牌"}, 5).size(), 1U);
+    EXPECT_EQ(store.search(kUser, {"云上牌"}, 5).value().size(), 1U);
 
     EXPECT_EQ(store.forget(favoriteGame("", 22, 23, kThere)), MemoryWriteResult::Forgotten);
     EXPECT_TRUE(games(store, "current").empty());
@@ -678,8 +678,8 @@ TEST(MemoryOriginServiceTest, FailedBatchKeepsItsOriginInTheBacklog)
     ServiceHarness harness(1, [failed] { return failed; });
     harness.start().enqueueTurn(kUser, "我最近在玩山海棋", "好玩吗", 7, 7, kHere, false);
 
-    ASSERT_TRUE(ServiceHarness::waitUntil([&] { return !harness.backlog.list(MemoryService::kBacklogKind).empty(); }));
-    const LearningBacklogEntry stored = harness.backlog.list(MemoryService::kBacklogKind).front();
+    ASSERT_TRUE(ServiceHarness::waitUntil([&] { return !harness.backlog.list(MemoryService::kBacklogKind).value().empty(); }));
+    const LearningBacklogEntry stored = harness.backlog.list(MemoryService::kBacklogKind).value().front();
     const nlohmann::json context = nlohmann::json::parse(stored.contextJson);
     EXPECT_EQ(context["origin"], kHere);
     EXPECT_EQ(context["has_source_rows"], false);
@@ -799,13 +799,13 @@ TEST(MemoryOriginCardTest, RewritingASlotTakesTheNewSource)
 {
     CoalesceTemporaryDirectory directory;
     MemoryStore store(directory.path() + "/memory.db");
-    const auto origin = [&store] { return store.cardSlots(kUser).at(0).origin; };
+    const auto origin = [&store] { return store.cardSlots(kUser).value().at(0).origin; };
     ASSERT_TRUE(store.setCardSlot(kUser, "card.note1", "爱钓鱼", "", 5, "别处"));
     EXPECT_EQ(origin(), "别处");
     ASSERT_TRUE(store.setCardSlot(kUser, "card.note1", "爱爬山", "", 7, kHere));
     EXPECT_EQ(origin(), kHere);
     store.deactivateBySourceFrom(kUser, 7);
-    EXPECT_EQ(store.cardSlots(kUser).at(0).value, "爱钓鱼");
+    EXPECT_EQ(store.cardSlots(kUser).value().at(0).value, "爱钓鱼");
     EXPECT_EQ(origin(), "别处");
     ASSERT_TRUE(store.setCardSlot(kUser, "card.note1", "爱钓鱼", "", 9, kHere));
     EXPECT_EQ(origin(), kHere);
@@ -970,7 +970,8 @@ TEST(RecallReachTest, WhatIsOutOfReachShowsUpNowhere)
         visible.source_start_id = line;
         visible.source_end_id = line;
         seed.upsert(visible);
-        for (const MemoryItem &item : seed.search(kUser, {"比赛"}, 5))
+        const std::vector<MemoryItem> seeded = seed.search(kUser, {"比赛"}, 5).value();
+        for (const MemoryItem &item : seeded)
             visibleId = item.id;
     }
     MemoryService &service = harness.start();
@@ -998,7 +999,7 @@ TEST(RecallReachTest, WhatIsOutOfReachDoesNotCrowdOutTheRest)
         store.upsert(openMemory("event.other" + std::to_string(index), "用户又提到山海棋", kThere));
     }
 
-    const std::vector<MemoryItem> found = store.search(kUser, {"山海棋"}, 1, onlyFrom(kHere));
+    const std::vector<MemoryItem> found = store.search(kUser, {"山海棋"}, 1, onlyFrom(kHere)).value();
     ASSERT_EQ(found.size(), 1U);
     EXPECT_EQ(found[0].memory_key, "event.match");
 }
@@ -1012,7 +1013,7 @@ TEST(RecallReachTest, FactVersionsOutOfReachDoNotCountAsVersions)
     store.upsert(favoriteGame("叶子牌", 5, 6, kThere));
     store.upsert(favoriteGame("云上牌", 7, 8, kHere));
     const auto visible = [&store](const std::string &temporal)
-    { return values(store.searchFacts(kUser, {{"user:self", "favorite_game", temporal}}, 10, onlyFrom(kHere))); };
+    { return values(store.searchFacts(kUser, {{"user:self", "favorite_game", temporal}}, 10, onlyFrom(kHere)).value()); };
 
     EXPECT_EQ(visible("earliest"), Lines{"山海棋"});
     EXPECT_EQ(visible("previous"), Lines{"山海棋"});
@@ -1047,7 +1048,7 @@ TEST(RecallReachTest, NamesLearnedOutOfReachStayThere)
     EXPECT_FALSE(store.aliasExpansions(kUser, {"小岚岚"}, 8).empty());
     EXPECT_TRUE(store.aliasExpansions(kUser, {"小岚岚"}, 8, onlyFrom(kHere)).empty());
     const std::vector<StructuredFactResult> facts =
-        store.searchFacts(kUser, {{"person:lan", "city", "current"}}, 5, onlyFrom(kHere));
+        store.searchFacts(kUser, {{"person:lan", "city", "current"}}, 5, onlyFrom(kHere)).value();
     ASSERT_EQ(facts.size(), 1U);
     EXPECT_EQ(facts[0].subject_name, "person:lan");
     EXPECT_EQ(facts[0].subject_aliases, "");
@@ -1314,5 +1315,5 @@ TEST(MemoryBatchingTest, ShutdownDiscardsWaitingTurnsOfEveryConversation)
     service.enqueueTurn(kUser, "那边第一句", "好的", 3, 4, kThere);
     service.shutdown();
     EXPECT_TRUE(harness.sentRequests().empty());
-    EXPECT_TRUE(harness.backlog.list(MemoryService::kBacklogKind).empty());
+    EXPECT_TRUE(harness.backlog.list(MemoryService::kBacklogKind).value().empty());
 }

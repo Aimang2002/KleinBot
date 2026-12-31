@@ -54,8 +54,13 @@ bool GroupCards::enabled() const
 
 std::vector<GroupCardItem> GroupCards::load(std::uint64_t groupId)
 {
+    return read(groupId).value_or(std::vector<GroupCardItem>{});
+}
+
+std::optional<std::vector<GroupCardItem>> GroupCards::read(std::uint64_t groupId)
+{
     if (groupId == 0 || !enabled())
-        return {};
+        return std::vector<GroupCardItem>{};
     const std::uint64_t generation = backend.generation ? backend.generation() : 0;
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -65,7 +70,10 @@ std::vector<GroupCardItem> GroupCards::load(std::uint64_t groupId)
     }
     std::vector<GroupCardItem> card;
     const std::string prefix = kPredicatePrefix;
-    for (const SubjectSlot &slot : backend.slots(subjectOf(groupId), prefix))
+    const std::optional<std::vector<SubjectSlot>> slots = backend.slots(subjectOf(groupId), prefix);
+    if (!slots)
+        return std::nullopt; // 不进缓存：下次再读
+    for (const SubjectSlot &slot : *slots)
     {
         if (slot.predicate.size() <= prefix.size() || slot.value.empty())
             continue;
@@ -117,7 +125,15 @@ GroupCards::WriteResult GroupCards::write(std::uint64_t groupId, const std::stri
         result.error = "不能写群号或 QQ 号";
         return result;
     }
-    const std::vector<GroupCardItem> current = load(groupId);
+    const std::optional<std::vector<GroupCardItem>> known = read(groupId);
+    if (!known)
+    {
+        // 不知道有哪几项：既不能保证不超项数，也不能说要清的那项本来就没有
+        result.storageFailed = true;
+        result.error = "群卡没读出来";
+        return result;
+    }
+    const std::vector<GroupCardItem> &current = *known;
     const bool exists = std::any_of(current.begin(), current.end(),
                                     [&attribute](const GroupCardItem &item) { return item.attribute == attribute; });
     // 项数上限：说话形态与其余的事实各算各的（ADR-044），互不挤占

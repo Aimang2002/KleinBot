@@ -23,7 +23,6 @@
 
 #include <cstdint>
 #include <ctime>
-#include <functional>
 #include <mutex>
 #include <set>
 #include <string>
@@ -70,16 +69,14 @@ public:
     void poll(std::int64_t now);
 
 private:
-    // write 的几步在一个事务里：全成才提交，任何一步失败都撤销并返回假
-    bool writeInTransaction(const char *purpose, const std::function<bool()> &write);
     bool mergeMonitoredFromCache();
-    void loadStateFromDisk();
+    // 读总开关与监控群；没读成返回假，两样都不动
+    bool loadStateFromDisk();
     void rebuildMirrorFromDisk();
     void applyFetchedList(const std::vector<GroupListEntry> &fetched, std::int64_t now);
-    // 写一行缓存；已有这个群时覆盖
-    bool writeCacheRow(const GroupListEntry &entry);
+    // 写一行缓存，已有这个群时覆盖；放在 writeTogether 里调用，出错抛 SqliteError
+    void writeCacheRow(const GroupListEntry &entry);
     bool writeMeta(const std::string &key, const std::string &value);
-    std::string readMeta(const std::string &key) const;
     static std::string avatarUrlFor(std::uint64_t groupId);
 
     SqliteConnection db;

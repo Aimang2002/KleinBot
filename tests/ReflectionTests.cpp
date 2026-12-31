@@ -1801,7 +1801,7 @@ TEST(ReflectionTest, FailureStoresTheRequestVerbatimAndReplayAppliesIt)
     const affect::ReflectionReport failed = harness.service.runNow(kGroup, false);
     EXPECT_EQ(failed.skipped, "模型没有返回");
     ASSERT_NE(failed.backlogId, 0);
-    const std::vector<LearningBacklogEntry> stored = backlog.list(affect::ReflectionService::kBacklogKind);
+    const std::vector<LearningBacklogEntry> stored = backlog.list(affect::ReflectionService::kBacklogKind).value();
     ASSERT_EQ(stored.size(), 1u);
     EXPECT_EQ(stored.front().owner, kGroup);
     EXPECT_EQ(stored.front().systemPrompt, harness.systems.back());
@@ -1821,7 +1821,7 @@ TEST(ReflectionTest, FailureStoresTheRequestVerbatimAndReplayAppliesIt)
     EXPECT_EQ(replayed.experiences, 1u);
     EXPECT_EQ(replayed.readings, 1u);
     EXPECT_EQ(replayed.written, 1u);
-    EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).empty());
+    EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).value().empty());
 }
 
 // 学习积压（ADR-037）：重试 3 次都没成就等模型恢复；一次学习调用成功（这里是这个群一次新的回想）就马上补
@@ -1841,7 +1841,7 @@ TEST(ReflectionTest, BacklogWaitsForRecoveryAfterThreeRetries)
     }
     harness.now += 2 * kHour;
     EXPECT_EQ(harness.service.replayDue().skipped, "没有到点的积压") << "重试用完，等模型恢复";
-    ASSERT_EQ(backlog.list(affect::ReflectionService::kBacklogKind).size(), 1u);
+    ASSERT_EQ(backlog.list(affect::ReflectionService::kBacklogKind).value().size(), 1u);
 
     // 模型恢复：这个群一次新的回想成功了
     const std::string fresh = harness.typicalExperience();
@@ -1854,7 +1854,7 @@ TEST(ReflectionTest, BacklogWaitsForRecoveryAfterThreeRetries)
     const affect::ReflectionReport replayed = harness.service.replayDue();
     EXPECT_TRUE(replayed.skipped.empty());
     EXPECT_EQ(replayed.readings, 1u);
-    EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).empty());
+    EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).value().empty());
 }
 
 // 群卡跨群项名（S3c，ADR-038）：回想时在这个群的群卡后面列出别的群用过的项名，说的是同一类事就用这个名字
@@ -1992,14 +1992,14 @@ TEST(ReflectionTest, ThrowingReplayKeepsTheWorkerAndIsScheduledAgain)
     harness.service.start();
     // pump 内部 60 秒节流：每次往后推一分钟；补积压的标记没清掉就排不上第二次
     std::int64_t at = harness.now;
-    for (int tries = 0; tries < 200 && !backlog.list(affect::ReflectionService::kBacklogKind).empty(); ++tries)
+    for (int tries = 0; tries < 200 && !backlog.list(affect::ReflectionService::kBacklogKind).value().empty(); ++tries)
     {
         harness.service.pump(at);
         at += kMinute;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     harness.service.shutdown();
-    EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).empty());
+    EXPECT_TRUE(backlog.list(affect::ReflectionService::kBacklogKind).value().empty());
     EXPECT_EQ(calls.load(), 2);
 }
 
@@ -2337,7 +2337,7 @@ struct ForgetHarness : Harness
         service.setGroupCards(&groupFacts.cards);
     }
 
-    std::size_t stored() { return backlog.list(affect::ReflectionService::kBacklogKind).size(); }
+    std::size_t stored() { return backlog.list(affect::ReflectionService::kBacklogKind).value().size(); }
     std::size_t reflectedReadings(const std::string &decisionId)
     {
         std::size_t count = 0;
@@ -2396,7 +2396,7 @@ TEST(GroupForgetTest, StoredBacklogIsNotResentAfterwards)
     EXPECT_EQ(forgotten.knowledge, 0u);
     EXPECT_EQ(forgotten.card, 0u);
     ASSERT_EQ(harness.stored(), 1u);
-    EXPECT_EQ(harness.backlog.list(affect::ReflectionService::kBacklogKind).front().owner, kGroup + 1);
+    EXPECT_EQ(harness.backlog.list(affect::ReflectionService::kBacklogKind).value().front().owner, kGroup + 1);
 
     harness.now += LearningBacklogRules::kRetryIntervalSeconds;
     harness.reply = R"({"readings":[]})";

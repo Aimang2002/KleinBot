@@ -2,6 +2,7 @@
 #include "../Port/ToolNames.h"
 #include "../Reminder/ReminderTime.h"
 #include <algorithm>
+#include <optional>
 
 namespace
 {
@@ -98,7 +99,10 @@ ActionResult SetReminderAction::execute(const nlohmann::json &arguments,
             return {"错误：repeat 只能是 none、daily 或 weekly。", {}, {}, false};
     }
 
-    if (reminders.pendingCount(context.user_id) >= ReminderService::kMaxPendingPerUser)
+    const std::optional<std::size_t> pending = reminders.pendingCount(context.user_id);
+    if (!pending) // 不知道有几条，就不能保证不超上限
+        return {"错误：提醒读取失败，这条没有设上，请稍后重试。", {}, {}, false};
+    if (*pending >= ReminderService::kMaxPendingPerUser)
         return {"错误：当前用户的待触发提醒已达上限（" +
                     std::to_string(ReminderService::kMaxPendingPerUser) +
                     " 条），请先取消部分提醒后再设置。", {}, {}, false};

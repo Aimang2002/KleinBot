@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,7 +37,8 @@ struct ReminderRecord
 };
 
 // SQLite 存储适配器：提醒的写入/查询/删除/滚动触发时间。
-// 类内 mutex 串行化访问；db 打开失败时降级为 no-op/空结果，均记 LOG_ERROR。
+// 类内 mutex 串行化访问；没打开、写不进、读不出都记 ERROR，不抛异常。
+// 查询返回空 = 不知道（库没打开或没读成），和“没有提醒”是两回事
 class ReminderStore
 {
 public:
@@ -52,16 +54,16 @@ public:
                    int64_t trigger_at, const std::string &repeat_rule, const std::string &origin = {});
 
     // 某用户还会触发的提醒，加上标成失败的，按 trigger_at 升序
-    std::vector<ReminderRecord> listForUser(uint64_t user_id);
+    std::optional<std::vector<ReminderRecord>> listForUser(uint64_t user_id);
 
     // 某用户还会触发的提醒条数
-    std::size_t countForUser(uint64_t user_id);
+    std::optional<std::size_t> countForUser(uint64_t user_id);
 
     // 全部待触发提醒（启动重建内存队列用），按 trigger_at 升序
-    std::vector<ReminderRecord> loadPending();
+    std::optional<std::vector<ReminderRecord>> loadPending();
 
     // 全部停在“发送中”的提醒（启动补发用），按 trigger_at 升序
-    std::vector<ReminderRecord> loadSending();
+    std::optional<std::vector<ReminderRecord>> loadSending();
 
     bool deleteById(int64_t id);
 
@@ -78,10 +80,9 @@ public:
     bool finishOccurrence(int64_t id);
 
 private:
-    std::vector<ReminderRecord> loadByState(const char *state);
-    // 改一行，返回是否真的改到了；operation 写进错误日志
-    bool updateRow(const char *operation, const char *sql, const std::vector<int64_t> &values);
-    ReminderRecord rowToRecord(sqlite3_stmt *stmt);
+    std::optional<std::vector<ReminderRecord>> loadByState(const char *state);
+    // 改一行，返回是否真的改到了；purpose 写进错误日志
+    bool updateRow(const std::string &purpose, const char *sql, const std::vector<int64_t> &values);
 
     // 查询的开头；没有 origin 列时那一项取空串
     std::string selectColumns() const;

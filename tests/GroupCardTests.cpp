@@ -139,18 +139,18 @@ TEST(GroupCardTest, GroupsAreSeparateAndInvisibleToPeoplesMemory)
     EXPECT_EQ(render(harness.cards.load(kHonkai)), "常玩的游戏：崩坏三");
 
     // 人的记忆里看不到群卡；群卡也看不到人
-    const auto aqing = harness.fixture.store.cardSlots(kAqing);
+    const auto aqing = harness.fixture.store.cardSlots(kAqing).value();
     ASSERT_EQ(aqing.size(), 1U);
     EXPECT_EQ(aqing.front().value, "爱玩原神");
-    EXPECT_TRUE(harness.fixture.store.subjectSlots(kAqing, "group:" + std::to_string(kHonkai), "card.").empty());
-    EXPECT_TRUE(harness.fixture.store.cardSlots(kGroupCardOwner).empty());
+    EXPECT_TRUE(harness.fixture.store.subjectSlots(kAqing, "group:" + std::to_string(kHonkai), "card.").value().empty());
+    EXPECT_TRUE(harness.fixture.store.cardSlots(kGroupCardOwner).value().empty());
 
     // 整张卡清掉（连同历史），别的群照旧
     ASSERT_TRUE(harness.cards.write(kHonkai, "群规", "不刷屏").ok);
     EXPECT_EQ(harness.cards.clear(kHonkai), 2U);
     EXPECT_TRUE(harness.cards.load(kHonkai).empty());
     EXPECT_TRUE(historyOf(harness.directory.path() + "/memory.db", kHonkai, "常玩的游戏").empty());
-    EXPECT_EQ(harness.fixture.store.cardSlots(kAqing).size(), 1U);
+    EXPECT_EQ(harness.fixture.store.cardSlots(kAqing).value().size(), 1U);
 }
 
 // 护栏只查形状：一行、长度、群号 / QQ 号、项数上限；不判断写得对不对

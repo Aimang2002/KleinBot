@@ -81,8 +81,9 @@ public:
     // 至今用到的最大编号，不分群；一条都没有时为 0
     std::int64_t latestSeq() const;
 
-    // 冷启动自学习状态：启动时整表读入，状态变更时 UPSERT（低频）
-    std::map<std::uint64_t, EngagementColdRow> loadEngagementCold() const;
+    // 冷启动自学习状态：启动时整表读入，状态变更时 UPSERT（低频）。没读成返回空，这时不要再存：
+    // 从头学的那份会盖掉库里学了很久的
+    std::optional<std::map<std::uint64_t, EngagementColdRow>> loadEngagementCold() const;
     void saveEngagementCold(std::uint64_t groupId, const EngagementColdRow &row);
 
 private:
@@ -90,6 +91,9 @@ private:
     mutable std::mutex mutex;
     std::map<std::uint64_t, std::deque<GroupMessageRecord>> mirrors;
     std::int64_t nextSeq = 1;
+    // 启动时没能把库里的行全读回来就为假，消息只存内存：不知道编号用到了哪里，接着写会撞上或改到旧的行。
+    // 过期的行照样清。构造后不变
+    bool writesMessages = false;
 };
 
 // 观察通道关着启动时没有 GroupContextStore，但以前存下的消息到期照样要删：只打开库、删过期的行，

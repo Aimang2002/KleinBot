@@ -476,7 +476,7 @@ flowchart TB
 | `ToolRegistry` | 工具名/schema | Tool 指针或 schema 集合 | 注册期工具集合；对外的工具名与 schema 只给当前可用的（`available()`，2026-11-15 L2.a） | 未知工具与注册了但当前不可用的工具，由工具循环转换为“未知工具”错误文本 |
 | 联网搜索 | query、结果上限、Tavily 配置 | 带 source_id、URL、正文片段和可选时间/分数的 JSON | 无持久化副作用 | 参数不合要求返回错误 JSON；HTTP、鉴权、响应结构或大小异常抛 `ToolFailure`，服务返回的原文只进日志 |
 | 图片工具 | JSON 参数、`ToolContext`、`ImageAssetStore` | `ToolResult`（模型文本、出站消息、上下文占位符） | 图片文件和图片元数据 | 找不到资源或视觉/生图失败时返回固定的错误文本，供应商原文只进日志 |
-| `ConversationStore` | 用户、消息、关键词 | ID、消息列表 | conversations 表 | DB 不可用时 no-op/空结果 |
+| `ConversationStore` | 用户、消息、关键词 | ID、消息列表 | conversations 表 | DB 不可用时不写；读返回空结果或“没读成” |
 | `ImageAssetStore` | 用户、URL/Base64、来源、对话消息 ID | `ImageAsset` 或图片 Base64 | image_assets 表和本地图片文件 | 下载、解码或文件写入失败返回空结果 |
 | `MemoryService` | 已完成对话轮次、召回请求 | pending job 或召回文本 | pending、正在提取的那一批、memory 表 | 提取失败不影响当前聊天；首选模型没成按顺序换下一个，都没成这次的请求原样存进学习积压、之后重发（ADR-037） |
 | `QueuedMessageSender` | target + `OutboundMessage`（+ 可选 `correlation_id`） | `OutboundDelivery` 入队 | `OutboundMessageQueue` | 不负责协议编码、重试和 socket 生命周期；`correlation_id` 非空的投递由传输层索要回执（R0.2） |
@@ -931,7 +931,7 @@ CREATE TABLE conversations (
 );
 ```
 
-启动时创建 `(user_id, timestamp)` 索引。追加使用 prepared statement 和 `sqlite3_bind_*`，成功后返回自增 ID；数据库不可用时降级为内存模式，写入返回 0，读取为空。`appendMessage` 会把返回的自增 ID 回填到内存镜像的对应消息上，供轻重置计算上下文起点。
+启动时创建 `(user_id, timestamp)` 索引。追加使用带绑定参数的语句，成功后返回自增 ID；数据库不可用时降级为内存模式，写入返回 0，读取按没读成处理（§10.5）。`appendMessage` 会把返回的自增 ID 回填到内存镜像的对应消息上，供轻重置计算上下文起点。
 
 `origin` 是这一行在哪个会话里说的（ADR-050）：不透明的会话标识，写入时由调用方给，空 = 不知道。只给召回判断可不可见、怎么称呼，不影响上下文。给已有的表加这一列，按 §22.6 逐条回答：
 
@@ -951,7 +951,7 @@ CREATE TABLE context_state (
 );
 ```
 
-每个用户最多一行，记录轻重置（`#重置对话`）留下的持久化边界：冷启动只加载 `id >= context_start_id` 的消息（`loadFrom`），边界旧行保留在 `conversations` 表中供召回检索，但不再进入内存镜像和模型窗口。`#重置上下文` 清空对话时把起点归零。设置起点不删除任何历史行；未用过轻重置的用户无记录，行为与全量加载一致。
+每个用户最多一行，记录轻重置（`#重置对话`）留下的持久化边界：冷启动只加载 `id >= context_start_id` 的消息（`loadFrom`），边界旧行保留在 `conversations` 表中供召回检索，但不再进入内存镜像和模型窗口。`#重置上下文` 清空对话时把起点归零。设置起点不删除任何历史行；未用过轻重置的用户无记录，行为与全量加载一致。起点读不出来与没有记录是两回事：当成没有记录会把重置掉的对话读回来，所以这次从空开始，行和起点都不动。
 
 ### 10.4 user_persona 表（用户人格）
 
@@ -981,6 +981,8 @@ SQLite 设置 5 秒 busy timeout（`ModelUsageStore` 为 1 秒，§10.9）和 WA
 - 没有版本记录的旧库算第 0 版，从第 1 步开始；第 1 步只建缺的表、补缺的列，已有的行不动；只有带 `speaker_id` 列的废弃结构（`affinity`、`group_messages`）整表重建；
 - 一步没成：这一步撤销，记 ERROR，这个模块按打不开降级，别的模块照常；
 - 库比程序新：不动表，照常使用，记 WARNING。
+
+读写也走同一层（`Persistence/SqliteStatement`；`KnowledgeLedger` 与 `DecisionStore` 除外）：语句出错就抛，`readWhole` 与 `writeTogether` 接住、记 ERROR、告诉调用方没成。读到一半出错不当成读完。调用方把“没读成”当成“没有”会做错事的读法返回 `std::optional`，空 = 不知道；逐项的处理见 [tech-max 卷 13 §1](tech-max/13-持久化层.md#1-总览一个数据库文件多个独立连接)。
 
 ### 10.6 图片资源存储
 
@@ -1457,6 +1459,7 @@ WAV 写入系统临时目录 `temp_directory_path()/kleinbot/`（输出目录自
 `ReminderService` 构造时从 `loadPending` 重建队列：
 
 - 未到期事件正常入队；
+- 没读成：记 ERROR，这次运行不响，库里的不动，下次启动再补；
 - 停在“发送中”的（`loadSending`）没等到送达结果，和漏触发的一样，按下面的规则补发；
 - 一次性提醒错过不超过 24 小时的立即补发（`late` 标记，prompt 中注明迟到并致歉），超过 24 小时的删行并记警告；
 - 重复提醒错过不超过 24 小时的只入队补发迟到事件，触发时自然滚动到下一次（避免"构造滚动 + 触发滚动"双重入队）；超过 24 小时的不补发，直接滚动到下一次。
@@ -1758,8 +1761,8 @@ SQLite 是增强能力而不是机器人启动和回复的唯一命脉：
 
 - 开库或升级表结构失败：记录错误，出问题的那个模块降级，对话退化为纯内存；
 - append 失败：内存回复继续，只损失该条持久化；
-- load 失败：当作空历史；
-- recall 失败：向模型返回未找到或工具错误文本；
+- load 失败：这次从空历史开始，库里的行和起点不动；
+- recall 失败：别处也没找到时告诉模型这次没能读全，不说没找到；
 - memory 提取失败：原始对话仍保留，不影响当前回复。
 
 这条约束不表示可以静默忽略数据错误。所有降级必须记录可定位日志，未来还应增加健康状态和告警。

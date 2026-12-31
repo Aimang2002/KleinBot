@@ -6,7 +6,7 @@
  * - model_usage：按“本地日期、模型名、用途标签”一行，把次数与用量加进去，一直保留；
  * - model_calls：一次调用一行，带会话标识与时刻，只保留 kCallKeepSeconds。
  * 只存数字与几个名字，不存任何请求或回复内容。标签与会话标识由调用方给，这里不解释、不拆。
- * 统计是旁路：库打不开或写不了时只记日志，不影响模型调用。
+ * 统计是旁路：库打不开、写不了、读不出都只记日志，不影响模型调用；读不出时返回空。
  */
 #include "../Port/ModelUsageReporter.h"
 #include "SqliteConnection.h"
@@ -61,9 +61,6 @@ public:
 
 private:
     std::int64_t now() const;
-    bool execute(const char *sql);
-    bool addToDay(const ModelUsage &usage, const std::string &localDate);
-    bool addCall(const ModelUsage &usage, std::int64_t calledAt);
 
     SqliteConnection db;
     std::mutex dbMutex;

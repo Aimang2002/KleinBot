@@ -57,6 +57,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -118,8 +119,8 @@ std::string renderCardEntries(const PersonCard &card, const CardView &view);
 struct PersonCardBackend
 {
     std::function<bool()> enabled;
-    // 某人的全部卡片事实（谓词含 card. 前缀）
-    std::function<std::vector<SubjectSlot>(std::uint64_t)> slots;
+    // 某人的全部卡片事实（谓词含 card. 前缀）；空 = 没读成
+    std::function<std::optional<std::vector<SubjectSlot>>(std::uint64_t)> slots;
     // 写一个槽位（value 为空 = 清掉）；canonical 是给召回看的一句，空 = 召回里不出现；origin 是在哪个会话里写下的，空 = 不知道；
     // hasSourceRows 为假 = 来源号是借来的，只排先后（同 MemoryItem）
     std::function<bool(std::uint64_t, const std::string &predicate, const std::string &value,
@@ -161,9 +162,12 @@ public:
     bool enabled() const;
     bool isDeployer(std::uint64_t userId) const;
 
-    // 读卡（带缓存）；未启用返回空卡
+    // 读卡（带缓存）；未启用返回空卡，没读成返回 std::nullopt。要据此写卡、或据此说“没有”的用这个
+    std::optional<PersonCard> read(std::uint64_t userId);
+    // 同上，没读成也给空卡：只用来摆给她看，少摆几行不碍事
     PersonCard load(std::uint64_t userId);
-    // 当场建卡：还没有“初次记下”就由程序写上今天（来源号 0：程序给出的事实，不随对话回滚）；返回卡
+    // 当场建卡：还没有“初次记下”就由程序写上今天（来源号 0：程序给出的事实，不随对话回滚）；返回卡。
+    // 卡没读成时不写，免得把原来的日期盖成今天
     PersonCard ensure(std::uint64_t userId, std::time_t now);
     // 她写一个槽位：slot = wanted_name / my_name / name_for_me / note；note 用 index（1–5）指明哪一条，
     // 0 = 放进第一个空位；value 去首尾空白后为空 = 清掉。

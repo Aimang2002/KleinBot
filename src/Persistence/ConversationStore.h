@@ -13,7 +13,8 @@
 
 // SQLite 存储适配器：对话历史的落盘/读回/检索/删除。
 // 线程安全由调用方（UserSessionService 的 mutex_message）保证，本类不加锁。
-// db 打开失败时所有方法降级：写入 no-op、读取返回空，均记 LOG_ERROR。
+// 没打开、写不进、读不出都记 ERROR，不抛异常。返回 std::optional 的查询，空 = 不知道（库没打开或没读成），
+// 和“没有”是两回事；别的查询没读成时当作没有，调用方不会因此做错事
 class ConversationStore
 {
 public:
@@ -32,16 +33,16 @@ public:
     std::vector<TimestampedMessage> loadAll(uint64_t user_id);
 
     // 读回某用户 id >= startId 的历史，按 id 升序（冷启动加载入口）
-    std::vector<TimestampedMessage> loadFrom(uint64_t user_id, int64_t startId);
+    std::optional<std::vector<TimestampedMessage>> loadFrom(uint64_t user_id, int64_t startId);
 
     // 读取某用户上下文起点（#重置对话 轻重置的持久化边界），无记录返回 0
-    int64_t contextStartId(uint64_t user_id);
+    std::optional<int64_t> contextStartId(uint64_t user_id);
 
     // 设置/归零上下文起点；起点只影响 loadFrom，不删除任何历史行
     void setContextStartId(uint64_t user_id, int64_t startId);
 
     // 读取某用户持久化的人格（#设置人格 写入），无记录返回空串
-    std::string loadPersona(uint64_t user_id);
+    std::optional<std::string> loadPersona(uint64_t user_id);
 
     // 写入/覆盖人格；clearUser 与 #重置上下文 不触碰人格行
     void savePersona(uint64_t user_id, const std::string &prompt);
@@ -49,28 +50,28 @@ public:
     // 删除人格记录（#人格还原 回退到 soul.md 默认人格）
     void clearPersona(uint64_t user_id);
 
-    // 单关键词兼容接口，内部使用多查询检索，结果按 id 升序。
+    // 单关键词兼容接口，内部使用多查询检索，结果按 id 升序；没读成返回空列表
     std::vector<TimestampedMessage> search(uint64_t user_id, const std::string &keyword);
 
     // 下面两个查询都收 reach（ADR-049）：按每一行自己的来源判断，够不着的当它不存在，不占条数。
     // 多查询混合检索：拆分中文短语、去重并按文本相关性排序。
-    std::vector<TimestampedMessage> searchMany(uint64_t user_id,
-                                               const std::vector<std::string> &queries,
-                                               std::size_t limit,
-                                               int64_t excludeMessageId = 0,
-                                               const RecallReach &reach = {});
+    std::optional<std::vector<TimestampedMessage>> searchMany(uint64_t user_id,
+                                                              const std::vector<std::string> &queries,
+                                                              std::size_t limit,
+                                                              int64_t excludeMessageId = 0,
+                                                              const RecallReach &reach = {});
 
     std::vector<TimestampedMessage> loadByIdRange(uint64_t user_id, int64_t start_id,
                                                   int64_t end_id, int padding = 1,
                                                   const RecallReach &reach = {});
 
-    // 用过的最大行号，删掉的也算，所以只增不减；空库为 0
+    // 用过的最大行号，删掉的也算，所以只增不减；空库或没读成为 0
     int64_t latestId();
 
-    // 某用户在某个会话里最近一行的时间；没有这样的行、或 origin 为空时返回空
+    // 某用户在某个会话里最近一行的时间；没有这样的行、没读成、或 origin 为空时返回空
     std::optional<time_t> lastTimestamp(uint64_t user_id, const std::string &origin);
 
-    // 库里有没有这个人的话，不看上下文起点、不分在哪个会话里说的；库没打开或查询出错时为空 = 不知道
+    // 库里有没有这个人的话，不看上下文起点、不分在哪个会话里说的
     std::optional<bool> hasMessages(uint64_t user_id);
 
     // 删除某用户全部对话（配合 resetChat）

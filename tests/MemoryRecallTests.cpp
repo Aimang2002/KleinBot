@@ -184,7 +184,7 @@ TEST(MemoryStoreRecallTest, RanksRelevantMemoryAheadOfImportantWeakMatch)
     store.upsert(makeMemory(20, "technical.database", "technical",
                             "其他用户使用 SQLite", "SQLite 数据库", 1.0, 5, 6));
 
-    const auto results = store.search(10, {"Klein 项目使用什么数据库", "SQLite"}, 5);
+    const auto results = store.search(10, {"Klein 项目使用什么数据库", "SQLite"}, 5).value();
 
     ASSERT_EQ(results.size(), 2U);
     EXPECT_EQ(results.front().memory_key, "technical.database");
@@ -199,7 +199,7 @@ TEST(MemoryStoreRecallTest, RecallsChineseSynonymTermsWithoutFullPhraseMatch)
                             "用户近期存在入睡困难",
                             "失眠 睡不着 睡眠问题 作息", 0.6, 10, 11));
 
-    const auto results = store.search(10, {"我以前是不是提过作息问题"}, 5);
+    const auto results = store.search(10, {"我以前是不是提过作息问题"}, 5).value();
 
     ASSERT_EQ(results.size(), 1U);
     EXPECT_EQ(results.front().memory_key, "state.sleep");
@@ -215,7 +215,7 @@ TEST(ConversationStoreRecallTest, SearchesMultipleTermsDeduplicatesAndIsolatesUs
     store.append(20, "user", "我的作息也不好。", 1003);
 
     const auto results = store.searchMany(
-        10, {"以前提过的作息问题", "睡不着", "睡眠情况"}, 5);
+        10, {"以前提过的作息问题", "睡不着", "睡眠情况"}, 5).value();
 
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(results.front().role, "user");
@@ -238,7 +238,7 @@ TEST(MemoryStoreRecallTest, DeactivatedSourceMemoriesAreNotReturned)
                             "用户喜欢新游戏", "新游戏 游戏偏好", 0.5, 20, 21));
 
     store.deactivateBySourceFrom(10, 20);
-    const auto results = store.search(10, {"游戏偏好"}, 5);
+    const auto results = store.search(10, {"游戏偏好"}, 5).value();
 
     ASSERT_EQ(results.size(), 1U);
     EXPECT_EQ(results.front().memory_key, "preference.old");
@@ -253,13 +253,13 @@ TEST(StructuredFactStoreTest, SupportsCurrentEarliestPreviousAndTimelineQueries)
     store.upsert(makeStructuredMemory(10, "user:self.favorite_game", "星露谷物语", 30, 31));
 
     const auto current = store.searchFacts(
-        10, {{"user:self", "favorite_game", "current"}}, 10);
+        10, {{"user:self", "favorite_game", "current"}}, 10).value();
     const auto earliest = store.searchFacts(
-        10, {{"用户本人", "favorite_game", "earliest"}}, 10);
+        10, {{"用户本人", "favorite_game", "earliest"}}, 10).value();
     const auto previous = store.searchFacts(
-        10, {{"user:self", "favorite_game", "previous"}}, 10);
+        10, {{"user:self", "favorite_game", "previous"}}, 10).value();
     const auto timeline = store.searchFacts(
-        10, {{"user:self", "favorite_game", "timeline"}}, 10);
+        10, {{"user:self", "favorite_game", "timeline"}}, 10).value();
 
     ASSERT_EQ(current.size(), 1U);
     EXPECT_EQ(current.front().value_text, "星露谷物语");
@@ -283,9 +283,9 @@ TEST(StructuredFactStoreTest, RestoresPreviousVersionWhenRecentContextIsRemoved)
 
     store.deactivateBySourceFrom(10, 30);
     const auto current = store.searchFacts(
-        10, {{"user:self", "favorite_game", "current"}}, 10);
+        10, {{"user:self", "favorite_game", "current"}}, 10).value();
     const auto timeline = store.searchFacts(
-        10, {{"user:self", "favorite_game", "timeline"}}, 10);
+        10, {{"user:self", "favorite_game", "timeline"}}, 10).value();
 
     ASSERT_EQ(current.size(), 1U);
     EXPECT_EQ(current.front().value_text, "塞尔达传说");
@@ -305,9 +305,9 @@ TEST(StructuredFactStoreTest, ExplicitForgetRetractsAllVersions)
               MemoryWriteResult::Forgotten);
 
     EXPECT_TRUE(store.searchFacts(
-        10, {{"user:self", "favorite_game", "current"}}, 10).empty());
+        10, {{"user:self", "favorite_game", "current"}}, 10).value().empty());
     EXPECT_TRUE(store.searchFacts(
-        10, {{"user:self", "favorite_game", "timeline"}}, 10).empty());
+        10, {{"user:self", "favorite_game", "timeline"}}, 10).value().empty());
 }
 
 TEST(StructuredFactPlannerTest, PlansDirectCurrentFactQuestion)
@@ -720,7 +720,7 @@ TEST(MemoryServiceWorkerTest, ThrowingExtractionSkipsThatStepAndKeepsTheWorkerAl
     service.enqueueTurn(12, "明天去爬山", "注意安全", 3, 4);
     EXPECT_EQ(log.waitFor(3).size(), 3U) << "一批出过异常，下一批照常提取";
     service.shutdown();
-    EXPECT_EQ(backlog.list(MemoryService::kBacklogKind).size(), 1U) << "没补成的积压还在";
+    EXPECT_EQ(backlog.list(MemoryService::kBacklogKind).value().size(), 1U) << "没补成的积压还在";
 }
 
 // 模型答了但整份读不出（如 JSON 被截断）：再问一次还读不出就丢掉、不进学习积压（积压的总重试次数没有上限），后面的批次照常提取
@@ -754,7 +754,7 @@ TEST(MemoryServiceWorkerTest, UnreadableExtractionReplyIsDroppedWithoutEnteringT
     service.shutdown(); // 等手上这一批处理完
     EXPECT_EQ(log.waitFor(4).size(), 4U) << "每批至多问两次";
     ASSERT_TRUE(backlog.open());
-    EXPECT_TRUE(backlog.list(MemoryService::kBacklogKind).empty());
+    EXPECT_TRUE(backlog.list(MemoryService::kBacklogKind).value().empty());
 }
 
 // 以前存下的坏字节不该让这一轮请求作废

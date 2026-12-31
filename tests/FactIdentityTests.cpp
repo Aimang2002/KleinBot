@@ -195,7 +195,7 @@ struct LearningWorld
         withService([&](MemoryService &) { EXPECT_TRUE(waitUntil([&] { return calls > before; })); });
     }
 
-    std::vector<LearningBacklogEntry> stored() { return backlog.list(MemoryService::kBacklogKind); }
+    std::vector<LearningBacklogEntry> stored() { return backlog.list(MemoryService::kBacklogKind).value(); }
     Lines memories()
     {
         return runSql(dbPath, "SELECT canonical_text FROM memories WHERE active=1 ORDER BY id;");
@@ -466,6 +466,37 @@ TEST(FactOrderTest, WithdrawnBacklogThatCouldNotBeDeletedIsNeverReplayed)
     EXPECT_TRUE(world.facts().empty());
 }
 
+// 撤回时积压没读出来：分不出哪条含有那句话，重发之前再核对；没被撤回的、撤回之后才说的照常补
+TEST(FactOrderTest, BacklogThatCouldNotBeReadIsCheckedBeforeItIsReplayed)
+{
+    LearningWorld world;
+    world.say("我养了一只猫", serviceDown());
+    world.say("我住在甲城", serviceDown());
+    std::mutex mutex;
+    std::string replayed;
+    world.answer = [&](const std::string &prompt)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        replayed += prompt;
+        return answerWith("");
+    };
+    world.withService([&](MemoryService &service)
+    {
+        runSql(world.dbPath, "ALTER TABLE learning_backlog RENAME TO learning_backlog_real;");
+        service.removeBySourceFrom(kUser, 3); // 第二轮是第 3、4 行
+        runSql(world.dbPath, "ALTER TABLE learning_backlog_real RENAME TO learning_backlog;");
+        ASSERT_EQ(world.stored().size(), 2U);
+        ASSERT_TRUE(world.conversations.removeFrom(kUser, 3));
+        world.backlog.store(MemoryService::kBacklogKind, kUser, "系统", "后来说的",
+                            R"({"source_start_id":5,"source_end_id":6})");
+        world.now += LearningBacklogRules::kRetryIntervalSeconds;
+        EXPECT_TRUE(waitUntil([&] { return world.stored().empty(); }));
+    });
+    EXPECT_TRUE(contains(replayed, "我养了一只猫"));
+    EXPECT_TRUE(contains(replayed, "后来说的"));
+    EXPECT_FALSE(contains(replayed, "我住在甲城"));
+}
+
 // 正在提取的那一批参考了刚被撤回的记忆：结果作废、重新提取，免得模型把它又写进来
 TEST(FactOrderTest, ExtractionThatWasShownAWithdrawnMemoryStartsOver)
 {
@@ -564,7 +595,8 @@ struct StoreWorld
     Lines timeline(const std::string &predicate)
     {
         Lines values;
-        for (const StructuredFactResult &fact : store.searchFacts(kUser, {{"user:self", predicate, "timeline"}}, 10))
+        const auto facts = store.searchFacts(kUser, {{"user:self", predicate, "timeline"}}, 10).value();
+        for (const StructuredFactResult &fact : facts)
             values.push_back(fact.value_text);
         return values;
     }
@@ -713,7 +745,7 @@ TEST(FactIdentityTest, ExtractionCannotReachCardSlotsByAnyName)
     ASSERT_TRUE(world.store.setCardSlot(kUser, "card.note1", "爱钓鱼", "备注：爱钓鱼", 1));
     for (const std::string name : {"user:self · card.note1", "user:self.card.note1", "card.note1"})
         EXPECT_EQ(world.store.forget(openText(name, "", 5)), MemoryWriteResult::NotFound) << name;
-    EXPECT_EQ(world.store.cardSlots(kUser).size(), 1U);
+    EXPECT_EQ(world.store.cardSlots(kUser).value().size(), 1U);
 }
 
 // ---------- 记忆库：先后与墓碑 ----------
@@ -848,12 +880,12 @@ TEST(ForgottenFactTest, SlotsWrittenOnTheSpotIgnoreOrder)
     StoreWorld world;
     ASSERT_TRUE(world.store.setCardSlot(kUser, "card.note1", "爱钓鱼", "备注：爱钓鱼", 100));
     ASSERT_TRUE(world.store.setCardSlot(kUser, "card.note1", "爱下棋", "备注：爱下棋", 0));
-    ASSERT_EQ(world.store.cardSlots(kUser).size(), 1U);
-    EXPECT_EQ(world.store.cardSlots(kUser)[0].value, "爱下棋");
+    ASSERT_EQ(world.store.cardSlots(kUser).value().size(), 1U);
+    EXPECT_EQ(world.store.cardSlots(kUser).value()[0].value, "爱下棋");
     ASSERT_TRUE(world.store.setCardSlot(kUser, "card.note1", "", "", 100));
-    EXPECT_TRUE(world.store.cardSlots(kUser).empty());
+    EXPECT_TRUE(world.store.cardSlots(kUser).value().empty());
     ASSERT_TRUE(world.store.setCardSlot(kUser, "card.note1", "爱爬山", "备注：爱爬山", 5, kHere, false));
-    EXPECT_EQ(world.store.cardSlots(kUser)[0].value, "爱爬山");
+    EXPECT_EQ(world.store.cardSlots(kUser).value()[0].value, "爱爬山");
 }
 
 // 清除之后是干净的：墓碑一起删，更早的行号也写得进去

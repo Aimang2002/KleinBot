@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
-#include <stdexcept>
 #include <utility>
 
 namespace
@@ -17,26 +16,10 @@ namespace
 constexpr std::size_t kMaxMessagesPerGroup = 300;
 constexpr std::int64_t kTtlSeconds = 24 * 60 * 60;
 
-void deleteBeforeSeq(sqlite3 *db, std::uint64_t groupId, std::int64_t seq)
-{
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db,
-                           "DELETE FROM group_messages WHERE group_id=?1 AND seq<?2;",
-                           -1, &statement, nullptr) == SQLITE_OK)
-    {
-        sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(groupId));
-        sqlite3_bind_int64(statement, 2, seq);
-        sqlite3_step(statement);
-        sqlite3_finalize(statement);
-    }
-}
-
-// 只看磁盘上的时间，不管内存里有没有这一行
+// 只看磁盘上的时间，不管内存里有没有这一行；没删成抛 SqliteError
 void deleteBefore(sqlite3 *db, std::int64_t horizon)
 {
-    const std::string sql = "DELETE FROM group_messages WHERE ts<" + std::to_string(horizon) + ";";
-    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK)
-        throw std::runtime_error("过期的群消息没删成：" + std::string(sqlite3_errmsg(db)));
+    executeSql(db, "DELETE FROM group_messages WHERE ts<" + std::to_string(horizon) + ";");
 }
 
 bool hasGroupMessages(sqlite3 *db)
@@ -89,40 +72,44 @@ GroupContextStore::GroupContextStore(const std::string &dbPath)
         return;
 
     // 冷启动重建镜像：按 seq 升序读回全部存活行，nextSeq 接续
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db,
-                           "SELECT seq, group_id, user_id, nickname, text, ts,"
-                           " mentions_bot, is_self, message_id, reply_to_message_id"
-                           " FROM group_messages ORDER BY seq;",
-                           -1, &statement, nullptr) == SQLITE_OK)
+    std::map<std::uint64_t, std::deque<GroupMessageRecord>> stored;
+    std::int64_t latest = 0;
+    writesMessages = readWhole("读回群内容", [&]
     {
-        while (sqlite3_step(statement) == SQLITE_ROW)
+        SqliteStatement rows(db, "SELECT seq, group_id, user_id, nickname, text, ts,"
+                                 " mentions_bot, is_self, message_id, reply_to_message_id"
+                                 " FROM group_messages ORDER BY seq;");
+        while (rows.next())
         {
             GroupMessageRecord record;
-            record.seq = sqlite3_column_int64(statement, 0);
-            record.groupId = static_cast<std::uint64_t>(sqlite3_column_int64(statement, 1));
-            record.userId = static_cast<std::uint64_t>(sqlite3_column_int64(statement, 2));
-            record.nickname = reinterpret_cast<const char *>(sqlite3_column_text(statement, 3));
-            record.text = reinterpret_cast<const char *>(sqlite3_column_text(statement, 4));
-            record.timestamp = sqlite3_column_int64(statement, 5);
-            record.mentionsBot = sqlite3_column_int64(statement, 6) != 0;
-            record.isSelf = sqlite3_column_int64(statement, 7) != 0;
-            record.messageId = reinterpret_cast<const char *>(sqlite3_column_text(statement, 8));
-            record.replyToMessageId = reinterpret_cast<const char *>(sqlite3_column_text(statement, 9));
-            mirrors[record.groupId].push_back(std::move(record));
-            nextSeq = std::max(nextSeq, record.seq + 1);
+            record.seq = rows.integer(0);
+            record.groupId = static_cast<std::uint64_t>(rows.integer(1));
+            record.userId = static_cast<std::uint64_t>(rows.integer(2));
+            record.nickname = rows.text(3);
+            record.text = rows.text(4);
+            record.timestamp = rows.integer(5);
+            record.mentionsBot = rows.integer(6) != 0;
+            record.isSelf = rows.integer(7) != 0;
+            record.messageId = rows.text(8);
+            record.replyToMessageId = rows.text(9);
+            latest = std::max(latest, record.seq);
+            stored[record.groupId].push_back(std::move(record));
         }
-        sqlite3_finalize(statement);
-        LOG_INFO("群内容库镜像重建：群 " + std::to_string(mirrors.size()) + " 个");
+    });
+    if (!writesMessages)
+    {
+        LOG_ERROR("群内容没读回来，这次运行收到的只存内存（重启即失）");
+        return;
     }
+    mirrors = std::move(stored);
+    nextSeq = latest + 1;
+    LOG_INFO("群内容库镜像重建：群 " + std::to_string(mirrors.size()) + " 个");
 }
 
 std::int64_t GroupContextStore::append(const GroupMessageRecord &record)
 {
     std::int64_t seq = 0;
-    bool overflowed = false;
-    std::uint64_t evictedGroup = 0;
-    std::int64_t evictedSeq = 0;
+    std::int64_t evictedSeq = 0; // 0 = 没有淘汰
     {
         std::lock_guard<std::mutex> lock(mutex);
         seq = nextSeq++;
@@ -131,41 +118,31 @@ std::int64_t GroupContextStore::append(const GroupMessageRecord &record)
         mirror.back().seq = seq;
         if (mirror.size() > kMaxMessagesPerGroup)
         {
-            evictedGroup = record.groupId;
             evictedSeq = mirror.front().seq;
             mirror.pop_front();
-            overflowed = true;
         }
     }
 
     // 落库与淘汰在锁外：SQLite IO 不阻塞观察路径
-    if (db != nullptr)
+    if (!writesMessages)
+        return seq;
+    writeTogether(db, "群内容写入", [&]
     {
-        sqlite3_stmt *statement = nullptr;
-        if (sqlite3_prepare_v2(db,
-                               "INSERT INTO group_messages"
-                               " (seq, group_id, user_id, nickname, text, ts,"
-                               "  mentions_bot, is_self, message_id, reply_to_message_id)"
-                               " VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10);",
-                               -1, &statement, nullptr) == SQLITE_OK)
+        SqliteStatement message(db, "INSERT INTO group_messages"
+                                    " (seq, group_id, user_id, nickname, text, ts,"
+                                    "  mentions_bot, is_self, message_id, reply_to_message_id)"
+                                    " VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10);");
+        message.bind(seq, record.groupId, record.userId, record.nickname, record.text, record.timestamp,
+                     record.mentionsBot, record.isSelf, record.messageId, record.replyToMessageId);
+        message.run();
+    });
+    if (evictedSeq != 0)
+        writeTogether(db, "淘汰超出条数的群内容", [&]
         {
-            sqlite3_bind_int64(statement, 1, seq);
-            sqlite3_bind_int64(statement, 2, static_cast<sqlite3_int64>(record.groupId));
-            sqlite3_bind_int64(statement, 3, static_cast<sqlite3_int64>(record.userId));
-            sqlite3_bind_text(statement, 4, record.nickname.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(statement, 5, record.text.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(statement, 6, record.timestamp);
-            sqlite3_bind_int64(statement, 7, record.mentionsBot ? 1 : 0);
-            sqlite3_bind_int64(statement, 8, record.isSelf ? 1 : 0);
-            sqlite3_bind_text(statement, 9, record.messageId.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(statement, 10, record.replyToMessageId.c_str(), -1, SQLITE_TRANSIENT);
-            if (sqlite3_step(statement) != SQLITE_DONE)
-                LOG_ERROR("群内容写入失败：" + std::string(sqlite3_errmsg(db)));
-            sqlite3_finalize(statement);
-        }
-        if (overflowed)
-            deleteBeforeSeq(db, evictedGroup, evictedSeq);
-    }
+            SqliteStatement(db, "DELETE FROM group_messages WHERE group_id=?1 AND seq<?2;")
+                .bind(record.groupId, evictedSeq)
+                .run();
+        });
     return seq;
 }
 
@@ -197,20 +174,9 @@ bool GroupContextStore::backfillMessageId(const std::string &correlationId,
     if (seq == 0)
         return false;
 
-    if (db != nullptr)
-    {
-        sqlite3_stmt *statement = nullptr;
-        if (sqlite3_prepare_v2(db,
-                               "UPDATE group_messages SET message_id=?1 WHERE seq=?2;",
-                               -1, &statement, nullptr) == SQLITE_OK)
-        {
-            sqlite3_bind_text(statement, 1, messageId.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(statement, 2, seq);
-            if (sqlite3_step(statement) != SQLITE_DONE)
-                LOG_ERROR("群自消息 message_id 回填失败：" + std::string(sqlite3_errmsg(db)));
-            sqlite3_finalize(statement);
-        }
-    }
+    if (writesMessages)
+        writeTogether(db, "回填群自消息的 message_id", [&]
+        { SqliteStatement(db, "UPDATE group_messages SET message_id=?1 WHERE seq=?2;").bind(messageId, seq).run(); });
     return true;
 }
 
@@ -245,19 +211,9 @@ bool GroupContextStore::updateText(std::uint64_t groupId, std::int64_t seq,
     }
 
     // 落库在锁外（与 append 同一做法）
-    if (db != nullptr)
-    {
-        sqlite3_stmt *statement = nullptr;
-        if (sqlite3_prepare_v2(db, "UPDATE group_messages SET text=?1 WHERE seq=?2;", -1,
-                               &statement, nullptr) == SQLITE_OK)
-        {
-            sqlite3_bind_text(statement, 1, text.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(statement, 2, seq);
-            if (sqlite3_step(statement) != SQLITE_DONE)
-                LOG_ERROR("群消息文本改写失败：" + std::string(sqlite3_errmsg(db)));
-            sqlite3_finalize(statement);
-        }
-    }
+    if (writesMessages)
+        writeTogether(db, "改写群消息文本", [&]
+        { SqliteStatement(db, "UPDATE group_messages SET text=?1 WHERE seq=?2;").bind(text, seq).run(); });
     return true;
 }
 
@@ -313,32 +269,30 @@ std::int64_t GroupContextStore::latestSeq() const
     return nextSeq - 1;
 }
 
-std::map<std::uint64_t, EngagementColdRow> GroupContextStore::loadEngagementCold() const
+std::optional<std::map<std::uint64_t, EngagementColdRow>> GroupContextStore::loadEngagementCold() const
 {
-    std::map<std::uint64_t, EngagementColdRow> result;
     if (db == nullptr)
-        return result;
+        return std::nullopt;
     std::lock_guard<std::mutex> lock(mutex);
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db,
-                           "SELECT group_id, hourly_ema, armed_ts, day_anchor,"
-                           " cold_today, cooldown_until FROM engagement_cold;",
-                           -1, &statement, nullptr) != SQLITE_OK)
-        return result;
-    while (sqlite3_step(statement) == SQLITE_ROW)
+    std::map<std::uint64_t, EngagementColdRow> stored;
+    const bool read = readWhole("读冷启动状态", [&]
     {
-        EngagementColdRow row;
-        const std::uint64_t groupId =
-            static_cast<std::uint64_t>(sqlite3_column_int64(statement, 0));
-        row.hourlyEma = sqlite3_column_double(statement, 1);
-        row.armedTs = sqlite3_column_int64(statement, 2);
-        row.dayAnchor = sqlite3_column_int64(statement, 3);
-        row.coldToday = sqlite3_column_int(statement, 4);
-        row.cooldownUntil = sqlite3_column_int64(statement, 5);
-        result[groupId] = row;
-    }
-    sqlite3_finalize(statement);
-    return result;
+        SqliteStatement rows(db, "SELECT group_id, hourly_ema, armed_ts, day_anchor,"
+                                 " cold_today, cooldown_until FROM engagement_cold;");
+        while (rows.next())
+        {
+            EngagementColdRow row;
+            row.hourlyEma = rows.real(1);
+            row.armedTs = rows.integer(2);
+            row.dayAnchor = rows.integer(3);
+            row.coldToday = static_cast<int>(rows.integer(4));
+            row.cooldownUntil = rows.integer(5);
+            stored[static_cast<std::uint64_t>(rows.integer(0))] = row;
+        }
+    });
+    if (!read)
+        return std::nullopt;
+    return stored;
 }
 
 void GroupContextStore::saveEngagementCold(std::uint64_t groupId,
@@ -347,26 +301,14 @@ void GroupContextStore::saveEngagementCold(std::uint64_t groupId,
     if (db == nullptr)
         return;
     std::lock_guard<std::mutex> lock(mutex);
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db,
-                           "INSERT INTO engagement_cold(group_id, hourly_ema, armed_ts,"
-                           " day_anchor, cold_today, cooldown_until)"
-                           " VALUES(?1, ?2, ?3, ?4, ?5, ?6)"
-                           " ON CONFLICT(group_id) DO UPDATE SET"
-                           " hourly_ema=?2, armed_ts=?3, day_anchor=?4,"
-                           " cold_today=?5, cooldown_until=?6;",
-                           -1, &statement, nullptr) != SQLITE_OK)
+    writeTogether(db, "冷启动状态落库", [&]
     {
-        LOG_ERROR("冷启动状态落库失败（prepare）");
-        return;
-    }
-    sqlite3_bind_int64(statement, 1, static_cast<std::int64_t>(groupId));
-    sqlite3_bind_double(statement, 2, row.hourlyEma);
-    sqlite3_bind_int64(statement, 3, row.armedTs);
-    sqlite3_bind_int64(statement, 4, row.dayAnchor);
-    sqlite3_bind_int(statement, 5, row.coldToday);
-    sqlite3_bind_int64(statement, 6, row.cooldownUntil);
-    if (sqlite3_step(statement) != SQLITE_DONE)
-        LOG_ERROR("冷启动状态落库失败（step）");
-    sqlite3_finalize(statement);
+        SqliteStatement cold(db, "INSERT INTO engagement_cold(group_id, hourly_ema, armed_ts,"
+                                 " day_anchor, cold_today, cooldown_until)"
+                                 " VALUES(?1, ?2, ?3, ?4, ?5, ?6)"
+                                 " ON CONFLICT(group_id) DO UPDATE SET"
+                                 " hourly_ema=?2, armed_ts=?3, day_anchor=?4,"
+                                 " cold_today=?5, cooldown_until=?6;");
+        cold.bind(groupId, row.hourlyEma, row.armedTs, row.dayAnchor, row.coldToday, row.cooldownUntil).run();
+    });
 }

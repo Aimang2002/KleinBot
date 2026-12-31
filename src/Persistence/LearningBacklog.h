@@ -64,7 +64,7 @@ public:
     bool done(std::int64_t id);
     // 换掉这条的上下文（模型已经回了、结果没写进去时，把回答一起存下，下次不用再问）；没写成返回 false
     bool updateContext(std::int64_t id, const std::string &contextJson);
-    // 重发又没成：次数加一，还在 3 次重试以内排 10 分钟后，用完等模型恢复。返回这条现在的样子（已不在时 id 为 0）
+    // 重发又没成：次数加一，还在 3 次重试以内排 10 分钟后，用完等模型恢复。返回这条现在的样子（已不在、或没记上时 id 为 0）
     LearningBacklogEntry failedAgain(std::int64_t id);
     // 模型恢复了（任何一次学习调用成功）：还没到点的、等恢复的全部马上到点，次数从头算。返回重新排上的条数
     std::size_t recovered();
@@ -72,8 +72,8 @@ public:
     std::size_t expire();
     // #重置上下文、忘掉一个群：这个属主这一种的积压全删。返回删掉的条数（0 = 本来就没有）；没删成返回空
     std::optional<std::size_t> clearOwner(const std::string &kind, std::uint64_t owner);
-    // 这一种的全部积压（按编号；排查与测试用）
-    std::vector<LearningBacklogEntry> list(const std::string &kind);
+    // 这一种的全部积压（按编号）；没读成返回空，和“一条都没有”不同：撤回时据此知道还有没有要删的
+    std::optional<std::vector<LearningBacklogEntry>> list(const std::string &kind);
 
 private:
     std::int64_t now() const;

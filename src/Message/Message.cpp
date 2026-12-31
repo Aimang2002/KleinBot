@@ -164,7 +164,11 @@ bool Message::isFirstTalk(const InboundMessage &data) const
 	if (fromManager || userSession.hasTalkedBefore(data.user_id))
 		return false;
 	// 会话拆分打开后，群里的来往不写进 TA 的会话，要另找依据：TA 在群里 @ 她时建过卡
-	return !(splitConversations && personCards != nullptr && !personCards->load(data.user_id).firstSeen.empty());
+	if (!splitConversations || personCards == nullptr)
+		return true;
+	// 卡没读成就不知道，当聊过：对熟人说“初次见面”比少一句招呼更糟
+	const std::optional<PersonCard> card = personCards->read(data.user_id);
+	return card && card->firstSeen.empty();
 }
 
 std::string Message::privateChatFact(const InboundMessage &data) const

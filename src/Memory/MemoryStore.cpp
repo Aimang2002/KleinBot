@@ -144,12 +144,26 @@ void createTables(sqlite3 *db)
     addOriginColumns(db);
 }
 
-// 够不着实体的来源时，事实只剩 subject_key 可说，和没有实体行时一样
-void dropEntityNames(StructuredFactResult &fact)
+// 一项事实。查当前值与查历史的前 13 列相同，依次是主体（标识、类型、名字、别名）、谓词、值、类型、
+// 两段文字、重要性、把握、来源起止。namesVisible 为假 = 够不着实体的来源，只剩 subject_key 可说，和没有实体行时一样
+StructuredFactResult readFact(const SqliteStatement &row, uint64_t user_id, bool namesVisible)
 {
-    fact.subject_type.clear();
-    fact.subject_name = fact.subject_key;
-    fact.subject_aliases.clear();
+    StructuredFactResult fact;
+    fact.user_id = user_id;
+    fact.subject_key = row.text(0);
+    fact.subject_type = namesVisible ? row.text(1) : std::string();
+    fact.subject_name = namesVisible ? row.text(2) : fact.subject_key;
+    fact.subject_aliases = namesVisible ? row.text(3) : std::string();
+    fact.predicate = row.text(4);
+    fact.value_text = row.text(5);
+    fact.memory_type = row.text(6);
+    fact.canonical_text = row.text(7);
+    fact.search_text = row.text(8);
+    fact.importance = row.real(9);
+    fact.confidence = row.real(10);
+    fact.source_start_id = row.integer(11);
+    fact.source_end_id = row.integer(12);
+    return fact;
 }
 }
 
@@ -167,44 +181,37 @@ bool MemoryStore::isOpen() const
 std::vector<SourceSpan> MemoryStore::spansAcross(uint64_t user_id, int64_t firstSourceId)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    std::vector<SourceSpan> spans;
     if (db == nullptr || firstSourceId <= 0)
-        return spans;
+        return {};
     const std::string across =
         " WHERE user_id=?1 AND source_start_id<?2 AND source_end_id>=?2 AND has_source_rows=1 AND ";
     const std::string columns = "SELECT source_start_id, source_end_id, origin FROM ";
-    // 历史也要看：一批写下的事实可能已经被别的批取代，只剩历史里的一版；也可能只留下一块墓碑
-    const std::string sql = columns + "memories" + across + "active=1 UNION " + columns + "memory_current_facts" +
-                            across + "active=1 UNION " + columns + "memory_fact_history" + across +
-                            "(status IN ('active','superseded') OR " + fact_history::kTombstone + ");";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    std::vector<SourceSpan> spans;
+    const bool read = readWhole("查跨过撤回点的记忆", [&]
     {
-        LOG_ERROR("查跨过撤回点的记忆 prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return spans;
-    }
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(firstSourceId));
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-        spans.push_back({static_cast<int64_t>(sqlite3_column_int64(stmt, 0)),
-                         static_cast<int64_t>(sqlite3_column_int64(stmt, 1)),
-                         reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))});
-    sqlite3_finalize(stmt);
+        // 历史也要看：一批写下的事实可能已经被别的批取代，只剩历史里的一版；也可能只留下一块墓碑
+        SqliteStatement rows(db, columns + "memories" + across + "active=1 UNION " + columns + "memory_current_facts" +
+                                     across + "active=1 UNION " + columns + "memory_fact_history" + across +
+                                     "(status IN ('active','superseded') OR " + fact_history::kTombstone + ");");
+        rows.bind(user_id, firstSourceId);
+        while (rows.next())
+            spans.push_back({rows.integer(0), rows.integer(1), rows.text(2)});
+    });
+    if (!read)
+        return {};
     return spans;
 }
 
-std::vector<MemoryItem> MemoryStore::search(uint64_t user_id,
-                                            const std::vector<std::string> &queries,
-                                            std::size_t limit, const RecallReach &reach)
+std::optional<std::vector<MemoryItem>> MemoryStore::search(uint64_t user_id,
+                                                           const std::vector<std::string> &queries,
+                                                           std::size_t limit, const RecallReach &reach)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    std::unordered_map<int64_t, MemoryItem> uniqueItems;
-    if (db == nullptr || queries.empty() || limit == 0)
-        return {};
-
+    if (db == nullptr)
+        return std::nullopt;
     const RecallQueryPlan plan = buildRecallQueryPlan(queries);
-    if (plan.terms.empty())
-        return {};
+    if (plan.terms.empty() || limit == 0)
+        return std::vector<MemoryItem>{};
 
     const char *sql =
         "SELECT id, memory_key, memory_type, canonical_text, search_text, importance, confidence,"
@@ -213,48 +220,46 @@ std::vector<MemoryItem> MemoryStore::search(uint64_t user_id,
         "AND (canonical_text LIKE ? ESCAPE '\\' OR search_text LIKE ? ESCAPE '\\') "
         "ORDER BY updated_at DESC;";
 
+    std::unordered_map<int64_t, MemoryItem> uniqueItems;
     const std::size_t candidateLimit = std::max<std::size_t>(32, limit * 8);
-    for (const auto &term : plan.terms)
+    const bool read = readWhole("搜长期记忆", [&]
     {
-        sqlite3_stmt *stmt = nullptr;
-        if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        for (const auto &term : plan.terms)
         {
-            LOG_ERROR("长期记忆 search prepare 失败：" + std::string(sqlite3_errmsg(db)));
-            break;
+            const std::string pattern = "%" + escapeLikePattern(term.text) + "%";
+            SqliteStatement rows(db, sql);
+            rows.bind(user_id, pattern, pattern);
+            // 边读边数，不写成 SQL 的 LIMIT：够不着的不能占名额
+            std::size_t visibleRows = 0;
+            while (visibleRows < candidateLimit && rows.next())
+            {
+                MemoryItem item;
+                item.origin = rows.text(11);
+                if (!reach.canSee(item.origin))
+                    continue;
+                ++visibleRows;
+                item.id = rows.integer(0);
+                item.user_id = user_id;
+                item.memory_key = rows.text(1);
+                item.memory_type = rows.text(2);
+                item.canonical_text = rows.text(3);
+                item.search_text = rows.text(4);
+                item.importance = rows.real(5);
+                item.confidence = rows.real(6);
+                item.source_start_id = rows.integer(7);
+                item.source_end_id = rows.integer(8);
+                item.created_at = rows.integer(9);
+                item.updated_at = rows.integer(10);
+                item.has_source_rows = rows.integer(12) != 0;
+                item.relevance = scoreRecallText(
+                    plan, item.canonical_text + " " + item.search_text) +
+                    item.importance * 2.0 + item.confidence;
+                uniqueItems[item.id] = std::move(item);
+            }
         }
-        const std::string pattern = "%" + escapeLikePattern(term.text) + "%";
-        sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-        sqlite3_bind_text(stmt, 2, pattern.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 3, pattern.c_str(), -1, SQLITE_TRANSIENT);
-        // 边读边数，不写成 SQL 的 LIMIT：够不着的不能占名额
-        std::size_t visibleRows = 0;
-        while (visibleRows < candidateLimit && sqlite3_step(stmt) == SQLITE_ROW)
-        {
-            MemoryItem item;
-            item.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 11));
-            if (!reach.canSee(item.origin))
-                continue;
-            ++visibleRows;
-            item.id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
-            item.user_id = user_id;
-            item.memory_key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-            item.memory_type = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-            item.canonical_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
-            item.search_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
-            item.importance = sqlite3_column_double(stmt, 5);
-            item.confidence = sqlite3_column_double(stmt, 6);
-            item.source_start_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 7));
-            item.source_end_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 8));
-            item.created_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 9));
-            item.updated_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 10));
-            item.has_source_rows = sqlite3_column_int(stmt, 12) != 0;
-            item.relevance = scoreRecallText(
-                plan, item.canonical_text + " " + item.search_text) +
-                item.importance * 2.0 + item.confidence;
-            uniqueItems[item.id] = std::move(item);
-        }
-        sqlite3_finalize(stmt);
-    }
+    });
+    if (!read)
+        return std::nullopt;
 
     std::vector<MemoryItem> result;
     result.reserve(uniqueItems.size());
@@ -270,15 +275,17 @@ std::vector<MemoryItem> MemoryStore::search(uint64_t user_id,
     return result;
 }
 
-std::vector<StructuredFactResult> MemoryStore::searchFacts(
+std::optional<std::vector<StructuredFactResult>> MemoryStore::searchFacts(
     uint64_t user_id, const std::vector<StructuredFactQuery> &queries, std::size_t limit,
     const RecallReach &reach)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    if (db == nullptr || queries.empty() || limit == 0)
-        return {};
-
+    if (db == nullptr)
+        return std::nullopt;
     std::vector<StructuredFactResult> results;
+    if (limit == 0)
+        return results;
+
     std::set<std::string> uniqueResults;
     for (const auto &query : queries)
     {
@@ -322,41 +329,27 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 "ON e.user_id=f.user_id AND e.entity_key=f.subject_key "
                 // 没有给召回看的那一句：程序自己用的记号，不出现
                 "WHERE f.user_id=? AND f.active=1 AND f.canonical_text<>'';";
-            sqlite3_stmt *stmt = nullptr;
-            if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-                continue;
-            sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-            while (sqlite3_step(stmt) == SQLITE_ROW)
+            const bool read = readWhole("查现在的事实", [&]
             {
-                StructuredFactResult fact;
-                fact.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 14));
-                if (!reach.canSee(fact.origin))
-                    continue;
-                fact.user_id = user_id;
-                fact.subject_key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-                fact.subject_type = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-                fact.subject_name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-                fact.subject_aliases = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
-                if (!reach.canSee(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 16))))
-                    dropEntityNames(fact);
-                fact.predicate = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
-                fact.value_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 5));
-                fact.memory_type = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
-                fact.canonical_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 7));
-                fact.search_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 8));
-                fact.importance = sqlite3_column_double(stmt, 9);
-                fact.confidence = sqlite3_column_double(stmt, 10);
-                fact.source_start_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 11));
-                fact.source_end_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 12));
-                fact.has_source_rows = sqlite3_column_int(stmt, 15) != 0;
-                fact.valid_from_source_id = fact.source_start_id;
-                fact.status = "active";
-                fact.temporal = temporal;
-                fact.relevance = relevanceFor(fact);
-                if (fact.relevance > 0.0)
-                    candidates.push_back(std::move(fact));
-            }
-            sqlite3_finalize(stmt);
+                SqliteStatement rows(db, sql);
+                rows.bind(user_id);
+                while (rows.next())
+                {
+                    if (!reach.canSee(rows.text(14)))
+                        continue;
+                    StructuredFactResult fact = readFact(rows, user_id, reach.canSee(rows.text(16)));
+                    fact.origin = rows.text(14);
+                    fact.has_source_rows = rows.integer(15) != 0;
+                    fact.valid_from_source_id = fact.source_start_id;
+                    fact.status = "active";
+                    fact.temporal = temporal;
+                    fact.relevance = relevanceFor(fact);
+                    if (fact.relevance > 0.0)
+                        candidates.push_back(std::move(fact));
+                }
+            });
+            if (!read)
+                return std::nullopt;
         }
         else
         {
@@ -372,42 +365,28 @@ std::vector<StructuredFactResult> MemoryStore::searchFacts(
                 "WHERE h.user_id=? AND h.status NOT IN ('removed','retracted') AND h.canonical_text<>'' "
                 // 借来的行号会相同，相同时先写的在前
                 "ORDER BY h.valid_from_source_id ASC, h.subject_key, h.predicate, h.id;";
-            sqlite3_stmt *stmt = nullptr;
-            if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-                continue;
-            sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-            while (sqlite3_step(stmt) == SQLITE_ROW)
+            const bool read = readWhole("查事实的历史", [&]
             {
-                StructuredFactResult fact;
-                fact.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 16));
-                if (!reach.canSee(fact.origin))
-                    continue;
-                fact.user_id = user_id;
-                fact.subject_key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-                fact.subject_type = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-                fact.subject_name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-                fact.subject_aliases = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
-                if (!reach.canSee(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 18))))
-                    dropEntityNames(fact);
-                fact.predicate = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
-                fact.value_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 5));
-                fact.memory_type = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
-                fact.canonical_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 7));
-                fact.search_text = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 8));
-                fact.importance = sqlite3_column_double(stmt, 9);
-                fact.confidence = sqlite3_column_double(stmt, 10);
-                fact.source_start_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 11));
-                fact.source_end_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 12));
-                fact.valid_from_source_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 13));
-                fact.valid_to_source_id = static_cast<int64_t>(sqlite3_column_int64(stmt, 14));
-                fact.status = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 15));
-                fact.has_source_rows = sqlite3_column_int(stmt, 17) != 0;
-                fact.temporal = temporal;
-                fact.relevance = relevanceFor(fact);
-                if (fact.relevance > 0.0)
-                    candidates.push_back(std::move(fact));
-            }
-            sqlite3_finalize(stmt);
+                SqliteStatement rows(db, sql);
+                rows.bind(user_id);
+                while (rows.next())
+                {
+                    if (!reach.canSee(rows.text(16)))
+                        continue;
+                    StructuredFactResult fact = readFact(rows, user_id, reach.canSee(rows.text(18)));
+                    fact.origin = rows.text(16);
+                    fact.has_source_rows = rows.integer(17) != 0;
+                    fact.valid_from_source_id = rows.integer(13);
+                    fact.valid_to_source_id = rows.integer(14);
+                    fact.status = rows.text(15);
+                    fact.temporal = temporal;
+                    fact.relevance = relevanceFor(fact);
+                    if (fact.relevance > 0.0)
+                        candidates.push_back(std::move(fact));
+                }
+            });
+            if (!read)
+                return std::nullopt;
 
             std::unordered_map<std::string, std::vector<StructuredFactResult>> grouped;
             for (auto &candidate : candidates)
@@ -474,53 +453,52 @@ std::vector<StructuredFactQuery> MemoryStore::planFactQueries(
         "FROM memory_current_facts f LEFT JOIN memory_entities e "
         "ON e.user_id=f.user_id AND e.entity_key=f.subject_key "
         "WHERE f.user_id=? AND f.active=1 AND f.canonical_text<>'';";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-        return {};
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-
     std::vector<Candidate> candidates;
-    while (sqlite3_step(stmt) == SQLITE_ROW)
+    const bool read = readWhole("查这句话问的是哪项事实", [&]
     {
-        if (!reach.canSee(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6))))
-            continue;
-        const bool namesVisible = reach.canSee(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 7)));
-        const std::string subjectKey = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-        const std::string predicate = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-        const std::string canonicalText = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-        const std::string searchText = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
-        const std::string subjectName =
-            namesVisible ? reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4)) : subjectKey;
-        const std::string aliases =
-            namesVisible ? reinterpret_cast<const char *>(sqlite3_column_text(stmt, 5)) : "";
+        SqliteStatement rows(db, sql);
+        rows.bind(user_id);
+        while (rows.next())
+        {
+            if (!reach.canSee(rows.text(6)))
+                continue;
+            const bool namesVisible = reach.canSee(rows.text(7));
+            const std::string subjectKey = rows.text(0);
+            const std::string predicate = rows.text(1);
+            const std::string canonicalText = rows.text(2);
+            const std::string searchText = rows.text(3);
+            const std::string subjectName = namesVisible ? rows.text(4) : subjectKey;
+            const std::string aliases = namesVisible ? rows.text(5) : std::string();
 
-        const RecallQueryPlan subjectPlan = buildRecallQueryPlan(
-            {subjectKey, subjectName, aliases});
-        const RecallQueryPlan predicatePlan = buildRecallQueryPlan(
-            {predicate, canonicalText, searchText});
-        double subjectScore = scoreRecallText(subjectPlan, text);
-        if (subjectKey == "user:self" &&
-            (text.find("我") != std::string::npos || text.find("我的") != std::string::npos))
-            subjectScore += 20.0;
-        if (!subjectName.empty() && text.find(subjectName) != std::string::npos)
-            subjectScore += 20.0;
-        if (subjectScore <= 0.0)
-            continue;
+            const RecallQueryPlan subjectPlan = buildRecallQueryPlan(
+                {subjectKey, subjectName, aliases});
+            const RecallQueryPlan predicatePlan = buildRecallQueryPlan(
+                {predicate, canonicalText, searchText});
+            double subjectScore = scoreRecallText(subjectPlan, text);
+            if (subjectKey == "user:self" &&
+                (text.find("我") != std::string::npos || text.find("我的") != std::string::npos))
+                subjectScore += 20.0;
+            if (!subjectName.empty() && text.find(subjectName) != std::string::npos)
+                subjectScore += 20.0;
+            if (subjectScore <= 0.0)
+                continue;
 
-        double predicateScore = scoreRecallText(predicatePlan, text);
-        if (text.find(predicate) != std::string::npos)
-            predicateScore += 20.0;
-        if (predicateScore <= 0.0)
-            continue;
+            double predicateScore = scoreRecallText(predicatePlan, text);
+            if (text.find(predicate) != std::string::npos)
+                predicateScore += 20.0;
+            if (predicateScore <= 0.0)
+                continue;
 
-        Candidate candidate;
-        candidate.query.subject = subjectKey;
-        candidate.query.predicate = predicate;
-        candidate.query.temporal = detectFactTemporal(text);
-        candidate.score = subjectScore + predicateScore;
-        candidates.push_back(std::move(candidate));
-    }
-    sqlite3_finalize(stmt);
+            Candidate candidate;
+            candidate.query.subject = subjectKey;
+            candidate.query.predicate = predicate;
+            candidate.query.temporal = detectFactTemporal(text);
+            candidate.score = subjectScore + predicateScore;
+            candidates.push_back(std::move(candidate));
+        }
+    });
+    if (!read)
+        return {};
 
     std::sort(candidates.begin(), candidates.end(), [](const Candidate &left,
                                                        const Candidate &right) {
@@ -548,7 +526,7 @@ std::vector<StructuredFactQuery> MemoryStore::planFactQueries(
     return result;
 }
 
-std::vector<SubjectSlot> MemoryStore::cardSlots(uint64_t user_id)
+std::optional<std::vector<SubjectSlot>> MemoryStore::cardSlots(uint64_t user_id)
 {
     return subjectSlots(user_id, "user:self", "card.");
 }
@@ -573,60 +551,51 @@ bool MemoryStore::setCardSlot(uint64_t user_id, const std::string &predicate, co
     return setSubjectSlot(user_id, write);
 }
 
-std::vector<SubjectSlot> MemoryStore::subjectSlots(uint64_t owner, const std::string &subjectKey,
-                                                   const std::string &predicatePrefix)
+std::optional<std::vector<SubjectSlot>> MemoryStore::subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                                  const std::string &predicatePrefix)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    std::vector<SubjectSlot> result;
-    if (db == nullptr || subjectKey.empty())
-        return result;
-    // 前缀按字面比较（不用 LIKE：前缀里的 _ 与 % 不该当通配符）
-    const char *sql =
-        "SELECT predicate, value_text, origin FROM memory_current_facts "
-        "WHERE user_id=? AND subject_key=? AND active=1 AND substr(predicate, 1, length(?))=? "
-        "ORDER BY predicate;";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
-        return result;
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(owner));
-    sqlite3_bind_text(stmt, 2, subjectKey.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, predicatePrefix.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 4, predicatePrefix.c_str(), -1, SQLITE_TRANSIENT);
-    while (sqlite3_step(stmt) == SQLITE_ROW)
+    if (db == nullptr)
+        return std::nullopt;
+    std::vector<SubjectSlot> slots;
+    if (subjectKey.empty())
+        return slots;
+    const bool read = readWhole("读一个主体的一组事实", [&]
     {
-        const unsigned char *predicate = sqlite3_column_text(stmt, 0);
-        const unsigned char *value = sqlite3_column_text(stmt, 1);
-        if (predicate != nullptr && value != nullptr)
-            result.push_back({reinterpret_cast<const char *>(predicate), reinterpret_cast<const char *>(value),
-                              reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))});
-    }
-    sqlite3_finalize(stmt);
-    return result;
+        // 前缀按字面比较（不用 LIKE：前缀里的 _ 与 % 不该当通配符）
+        SqliteStatement rows(
+            db, "SELECT predicate, value_text, origin FROM memory_current_facts "
+                "WHERE user_id=? AND subject_key=? AND active=1 AND substr(predicate, 1, length(?))=? "
+                "ORDER BY predicate;");
+        rows.bind(owner, subjectKey, predicatePrefix, predicatePrefix);
+        while (rows.next())
+            slots.push_back({rows.text(0), rows.text(1), rows.text(2)});
+    });
+    if (!read)
+        return std::nullopt;
+    return slots;
 }
 
 std::vector<std::string> MemoryStore::predicatesInUse(uint64_t owner, const std::string &subjectPrefix,
                                                       const std::string &predicatePrefix)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    std::vector<std::string> predicates;
     if (db == nullptr)
-        return predicates;
-    // 前缀按字面比较（不用 LIKE：前缀里的 _ 与 % 不该当通配符）
-    const char *sql = "SELECT predicate, COUNT(DISTINCT subject_key) AS used FROM memory_current_facts "
-                      "WHERE user_id=?1 AND active=1 AND substr(subject_key, 1, length(?2))=?2 "
-                      "AND substr(predicate, 1, length(?3))=?3 GROUP BY predicate ORDER BY used DESC, predicate;";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return {};
+    std::vector<std::string> predicates;
+    const bool read = readWhole("查用过的事实名", [&]
     {
-        sqlite3_finalize(stmt);
-        return predicates;
-    }
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(owner));
-    sqlite3_bind_text(stmt, 2, subjectPrefix.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, predicatePrefix.c_str(), -1, SQLITE_TRANSIENT);
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-        predicates.emplace_back(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0)));
-    sqlite3_finalize(stmt);
+        // 前缀按字面比较（不用 LIKE：前缀里的 _ 与 % 不该当通配符）
+        SqliteStatement rows(
+            db, "SELECT predicate, COUNT(DISTINCT subject_key) AS used FROM memory_current_facts "
+                "WHERE user_id=?1 AND active=1 AND substr(subject_key, 1, length(?2))=?2 "
+                "AND substr(predicate, 1, length(?3))=?3 GROUP BY predicate ORDER BY used DESC, predicate;");
+        rows.bind(owner, subjectPrefix, predicatePrefix);
+        while (rows.next())
+            predicates.push_back(rows.text(0));
+    });
+    if (!read)
+        return {};
     return predicates;
 }
 
@@ -640,43 +609,35 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
         std::lock_guard<std::mutex> lock(dbMutex);
         if (db == nullptr)
             return context;
-        sqlite3_stmt *stmt = nullptr;
-        if (sqlite3_prepare_v2(db,
-                               "SELECT entity_key, canonical_name, aliases, origin FROM memory_entities "
-                               "WHERE user_id=? ORDER BY updated_at DESC, entity_key;",
-                               -1, &stmt, nullptr) == SQLITE_OK)
+        const std::string haystack = asciiLower(text);
+        std::vector<KnownSubject> mentioned;
+        std::vector<KnownSubject> others;
+        const bool read = readWhole("查已有的主体", [&]
         {
-            sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-            const std::string haystack = asciiLower(text);
-            std::vector<KnownSubject> mentioned;
-            std::vector<KnownSubject> others;
-            while (sqlite3_step(stmt) == SQLITE_ROW)
+            SqliteStatement rows(db, "SELECT entity_key, canonical_name, aliases, origin FROM memory_entities "
+                                     "WHERE user_id=? ORDER BY updated_at DESC, entity_key;");
+            rows.bind(user_id);
+            while (rows.next())
             {
-                if (!reach.canSee(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3))))
+                if (!reach.canSee(rows.text(3)))
                     continue;
                 KnownSubject subject;
-                subject.key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-                subject.name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-                subject.aliases = sqlite3_column_text(stmt, 2) != nullptr
-                                      ? reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))
-                                      : "";
+                subject.key = rows.text(0);
+                subject.name = rows.text(1);
+                subject.aliases = rows.text(2);
                 std::vector<std::string> names = splitAliases(subject.aliases);
                 names.push_back(subject.name);
-                bool hit = false;
-                for (const std::string &name : names)
-                    if (usableName(name) && haystack.find(asciiLower(name)) != std::string::npos)
-                    {
-                        hit = true;
-                        break;
-                    }
+                const bool hit = std::any_of(names.begin(), names.end(), [&haystack](const std::string &name)
+                { return usableName(name) && haystack.find(asciiLower(name)) != std::string::npos; });
                 (hit ? mentioned : others).push_back(std::move(subject));
             }
+        });
+        // 没读成就一个都不列，照样提取：至多另起一个名字；停下来的话，这一批说过的就学不到了
+        if (read)
             for (std::vector<KnownSubject> *group : {&mentioned, &others})
                 for (KnownSubject &subject : *group)
                     if (context.subjects.size() < MemoryWriteQualityRules::kMaxSubjects)
                         context.subjects.push_back(std::move(subject));
-        }
-        sqlite3_finalize(stmt);
     }
 
     // 相关的已有事实与记忆：与聊天召回同一套打分；人物卡的槽位不列（批量提取不碰）；同一段话只列一次
@@ -686,9 +647,9 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
         if (listed.has_source_rows)
             context.latest_source_id = std::max(context.latest_source_id, listed.source_end_id);
     };
-    for (const StructuredFactResult &fact :
-         searchFacts(user_id, {StructuredFactQuery{"", text, "current"}}, MemoryWriteQualityRules::kMaxRelatedFacts * 2,
-                     reach))
+    const auto knownFacts = searchFacts(user_id, {StructuredFactQuery{"", text, "current"}},
+                                        MemoryWriteQualityRules::kMaxRelatedFacts * 2, reach);
+    for (const StructuredFactResult &fact : knownFacts.value_or(std::vector<StructuredFactResult>{}))
     {
         if (context.related.size() >= MemoryWriteQualityRules::kMaxRelatedFacts)
             break;
@@ -698,8 +659,8 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
         noteSource(fact);
     }
     const std::size_t facts = context.related.size();
-    for (const MemoryItem &memory :
-         search(user_id, {text}, MemoryWriteQualityRules::kMaxRelatedMemories * 2, reach))
+    const auto knownMemories = search(user_id, {text}, MemoryWriteQualityRules::kMaxRelatedMemories * 2, reach);
+    for (const MemoryItem &memory : knownMemories.value_or(std::vector<MemoryItem>{}))
     {
         if (context.related.size() - facts >= MemoryWriteQualityRules::kMaxRelatedMemories)
             break;
@@ -714,56 +675,48 @@ ExtractionContext MemoryStore::extractionContext(uint64_t user_id, const std::st
 std::vector<std::string> MemoryStore::aliasExpansions(uint64_t user_id, const std::vector<std::string> &queries,
                                                       std::size_t limit, const RecallReach &reach)
 {
-    std::vector<std::string> extra;
     if (user_id == 0 || limit == 0 || queries.empty())
-        return extra;
+        return {};
     std::string haystack;
     for (const std::string &query : queries)
         haystack += asciiLower(query) + "\n";
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
-        return extra;
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT canonical_name, aliases, origin FROM memory_entities WHERE user_id=? "
-                               "ORDER BY updated_at DESC, entity_key;",
-                           -1, &stmt, nullptr) != SQLITE_OK)
-    {
-        sqlite3_finalize(stmt);
-        return extra;
-    }
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
+        return {};
+    std::vector<std::string> extra;
     std::set<std::string> added;
-    while (extra.size() < limit && sqlite3_step(stmt) == SQLITE_ROW)
+    const bool read = readWhole("查别名", [&]
     {
-        if (!reach.canSee(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2))))
-            continue;
-        std::vector<std::string> names;
-        const std::string canonical = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-        if (usableName(canonical))
-            names.push_back(canonical);
-        if (sqlite3_column_text(stmt, 1) != nullptr)
-            for (const std::string &alias : splitAliases(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1))))
+        SqliteStatement rows(db, "SELECT canonical_name, aliases, origin FROM memory_entities WHERE user_id=? "
+                                 "ORDER BY updated_at DESC, entity_key;");
+        rows.bind(user_id);
+        while (extra.size() < limit && rows.next())
+        {
+            if (!reach.canSee(rows.text(2)))
+                continue;
+            std::vector<std::string> names;
+            const std::string canonical = rows.text(0);
+            if (usableName(canonical))
+                names.push_back(canonical);
+            for (const std::string &alias : splitAliases(rows.text(1)))
                 if (usableName(alias))
                     names.push_back(alias);
-        bool hit = false;
-        for (const std::string &name : names)
-            if (haystack.find(asciiLower(name)) != std::string::npos)
-            {
-                hit = true;
-                break;
-            }
-        if (!hit)
-            continue;
-        for (const std::string &name : names)
-        {
-            if (extra.size() >= limit)
-                break;
-            const std::string lowered = asciiLower(name);
-            if (haystack.find(lowered) != std::string::npos || !added.insert(lowered).second)
+            const bool hit = std::any_of(names.begin(), names.end(), [&haystack](const std::string &name)
+            { return haystack.find(asciiLower(name)) != std::string::npos; });
+            if (!hit)
                 continue;
-            extra.push_back(name);
+            for (const std::string &name : names)
+            {
+                if (extra.size() >= limit)
+                    break;
+                const std::string lowered = asciiLower(name);
+                if (haystack.find(lowered) != std::string::npos || !added.insert(lowered).second)
+                    continue;
+                extra.push_back(name);
+            }
         }
-    }
-    sqlite3_finalize(stmt);
+    });
+    if (!read)
+        return {};
     return extra;
 }

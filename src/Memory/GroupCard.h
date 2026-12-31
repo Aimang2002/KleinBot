@@ -59,8 +59,8 @@ struct GroupCardItem
 struct GroupCardBackend
 {
     std::function<bool()> enabled;
-    // 某个主体里谓词以 prefix 开头的当前事实
-    std::function<std::vector<SubjectSlot>(const std::string &subjectKey, const std::string &prefix)> slots;
+    // 某个主体里谓词以 prefix 开头的当前事实；空 = 没读成
+    std::function<std::optional<std::vector<SubjectSlot>>(const std::string &subjectKey, const std::string &prefix)> slots;
     // 写一项（write.value 为空 = 清掉）
     std::function<bool(const SubjectSlotWrite &write)> set;
     // 删掉一个主体的全部事实与历史；返回删掉的项数，没删成返回空
@@ -77,7 +77,7 @@ public:
     struct WriteResult
     {
         bool ok = false;
-        bool storageFailed = false;      // 没写上是因为库没写成，再写一次可能就成；为假则是内容不合规矩
+        bool storageFailed = false;      // 没写上是因为库没读成或没写成，再写一次可能就成；为假则是内容不合规矩
         std::string error;               // 给模型看的一句中文原因
         std::vector<GroupCardItem> card; // 写完之后的卡
     };
@@ -86,7 +86,9 @@ public:
 
     bool enabled() const;
 
-    // 读卡（带缓存，按属性排序）；未启用或 groupId 为 0 返回空
+    // 读卡（带缓存，按属性排序）；未启用或 groupId 为 0 返回空卡，没读成返回 std::nullopt。要据此写卡的用这个
+    std::optional<std::vector<GroupCardItem>> read(std::uint64_t groupId);
+    // 同上，没读成也给空卡：只用来摆给她看，少摆几行不碍事
     std::vector<GroupCardItem> load(std::uint64_t groupId);
     // 写一项：attribute 去首尾空白后不能为空；value 去首尾空白后为空 = 清掉这一项
     WriteResult write(std::uint64_t groupId, const std::string &attribute, const std::string &value);

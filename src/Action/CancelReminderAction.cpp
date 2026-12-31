@@ -28,7 +28,10 @@ ActionResult CancelReminderAction::execute(const nlohmann::json &arguments,
     if (idValue == arguments.end() || !idValue->is_number_integer())
         return {"错误：id 必须是整数，可先用 list_reminders 查询编号。", {}, {}, false};
     const int64_t id = idValue->get<int64_t>();
-    if (!reminders.cancel(context.user_id, id))
+    const ReminderService::CancelResult result = reminders.cancel(context.user_id, id);
+    if (result == ReminderService::CancelResult::Failed)
+        return {"错误：编号 " + std::to_string(id) + " 的提醒没有取消成，它还在，请稍后重试。", {}, {}, false};
+    if (result == ReminderService::CancelResult::NotFound)
         return {"未找到编号 " + std::to_string(id) + " 的提醒，可用 list_reminders 核对编号。", {}, {}, false};
     return {"提醒已取消（编号 " + std::to_string(id) + "）。", {}, {}, false};
 }

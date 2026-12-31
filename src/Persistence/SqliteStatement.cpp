@@ -42,6 +42,12 @@ std::size_t SqliteStatement::run()
     return static_cast<std::size_t>(sqlite3_changes(db));
 }
 
+std::int64_t SqliteStatement::insert()
+{
+    run();
+    return sqlite3_last_insert_rowid(db);
+}
+
 std::string SqliteStatement::text(int column) const
 {
     const unsigned char *value = sqlite3_column_text(stmt, column);
@@ -84,6 +90,20 @@ bool writeTogether(sqlite3 *db, const std::string &purpose, const std::function<
         executeSql(db, "BEGIN IMMEDIATE;");
         write();
         executeSql(db, "COMMIT;");
+        return true;
+    }
+    catch (const SqliteError &error)
+    {
+        LOG_ERROR(purpose + "没成：" + log_text::reasonOf(error));
+        return false;
+    }
+}
+
+bool readWhole(const std::string &purpose, const std::function<void()> &read)
+{
+    try
+    {
+        read();
         return true;
     }
     catch (const SqliteError &error)

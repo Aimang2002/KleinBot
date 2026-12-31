@@ -191,7 +191,7 @@ TEST(ReplyClockTest, MemoriesAreStampedByTheGivenClock)
     now += 60;
     store.upsert(item);
 
-    const std::vector<MemoryItem> found = store.search(kUser, {"薄荷"}, 5);
+    const std::vector<MemoryItem> found = store.search(kUser, {"薄荷"}, 5).value();
     ASSERT_EQ(found.size(), 1U);
     EXPECT_EQ(found[0].created_at, december(8, 9));
     EXPECT_EQ(found[0].updated_at, december(8, 9) + 60);

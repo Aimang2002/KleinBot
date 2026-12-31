@@ -336,6 +336,7 @@ private:
     mutable std::mutex mutex;
     std::map<std::uint64_t, EngagementSession> sessions;
     std::map<std::uint64_t, ColdState> colds;
+    bool keepsColdState = true; // 冷启动状态写不写库；启动时没读成就不写。构造后不变
     std::map<std::uint64_t, std::deque<std::int64_t>> nameActivationHistory; // 激活预算记账
     std::map<std::uint64_t, affect::GroupPresence> presences; // 在场账本（ADR-024），会话锁保护
     MainAgent mainAgent;

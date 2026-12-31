@@ -168,7 +168,7 @@ TEST(ReminderCourierTest, DispatchDoesNotWaitForTheModelAndNeverSendsTwice)
     ASSERT_TRUE(waitUntil([&] { return fixture.gate.arrived() == 1; }));
     EXPECT_TRUE(fixture.sender.texts().empty());
     fixture.courier.dispatchDue(fixture.now + 3);
-    EXPECT_EQ(fixture.store.loadSending().size(), 1U);
+    EXPECT_EQ(fixture.store.loadSending().value().size(), 1U);
 
     fixture.gate.open();
     ASSERT_TRUE(fixture.drained());
@@ -176,12 +176,12 @@ TEST(ReminderCourierTest, DispatchDoesNotWaitForTheModelAndNeverSendsTwice)
 
     const OutboundDelivery delivery = fixture.sender.last();
     EXPECT_EQ(std::get<DirectMessageTarget>(delivery.target).user_id, "10");
-    EXPECT_EQ(fixture.store.loadSending().size(), 1U) << "交出去不算完，等回执";
+    EXPECT_EQ(fixture.store.loadSending().value().size(), 1U) << "交出去不算完，等回执";
     DeliveryReceipt receipt;
     receipt.correlation_id = delivery.correlation_id;
     receipt.status = "sent";
     fixture.reminders.onReceipt(receipt);
-    EXPECT_TRUE(fixture.store.loadSending().empty());
+    EXPECT_TRUE(fixture.store.loadSending().value().empty());
 }
 
 TEST(ReminderCourierTest, SamePersonInOrderDifferentPeopleAtTheSameTime)
@@ -213,7 +213,7 @@ TEST(ReminderCourierTest, WhatDoesNotFitStaysInTheQueueUntouched)
     // 满着的时候反复来取，次数多过一条提醒的重试上限
     for (int round = 0; round < 10; ++round)
         fixture.courier.dispatchDue(fixture.now + round);
-    const auto waiting = fixture.store.loadPending();
+    const auto waiting = fixture.store.loadPending().value();
     ASSERT_EQ(waiting.size(), 3U);
     for (const ReminderRecord &record : waiting)
         EXPECT_EQ(record.attempts, 0);

@@ -558,7 +558,7 @@ TEST(GroupContextStoreTest, EngagementColdRoundtripAndReopen)
     {
         // 重开库：整表读回（重启续用的持久化语义）
         GroupContextStore store(dbPath);
-        auto loaded = store.loadEngagementCold();
+        auto loaded = store.loadEngagementCold().value();
         ASSERT_EQ(loaded.size(), 2U);
         ASSERT_EQ(loaded.count(77001), 1U);
         EXPECT_DOUBLE_EQ(loaded[77001].hourlyEma, 37.5);
@@ -572,7 +572,7 @@ TEST(GroupContextStoreTest, EngagementColdRoundtripAndReopen)
         updated.hourlyEma = 9.0;
         updated.armedTs = 1500;
         store.saveEngagementCold(77002, updated);
-        auto reloaded = store.loadEngagementCold();
+        auto reloaded = store.loadEngagementCold().value();
         EXPECT_DOUBLE_EQ(reloaded[77002].hourlyEma, 9.0);
         EXPECT_EQ(reloaded[77002].coldToday, 0) << "未写字段按默认值覆盖";
     }

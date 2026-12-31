@@ -300,8 +300,13 @@ bool PersonCards::isDeployer(std::uint64_t userId) const
 
 PersonCard PersonCards::load(std::uint64_t userId)
 {
+    return read(userId).value_or(PersonCard{});
+}
+
+std::optional<PersonCard> PersonCards::read(std::uint64_t userId)
+{
     if (userId == 0 || !enabled())
-        return {};
+        return PersonCard{};
     const std::uint64_t generation = backend.generation ? backend.generation() : 0;
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -309,7 +314,10 @@ PersonCard PersonCards::load(std::uint64_t userId)
         if (it != cache.end() && it->second.generation == generation)
             return it->second.card;
     }
-    const PersonCard card = cardFrom(backend.slots(userId));
+    const std::optional<std::vector<SubjectSlot>> slots = backend.slots(userId);
+    if (!slots)
+        return std::nullopt; // 不进缓存：下次再读
+    const PersonCard card = cardFrom(*slots);
     std::lock_guard<std::mutex> lock(mutex);
     cache[userId] = {generation, card};
     return card;
@@ -317,9 +325,11 @@ PersonCard PersonCards::load(std::uint64_t userId)
 
 PersonCard PersonCards::ensure(std::uint64_t userId, std::time_t now)
 {
-    PersonCard card = load(userId);
-    if (userId == 0 || !enabled() || !card.firstSeen.empty())
-        return card;
+    const std::optional<PersonCard> card = read(userId);
+    if (!card)
+        return {};
+    if (userId == 0 || !enabled() || !card->firstSeen.empty())
+        return *card;
     const std::string date = dateOf(now);
     // 来源号 0：建卡日期是程序给出的事实，不属于哪一轮对话，#删除上条对话 不撤它
     if (backend.set(userId, kFirstSeen, date, "初次记下这个人的日期：" + date, 0, {}, true))
@@ -332,8 +342,10 @@ PersonCard PersonCards::ensure(std::uint64_t userId, std::time_t now)
 
 bool PersonCards::slotExists(std::uint64_t userId, const std::string &predicate) const
 {
-    const std::vector<SubjectSlot> slots = backend.slots(userId);
-    return std::any_of(slots.begin(), slots.end(),
+    const std::optional<std::vector<SubjectSlot>> slots = backend.slots(userId);
+    if (!slots)
+        return true; // 不知道有没有就当有：再清一遍没有坏处，漏清会留下一条对不上内容的标注
+    return std::any_of(slots->begin(), slots->end(),
                        [&predicate](const SubjectSlot &slot) { return slot.predicate == predicate; });
 }
 
@@ -382,14 +394,19 @@ PersonCards::WriteResult PersonCards::write(std::uint64_t userId, const std::str
     std::string replacedNote;
     if (slot == "note")
     {
-        const PersonCard current = load(userId);
-        const std::optional<std::size_t> position = notePosition(current, index, value.empty(), view, result.error);
+        const std::optional<PersonCard> current = read(userId);
+        if (!current)
+        {
+            result.error = "卡片没读出来，请稍后再试"; // 不知道哪几格写了，放下去会盖掉别的
+            return result;
+        }
+        const std::optional<std::size_t> position = notePosition(*current, index, value.empty(), view, result.error);
         if (!position)
             return result;
         predicate = notePredicate(*position);
         recallLabel = kNoteRecallLabel;
-        if (view.wholeCard && current.notes[*position].text != value)
-            replacedNote = current.notes[*position].text;
+        if (view.wholeCard && current->notes[*position].text != value)
+            replacedNote = current->notes[*position].text;
     }
     else
     {

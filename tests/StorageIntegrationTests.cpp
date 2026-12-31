@@ -656,17 +656,17 @@ TEST(ConversationStoreIntegrationTest, ContextStartBoundaryFiltersColdStartLoadO
     EXPECT_EQ(store.contextStartId(20), 0);
 
     // 起点只影响冷启动加载；召回用的全量读取和检索不受影响
-    EXPECT_TRUE(store.loadFrom(10, store.contextStartId(10)).empty());
+    EXPECT_TRUE(store.loadFrom(10, store.contextStartId(10).value()).value().empty());
     ASSERT_EQ(store.loadAll(10).size(), 2U);
     EXPECT_EQ(store.search(10, "旧话题").size(), 2U);
 
     store.append(10, "user", "新话题消息", 1003);
-    const auto active = store.loadFrom(10, store.contextStartId(10));
+    const auto active = store.loadFrom(10, store.contextStartId(10).value()).value();
     ASSERT_EQ(active.size(), 1U);
     EXPECT_EQ(active.front().content, "新话题消息");
 
     store.setContextStartId(10, 0);
-    EXPECT_EQ(store.loadFrom(10, 0).size(), 3U);
+    EXPECT_EQ(store.loadFrom(10, 0).value().size(), 3U);
 }
 
 TEST(UserSessionWindowTest, LightResetClearsWindowKeepsHistoryAndPersistsAcrossRestart)
@@ -745,19 +745,19 @@ TEST(ConversationStoreIntegrationTest, PersonaRoundTripPerUser)
     TemporaryDirectory temporaryDirectory;
     ConversationStore store(temporaryDirectory.path() + "/conversation.db");
 
-    EXPECT_TRUE(store.loadPersona(10).empty());
+    EXPECT_TRUE(store.loadPersona(10).value().empty());
     store.savePersona(10, "第一人格");
     EXPECT_EQ(store.loadPersona(10), "第一人格");
     store.savePersona(10, "第二人格");
     EXPECT_EQ(store.loadPersona(10), "第二人格");
-    EXPECT_TRUE(store.loadPersona(20).empty());
+    EXPECT_TRUE(store.loadPersona(20).value().empty());
 
     // clearUser 只清对话历史，人格行保留
     store.clearUser(10);
     EXPECT_EQ(store.loadPersona(10), "第二人格");
 
     store.clearPersona(10);
-    EXPECT_TRUE(store.loadPersona(10).empty());
+    EXPECT_TRUE(store.loadPersona(10).value().empty());
 }
 
 TEST(UserSessionWindowTest, PersonaPersistsAcrossRestartAndResetRestoresSoulFile)
@@ -799,7 +799,7 @@ TEST(UserSessionWindowTest, PersonaPersistsAcrossRestartAndResetRestoresSoulFile
         session.resetPersonality(10);
         EXPECT_EQ(session.getUserConfig(10).system_prompt, "默认人格正文");
     }
-    EXPECT_TRUE(store.loadPersona(10).empty());
+    EXPECT_TRUE(store.loadPersona(10).value().empty());
 
     // 彻底重置删历史但保留人格
     {

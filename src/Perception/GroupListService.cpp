@@ -19,17 +19,6 @@ constexpr std::size_t kMaxGroups = 2000;
 // perception_meta 键名（观察通道运行时状态）
 constexpr const char *kFeatureEnabledKey = "feature_enabled";
 
-std::string columnText(sqlite3_stmt *statement, int column)
-{
-    const unsigned char *text = sqlite3_column_text(statement, column);
-    return text ? reinterpret_cast<const char *>(text) : "";
-}
-
-bool execute(sqlite3 *db, const std::string &sql)
-{
-    return sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
-}
-
 void createTables(sqlite3 *db)
 {
     executeSql(db,
@@ -53,118 +42,86 @@ GroupListService::GroupListService(const std::string &dbPath, OneBotApiChannel &
 {
     if (db == nullptr)
         return;
-    // 并不成就不能往下走：监控集读不全，下次刷新会按这份不全的写回缓存
-    if (!mergeMonitoredFromCache())
+    // 并不成、读不全都不能往下走：监控集不全，下次刷新会按这份不全的写回缓存
+    if (!mergeMonitoredFromCache() || !loadStateFromDisk())
     {
         LOG_ERROR("监控群没能读出来，观察通道与面板群列表不可用");
         db = SqliteConnection();
         return;
     }
-    loadStateFromDisk();
     rebuildMirrorFromDisk();
     LOG_INFO("观察通道状态（数据库）：" + std::string(enabled_ ? "已启用" : "未启用") +
              "，监控群 " + std::to_string(monitored_.size()) + " 个");
-}
-
-bool GroupListService::writeInTransaction(const char *purpose, const std::function<bool()> &write)
-{
-    if (db == nullptr)
-        return false;
-    if (execute(db, "BEGIN IMMEDIATE;") && write() && execute(db, "COMMIT;"))
-        return true;
-    LOG_ERROR("观察状态库写入失败，已撤销（" + std::string(purpose) + "）：" +
-              std::string(sqlite3_errmsg(db)));
-    execute(db, "ROLLBACK;");
-    return false;
 }
 
 // 本程序写库时两边总是一致的，所以不一致只有两个来历：库是旧程序建的，或换回旧程序用过一阵。
 // 两种情形都以缓存里有的行为准；缓存里没有的行说明不了什么（旧程序刷新时会把它丢掉），监控照旧保留
 bool GroupListService::mergeMonitoredFromCache()
 {
-    return writeInTransaction("并回旧程序记的监控群", [this]
-        {
-            return execute(db, "DELETE FROM monitored_groups WHERE group_id IN"
-                               " (SELECT group_id FROM group_cache WHERE monitored=0);") &&
-                   execute(db, "INSERT OR IGNORE INTO monitored_groups (group_id)"
-                               " SELECT group_id FROM group_cache WHERE monitored<>0;");
-        });
-}
-
-std::string GroupListService::readMeta(const std::string &key) const
-{
-    if (db == nullptr)
-        return {};
-    sqlite3_stmt *statement = nullptr;
-    std::string value;
-    if (sqlite3_prepare_v2(db, "SELECT value FROM perception_meta WHERE key=?1;", -1,
-                           &statement, nullptr) == SQLITE_OK)
+    return writeTogether(db, "并回旧程序记的监控群", [this]
     {
-        sqlite3_bind_text(statement, 1, key.c_str(), -1, SQLITE_TRANSIENT);
-        if (sqlite3_step(statement) == SQLITE_ROW)
-            value = columnText(statement, 0);
-        sqlite3_finalize(statement);
-    }
-    return value;
+        executeSql(db, "DELETE FROM monitored_groups WHERE group_id IN"
+                       " (SELECT group_id FROM group_cache WHERE monitored=0);");
+        executeSql(db, "INSERT OR IGNORE INTO monitored_groups (group_id)"
+                       " SELECT group_id FROM group_cache WHERE monitored<>0;");
+    });
 }
 
 bool GroupListService::writeMeta(const std::string &key, const std::string &value)
 {
     if (db == nullptr)
         return false;
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db,
-                           "INSERT INTO perception_meta(key, value) VALUES (?1, ?2)"
-                           " ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
-                           -1, &statement, nullptr) != SQLITE_OK)
-        return false;
-    sqlite3_bind_text(statement, 1, key.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 2, value.c_str(), -1, SQLITE_TRANSIENT);
-    const bool ok = sqlite3_step(statement) == SQLITE_DONE;
-    sqlite3_finalize(statement);
-    if (!ok)
-        LOG_ERROR("观察状态写入失败：" + std::string(sqlite3_errmsg(db)));
-    return ok;
+    return writeTogether(db, "观察状态写入", [&]
+    {
+        SqliteStatement meta(db, "INSERT INTO perception_meta(key, value) VALUES (?1, ?2)"
+                                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value;");
+        meta.bind(key, value).run();
+    });
 }
 
-void GroupListService::loadStateFromDisk()
+bool GroupListService::loadStateFromDisk()
 {
-    const std::string flag = readMeta(kFeatureEnabledKey);
-    enabled_ = flag == "1";
-
-    // 监控群集（含未在群列表中的群号——手动输入也据此持久化）
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT group_id FROM monitored_groups;", -1,
-                           &statement, nullptr) == SQLITE_OK)
+    bool enabled = false;
+    std::set<std::uint64_t> monitored;
+    const bool read = readWhole("读观察通道的开关与监控群", [&]
     {
-        while (sqlite3_step(statement) == SQLITE_ROW)
-            monitored_.insert(static_cast<std::uint64_t>(sqlite3_column_int64(statement, 0)));
-        sqlite3_finalize(statement);
-    }
+        SqliteStatement flag(db, "SELECT value FROM perception_meta WHERE key=?1;");
+        enabled = flag.bind(kFeatureEnabledKey).next() && flag.text(0) == "1";
+
+        // 监控群集（含未在群列表中的群号——手动输入也据此持久化）
+        SqliteStatement groups(db, "SELECT group_id FROM monitored_groups;");
+        while (groups.next())
+            monitored.insert(static_cast<std::uint64_t>(groups.integer(0)));
+    });
+    if (!read)
+        return false;
+    enabled_ = enabled;
+    monitored_ = std::move(monitored);
+    return true;
 }
 
 void GroupListService::rebuildMirrorFromDisk()
 {
     std::vector<GroupListEntry> restored;
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db,
-                           "SELECT group_id, name, member_count, avatar_url, monitored,"
-                           " refreshed_ts FROM group_cache ORDER BY member_count DESC;",
-                           -1, &statement, nullptr) == SQLITE_OK)
+    const bool read = readWhole("读群列表缓存", [&]
     {
-        while (sqlite3_step(statement) == SQLITE_ROW)
+        SqliteStatement rows(db, "SELECT group_id, name, member_count, avatar_url, monitored,"
+                                 " refreshed_ts FROM group_cache ORDER BY member_count DESC;");
+        while (rows.next())
         {
             GroupListEntry entry;
-            entry.groupId = static_cast<std::uint64_t>(sqlite3_column_int64(statement, 0));
-            entry.name = columnText(statement, 1);
-            entry.memberCount = sqlite3_column_int(statement, 2);
-            entry.avatarUrl = columnText(statement, 3);
-            entry.monitored = sqlite3_column_int(statement, 4) != 0;
-            entry.refreshedTs = sqlite3_column_int64(statement, 5);
+            entry.groupId = static_cast<std::uint64_t>(rows.integer(0));
+            entry.name = rows.text(1);
+            entry.memberCount = static_cast<long>(rows.integer(2));
+            entry.avatarUrl = rows.text(3);
+            entry.monitored = rows.integer(4) != 0;
+            entry.refreshedTs = rows.integer(5);
             restored.push_back(std::move(entry));
         }
-        sqlite3_finalize(statement);
-    }
+    });
+    // 没读成不要紧：监控着的群下面会补上，其余的下次刷新从协议端重新拿
+    if (!read)
+        restored.clear();
     std::lock_guard<std::mutex> lock(mutex_);
     mirror_ = std::move(restored);
     // 监控着、缓存里却没有的群（旧程序刷新时丢的）：补进列表，面板上才看得到
@@ -235,7 +192,12 @@ bool GroupListService::setMonitored(std::uint64_t groupId, bool monitored)
             ? "INSERT OR IGNORE INTO monitored_groups (group_id) VALUES (" + id + ");"
             : "DELETE FROM monitored_groups WHERE group_id=" + id + ";";
         // 先写库再改内存：没写成时两边都保持原样
-        if (!writeInTransaction("切换监控", [&] { return execute(db, intent) && writeCacheRow(entry); }))
+        const bool written = writeTogether(db, "切换监控", [&]
+        {
+            executeSql(db, intent);
+            writeCacheRow(entry);
+        });
+        if (!written)
             return false;
 
         if (monitored)
@@ -264,25 +226,15 @@ std::vector<std::uint64_t> GroupListService::monitoredGroups() const
     return {monitored_.begin(), monitored_.end()};
 }
 
-bool GroupListService::writeCacheRow(const GroupListEntry &entry)
+void GroupListService::writeCacheRow(const GroupListEntry &entry)
 {
-    sqlite3_stmt *statement = nullptr;
     // 协议端偶尔会把同一个群报两遍，用 REPLACE：后一条覆盖前一条，不让整次刷新失败
-    if (sqlite3_prepare_v2(db,
-                           "INSERT OR REPLACE INTO group_cache"
-                           " (group_id, name, member_count, avatar_url, monitored, refreshed_ts)"
-                           " VALUES (?1,?2,?3,?4,?5,?6);",
-                           -1, &statement, nullptr) != SQLITE_OK)
-        return false;
-    sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(entry.groupId));
-    sqlite3_bind_text(statement, 2, entry.name.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(statement, 3, entry.memberCount);
-    sqlite3_bind_text(statement, 4, entry.avatarUrl.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(statement, 5, entry.monitored ? 1 : 0);
-    sqlite3_bind_int64(statement, 6, entry.refreshedTs);
-    const bool written = sqlite3_step(statement) == SQLITE_DONE;
-    sqlite3_finalize(statement);
-    return written;
+    SqliteStatement row(db, "INSERT OR REPLACE INTO group_cache"
+                            " (group_id, name, member_count, avatar_url, monitored, refreshed_ts)"
+                            " VALUES (?1,?2,?3,?4,?5,?6);");
+    row.bind(entry.groupId, entry.name, static_cast<std::int64_t>(entry.memberCount), entry.avatarUrl, entry.monitored,
+             entry.refreshedTs);
+    row.run();
 }
 
 std::string GroupListService::avatarUrlFor(std::uint64_t groupId)
@@ -348,12 +300,12 @@ void GroupListService::applyFetchedList(const std::vector<GroupListEntry> &fetch
         }
 
         // 只重写缓存，不碰 monitored_groups
-        const bool written = writeInTransaction("刷新群列表", [&]
-            {
-                return execute(db, "DELETE FROM group_cache;") &&
-                       std::all_of(merged.begin(), merged.end(),
-                                   [this](const GroupListEntry &entry) { return writeCacheRow(entry); });
-            });
+        const bool written = db != nullptr && writeTogether(db, "刷新群列表", [&]
+        {
+            executeSql(db, "DELETE FROM group_cache;");
+            for (const GroupListEntry &entry : merged)
+                writeCacheRow(entry);
+        });
         if (!written)
         {
             nextAttemptTs_ = now + kRetryCooldownSeconds;

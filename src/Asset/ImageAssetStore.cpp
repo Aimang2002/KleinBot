@@ -120,42 +120,24 @@ std::string makeAssetId(const std::string &prefix)
     return stream.str();
 }
 
-bool assetIdExists(sqlite3 *db, const std::string &table, const std::string &assetId)
-{
-    sqlite3_stmt *statement = nullptr;
-    const std::string sql = "SELECT 1 FROM " + table + " WHERE asset_id=? LIMIT 1;";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return true;
-    sqlite3_bind_text(statement, 1, assetId.c_str(), -1, SQLITE_TRANSIENT);
-    const bool exists = sqlite3_step(statement) == SQLITE_ROW;
-    sqlite3_finalize(statement);
-    return exists;
-}
-
-std::string columnText(sqlite3_stmt *statement, int column)
-{
-    const auto *value = sqlite3_column_text(statement, column);
-    return value == nullptr ? std::string() : std::string(reinterpret_cast<const char *>(value));
-}
-
-ImageAsset readAsset(sqlite3_stmt *statement)
+ImageAsset readAsset(const SqliteStatement &row)
 {
     ImageAsset asset;
-    asset.asset_id = columnText(statement, 0);
-    asset.user_id = static_cast<uint64_t>(sqlite3_column_int64(statement, 1));
-    asset.source = columnText(statement, 2);
-    asset.local_path = columnText(statement, 3);
-    asset.mime_type = columnText(statement, 4);
-    asset.prompt = columnText(statement, 5);
-    asset.source_message_id = sqlite3_column_int64(statement, 6);
-    asset.created_at = sqlite3_column_int64(statement, 7);
+    asset.asset_id = row.text(0);
+    asset.user_id = static_cast<uint64_t>(row.integer(1));
+    asset.source = row.text(2);
+    asset.local_path = row.text(3);
+    asset.mime_type = row.text(4);
+    asset.prompt = row.text(5);
+    asset.source_message_id = row.integer(6);
+    asset.created_at = row.integer(7);
     return asset;
 }
 
 // 读出来要用的图片：以前下载的可能记错了格式，这里按文件头改正，库里的记录不动
-ImageAsset readAssetForUse(sqlite3_stmt *statement)
+ImageAsset readAssetForUse(const SqliteStatement &row)
 {
-    ImageAsset asset = readAsset(statement);
+    ImageAsset asset = readAsset(row);
     asset.mime_type = mimeTypeOf(readFileHead(asset.local_path), asset.mime_type);
     return asset;
 }
@@ -266,18 +248,23 @@ std::optional<ImageAsset> ImageAssetStore::saveBytes(uint64_t user_id, const std
     asset.created_at = static_cast<int64_t>(std::time(nullptr));
 
     constexpr int maxIdAttempts = 16;
-    for (int attempt = 0; attempt < maxIdAttempts; ++attempt)
+    const bool checked = readWhole("查图片编号用过没有", [&]
     {
-        asset.asset_id = makeAssetId(idPrefix);
-        asset.local_path = std::filesystem::absolute(
-                               std::filesystem::path(assetDirectory) /
-                               (asset.asset_id + extensionForMime(asset.mime_type)))
-                               .string();
-        if (!assetIdExists(db, table, asset.asset_id) && !std::filesystem::exists(asset.local_path))
-            break;
+        for (int attempt = 0; attempt < maxIdAttempts; ++attempt)
+        {
+            asset.asset_id = makeAssetId(idPrefix);
+            asset.local_path = std::filesystem::absolute(
+                                   std::filesystem::path(assetDirectory) /
+                                   (asset.asset_id + extensionForMime(asset.mime_type)))
+                                   .string();
+            SqliteStatement used(db, "SELECT 1 FROM " + table + " WHERE asset_id=? LIMIT 1;");
+            if (!used.bind(asset.asset_id).next() && !std::filesystem::exists(asset.local_path))
+                return;
+        }
         asset.asset_id.clear();
-        asset.local_path.clear();
-    }
+    });
+    if (!checked)
+        return std::nullopt;
     if (asset.asset_id.empty())
     {
         LOG_ERROR("图片资源 ID 连续碰撞，拒绝保存");
@@ -293,10 +280,12 @@ std::optional<ImageAsset> ImageAssetStore::saveBytes(uint64_t user_id, const std
     file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     file.close();
 
-    auto inserted = insertAsset(asset);
-    if (!inserted)
+    if (!insertAsset(asset))
+    {
         std::filesystem::remove(asset.local_path);
-    return inserted;
+        return std::nullopt;
+    }
+    return asset;
 }
 
 std::string ImageAssetStore::selectPrefix() const
@@ -305,50 +294,43 @@ std::string ImageAssetStore::selectPrefix() const
            "FROM " + table + " ";
 }
 
-std::optional<ImageAsset> ImageAssetStore::insertAsset(const ImageAsset &asset)
+bool ImageAssetStore::insertAsset(const ImageAsset &asset)
 {
-    const std::string sql = "INSERT INTO " + table + " "
-                            "(asset_id,user_id,source,local_path,mime_type,prompt,source_message_id,created_at) "
-                            "VALUES (?,?,?,?,?,?,?,?);";
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return std::nullopt;
-    sqlite3_bind_text(statement, 1, asset.asset_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(statement, 2, static_cast<sqlite3_int64>(asset.user_id));
-    sqlite3_bind_text(statement, 3, asset.source.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 4, asset.local_path.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 5, asset.mime_type.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 6, asset.prompt.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(statement, 7, asset.source_message_id);
-    sqlite3_bind_int64(statement, 8, asset.created_at);
-    const bool success = sqlite3_step(statement) == SQLITE_DONE;
-    sqlite3_finalize(statement);
-    return success ? std::optional<ImageAsset>(asset) : std::nullopt;
+    return writeTogether(db, "登记一张图片", [&]
+    {
+        SqliteStatement row(db, "INSERT INTO " + table + " "
+                                "(asset_id,user_id,source,local_path,mime_type,prompt,source_message_id,created_at) "
+                                "VALUES (?,?,?,?,?,?,?,?);");
+        row.bind(asset.asset_id, asset.user_id, asset.source, asset.local_path, asset.mime_type, asset.prompt,
+                 asset.source_message_id, asset.created_at);
+        row.run();
+    });
 }
 
 std::vector<ImageAsset> ImageAssetStore::query(const std::string &sql, uint64_t user_id,
                                                const std::string &asset_id,
                                                const std::string &source, int limit) const
 {
-    std::vector<ImageAsset> result;
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
-        return result;
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return result;
-    int index = 1;
-    sqlite3_bind_int64(statement, index++, static_cast<sqlite3_int64>(user_id));
-    if (sql.find("asset_id=?") != std::string::npos)
-        sqlite3_bind_text(statement, index++, asset_id.c_str(), -1, SQLITE_TRANSIENT);
-    if (sql.find("source=?") != std::string::npos)
-        sqlite3_bind_text(statement, index++, source.c_str(), -1, SQLITE_TRANSIENT);
-    if (sql.find("LIMIT ?") != std::string::npos)
-        sqlite3_bind_int(statement, index, limit);
-    while (sqlite3_step(statement) == SQLITE_ROW)
-        result.push_back(readAssetForUse(statement));
-    sqlite3_finalize(statement);
-    return result;
+        return {};
+    std::vector<ImageAsset> assets;
+    const bool read = readWhole("查图片", [&]
+    {
+        SqliteStatement rows(db, sql);
+        rows.bind(user_id);
+        if (sql.find("asset_id=?") != std::string::npos)
+            rows.bind(asset_id);
+        if (sql.find("source=?") != std::string::npos)
+            rows.bind(source);
+        if (sql.find("LIMIT ?") != std::string::npos)
+            rows.bind(limit);
+        while (rows.next())
+            assets.push_back(readAssetForUse(rows));
+    });
+    if (!read)
+        return {};
+    return assets;
 }
 
 std::optional<ImageAsset> ImageAssetStore::find(uint64_t user_id, const std::string &asset_id) const
@@ -381,18 +363,15 @@ std::optional<ImageAsset> ImageAssetStore::findBySourceMessage(uint64_t user_id,
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
         return std::nullopt;
-    const std::string sql = selectPrefix() + "WHERE user_id=? AND source_message_id=? "
-                            "ORDER BY created_at DESC, rowid DESC LIMIT 1;";
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return std::nullopt;
-    sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(user_id));
-    sqlite3_bind_int64(statement, 2, source_message_id);
-    std::optional<ImageAsset> result;
-    if (sqlite3_step(statement) == SQLITE_ROW)
-        result = readAssetForUse(statement);
-    sqlite3_finalize(statement);
-    return result;
+    std::optional<ImageAsset> found;
+    readWhole("按消息查图片", [&]
+    {
+        SqliteStatement row(db, selectPrefix() + "WHERE user_id=? AND source_message_id=? "
+                                                 "ORDER BY created_at DESC, rowid DESC LIMIT 1;");
+        if (row.bind(user_id, source_message_id).next())
+            found = readAssetForUse(row);
+    });
+    return found;
 }
 
 std::optional<ImageAsset> ImageAssetStore::findByLocalPath(uint64_t user_id,
@@ -403,17 +382,14 @@ std::optional<ImageAsset> ImageAssetStore::findByLocalPath(uint64_t user_id,
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr)
         return std::nullopt;
-    const std::string sql = selectPrefix() + "WHERE user_id=? AND local_path=? LIMIT 1;";
-    sqlite3_stmt *statement = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return std::nullopt;
-    sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(user_id));
-    sqlite3_bind_text(statement, 2, local_path.c_str(), -1, SQLITE_TRANSIENT);
-    std::optional<ImageAsset> result;
-    if (sqlite3_step(statement) == SQLITE_ROW)
-        result = readAssetForUse(statement);
-    sqlite3_finalize(statement);
-    return result;
+    std::optional<ImageAsset> found;
+    readWhole("按路径查图片", [&]
+    {
+        SqliteStatement row(db, selectPrefix() + "WHERE user_id=? AND local_path=? LIMIT 1;");
+        if (row.bind(user_id, local_path).next())
+            found = readAssetForUse(row);
+    });
+    return found;
 }
 
 std::vector<ImageAsset> ImageAssetStore::list(uint64_t user_id, const std::string &source, int limit) const
@@ -429,36 +405,33 @@ std::size_t ImageAssetStore::prune(int64_t now, int64_t ttlSeconds, int perOwner
     if (db == nullptr)
         return 0;
     std::vector<ImageAsset> expired;
-    // TTL 到期的，以及每个 owner 按 created_at 倒序排在 perOwnerCap 之后的
-    const std::string sql = selectPrefix() +
-        "WHERE created_at < ?1 OR asset_id IN ("
-        "  SELECT a.asset_id FROM " + table + " a"
-        "  WHERE (SELECT COUNT(*) FROM " + table + " b WHERE b.user_id=a.user_id"
-        "         AND (b.created_at > a.created_at OR (b.created_at = a.created_at AND b.rowid > a.rowid))) >= ?2);";
-    sqlite3_stmt *select = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &select, nullptr) != SQLITE_OK)
-        return 0;
-    sqlite3_bind_int64(select, 1, now - ttlSeconds);
-    sqlite3_bind_int(select, 2, perOwnerCap);
-    while (sqlite3_step(select) == SQLITE_ROW)
-        expired.push_back(readAsset(select));
-    sqlite3_finalize(select);
-    if (expired.empty())
+    const bool read = readWhole("查过期的图片", [&]
+    {
+        // TTL 到期的，以及每个 owner 按 created_at 倒序排在 perOwnerCap 之后的
+        SqliteStatement rows(db, selectPrefix() +
+            "WHERE created_at < ?1 OR asset_id IN ("
+            "  SELECT a.asset_id FROM " + table + " a"
+            "  WHERE (SELECT COUNT(*) FROM " + table + " b WHERE b.user_id=a.user_id"
+            "         AND (b.created_at > a.created_at OR (b.created_at = a.created_at AND b.rowid > a.rowid))) >= ?2);");
+        rows.bind(now - ttlSeconds, perOwnerCap);
+        while (rows.next())
+            expired.push_back(readAsset(rows));
+    });
+    if (!read)
         return 0;
 
-    const std::string deleteSql = "DELETE FROM " + table + " WHERE asset_id=?;";
+    std::vector<ImageAsset> removed;
     for (const ImageAsset &asset : expired)
     {
-        sqlite3_stmt *statement = nullptr;
-        if (sqlite3_prepare_v2(db, deleteSql.c_str(), -1, &statement, nullptr) == SQLITE_OK)
-        {
-            sqlite3_bind_text(statement, 1, asset.asset_id.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_step(statement);
-            sqlite3_finalize(statement);
-        }
+        const bool deleted = writeTogether(db, "清理一张过期的图片", [&]
+        { SqliteStatement(db, "DELETE FROM " + table + " WHERE asset_id=?;").bind(asset.asset_id).run(); });
+        // 行没删成，文件就留着：下一次清理还找得到它。这时库多半写不进去，剩下的也等下一次
+        if (!deleted)
+            break;
+        removed.push_back(asset);
     }
-    removeFiles(expired);
-    return expired.size();
+    removeFiles(removed);
+    return removed.size();
 }
 
 std::string ImageAssetStore::readBase64(const ImageAsset &asset) const
@@ -476,15 +449,12 @@ void ImageAssetStore::attachToConversation(uint64_t user_id, const std::string &
     std::lock_guard<std::mutex> lock(mutex);
     if (db == nullptr || asset_id.empty() || message_id <= 0)
         return;
-    sqlite3_stmt *statement = nullptr;
-    const std::string sql = "UPDATE " + table + " SET source_message_id=? WHERE user_id=? AND asset_id=?;";
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK)
-        return;
-    sqlite3_bind_int64(statement, 1, message_id);
-    sqlite3_bind_int64(statement, 2, static_cast<sqlite3_int64>(user_id));
-    sqlite3_bind_text(statement, 3, asset_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(statement);
-    sqlite3_finalize(statement);
+    writeTogether(db, "把图片挂到会话消息上", [&]
+    {
+        SqliteStatement(db, "UPDATE " + table + " SET source_message_id=? WHERE user_id=? AND asset_id=?;")
+            .bind(message_id, user_id, asset_id)
+            .run();
+    });
 }
 
 void ImageAssetStore::removeFiles(const std::vector<ImageAsset> &assets) const
@@ -502,31 +472,18 @@ bool ImageAssetStore::clearUser(uint64_t user_id)
     if (db == nullptr)
         return false;
     std::vector<ImageAsset> assets;
-    sqlite3_stmt *select = nullptr;
-    const std::string selectSql = selectPrefix() + "WHERE user_id=?;";
-    if (sqlite3_prepare_v2(db, selectSql.c_str(), -1, &select, nullptr) == SQLITE_OK)
+    // 先查再删放在一起：没查全就删行，漏掉的文件再也找不到了
+    const bool removed = writeTogether(db, "清除一个人的图片", [&]
     {
-        sqlite3_bind_int64(select, 1, static_cast<sqlite3_int64>(user_id));
-        while (sqlite3_step(select) == SQLITE_ROW)
-            assets.push_back(readAsset(select));
-    }
-    sqlite3_finalize(select);
-    bool removed = false;
-    sqlite3_stmt *deleteStatement = nullptr;
-    const std::string deleteSql = "DELETE FROM " + table + " WHERE user_id=?;";
-    if (sqlite3_prepare_v2(db, deleteSql.c_str(), -1, &deleteStatement, nullptr) == SQLITE_OK)
-    {
-        sqlite3_bind_int64(deleteStatement, 1, static_cast<sqlite3_int64>(user_id));
-        removed = sqlite3_step(deleteStatement) == SQLITE_DONE;
-    }
-    sqlite3_finalize(deleteStatement);
-    if (!removed)
-    {
-        LOG_ERROR("图片资源按人清除失败：" + std::string(sqlite3_errmsg(db)));
-        return false;
-    }
-    removeFiles(assets);
-    return true;
+        SqliteStatement rows(db, selectPrefix() + "WHERE user_id=?;");
+        rows.bind(user_id);
+        while (rows.next())
+            assets.push_back(readAsset(rows));
+        SqliteStatement(db, "DELETE FROM " + table + " WHERE user_id=?;").bind(user_id).run();
+    });
+    if (removed)
+        removeFiles(assets);
+    return removed;
 }
 
 void ImageAssetStore::removeByConversationFrom(uint64_t user_id, int64_t first_message_id)
@@ -535,24 +492,16 @@ void ImageAssetStore::removeByConversationFrom(uint64_t user_id, int64_t first_m
     if (db == nullptr || first_message_id <= 0)
         return;
     std::vector<ImageAsset> assets;
-    sqlite3_stmt *select = nullptr;
-    const std::string selectSql = selectPrefix() + "WHERE user_id=? AND source_message_id>=?;";
-    if (sqlite3_prepare_v2(db, selectSql.c_str(), -1, &select, nullptr) == SQLITE_OK)
+    const bool removed = writeTogether(db, "撤回对话里的图片", [&]
     {
-        sqlite3_bind_int64(select, 1, static_cast<sqlite3_int64>(user_id));
-        sqlite3_bind_int64(select, 2, first_message_id);
-        while (sqlite3_step(select) == SQLITE_ROW)
-            assets.push_back(readAsset(select));
-    }
-    sqlite3_finalize(select);
-    sqlite3_stmt *deleteStatement = nullptr;
-    const std::string deleteSql = "DELETE FROM " + table + " WHERE user_id=? AND source_message_id>=?;";
-    if (sqlite3_prepare_v2(db, deleteSql.c_str(), -1, &deleteStatement, nullptr) == SQLITE_OK)
-    {
-        sqlite3_bind_int64(deleteStatement, 1, static_cast<sqlite3_int64>(user_id));
-        sqlite3_bind_int64(deleteStatement, 2, first_message_id);
-        sqlite3_step(deleteStatement);
-    }
-    sqlite3_finalize(deleteStatement);
-    removeFiles(assets);
+        SqliteStatement rows(db, selectPrefix() + "WHERE user_id=? AND source_message_id>=?;");
+        rows.bind(user_id, first_message_id);
+        while (rows.next())
+            assets.push_back(readAsset(rows));
+        SqliteStatement(db, "DELETE FROM " + table + " WHERE user_id=? AND source_message_id>=?;")
+            .bind(user_id, first_message_id)
+            .run();
+    });
+    if (removed)
+        removeFiles(assets);
 }

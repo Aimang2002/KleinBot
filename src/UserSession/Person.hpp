@@ -25,6 +25,9 @@ struct Person
     // #重置对话/#重置上下文/#人格还原 清空；#删除上条对话（撤回）不动
     std::string context_digest;
 
+    // 启动后第一次用到时没能把之前的对话读回来，user_chatHistory 从空开始；它们还在库里
+    bool history_unread = false;
+
     // 会话设定
     std::string system_prompt;
 

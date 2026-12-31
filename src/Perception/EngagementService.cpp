@@ -229,7 +229,14 @@ EngagementService::EngagementService(const Live<BotIdentity> &bot, GroupContextS
     // 重启续用（消息桶计数是实时数据，不持久化，从活流量自然回填）
     if (store == nullptr)
         return;
-    for (const auto &[groupId, row] : store->loadEngagementCold())
+    const std::optional<std::map<std::uint64_t, EngagementColdRow>> stored = store->loadEngagementCold();
+    if (!stored)
+    {
+        LOG_ERROR("冷启动基线状态没读出来，这次运行从头学、不写回库，免得盖掉原来的");
+        keepsColdState = false;
+        return;
+    }
+    for (const auto &[groupId, row] : *stored)
     {
         ColdState &cold = colds[groupId];
         cold.hourlyEma = row.hourlyEma;
@@ -547,7 +554,7 @@ bool EngagementService::coldCheckLocked(std::uint64_t groupId, ColdState &cold,
 
 void EngagementService::persistColdLocked(std::uint64_t groupId)
 {
-    if (store == nullptr)
+    if (store == nullptr || !keepsColdState)
         return;
     auto it = colds.find(groupId);
     if (it == colds.end())

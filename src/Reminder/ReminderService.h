@@ -9,6 +9,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,8 @@ struct DueEvent
 
 // 提醒调度门面：SQLite 持久化 + 内存到期队列。
 // 单一 mutex 同时保护队列与排队/取消/触发/回执的一致性；
-// 构造时重建内存队列，超过补发窗口的漏触发事件直接删除。
+// 构造时重建内存队列，超过补发窗口的漏触发事件直接删除；没读成的提醒这次运行不会响（记 ERROR，
+// 库里不动，下次启动再补）。
 //
 // 到期的提醒取出时只标“发送中”，有了送达结果才算完：
 //   送达、或不确定（可能已经送到） → 一次性的删掉，重复的等下一次
@@ -49,12 +51,20 @@ public:
 
     // 用户看得到的提醒：还会触发的，和多次没送到、标成失败的。
     // 一次性提醒“发送中”时不列出，也不能取消：它已经响了，收不回来
-    std::vector<ReminderRecord> list(uint64_t user_id);
+    // 没读成返回空，和“一条都没有”不同
+    std::optional<std::vector<ReminderRecord>> list(uint64_t user_id);
 
-    std::size_t pendingCount(uint64_t user_id) { return store.countForUser(user_id); }
+    // 没读成返回空
+    std::optional<std::size_t> pendingCount(uint64_t user_id) { return store.countForUser(user_id); }
 
+    enum class CancelResult
+    {
+        Cancelled,
+        NotFound, // 没有这条，或不是这个人的
+        Failed    // 库没读成或没删成：提醒还在，到点照样会响
+    };
     // 取消提醒，校验归属防止跨用户删除
-    bool cancel(uint64_t user_id, int64_t id);
+    CancelResult cancel(uint64_t user_id, int64_t id);
 
     // 取出到期事件并标成“发送中”，至多 limit 条，按到期先后；取不下的留在队列里，状态不变。
     // daily/weekly 同时滚动到下一次并重新入队。

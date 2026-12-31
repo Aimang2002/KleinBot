@@ -123,16 +123,16 @@ TEST(ReminderStoreIntegrationTest, InsertsListsCountsDeletesAndUpdates)
     EXPECT_GT(other, 0);
 
     // listForUser 按 trigger_at 升序，用户隔离
-    const auto userTen = store.listForUser(10);
+    const auto userTen = store.listForUser(10).value();
     ASSERT_EQ(userTen.size(), 2U);
     EXPECT_EQ(userTen[0].content, "second");
     EXPECT_EQ(userTen[0].repeat_rule, "daily");
     EXPECT_EQ(userTen[1].content, "first");
-    EXPECT_EQ(store.listForUser(20).size(), 1U);
+    EXPECT_EQ(store.listForUser(20).value().size(), 1U);
     EXPECT_EQ(store.countForUser(10), 2U);
 
     EXPECT_TRUE(store.updateTrigger(second, 3000));
-    const auto updated = store.listForUser(10);
+    const auto updated = store.listForUser(10).value();
     EXPECT_EQ(updated[1].trigger_at, 3000);
 
     EXPECT_TRUE(store.deleteById(first));
@@ -140,7 +140,7 @@ TEST(ReminderStoreIntegrationTest, InsertsListsCountsDeletesAndUpdates)
     EXPECT_EQ(store.countForUser(10), 1U);
 
     // loadPending 返回全部用户，按 trigger_at 升序
-    const auto pending = store.loadPending();
+    const auto pending = store.loadPending().value();
     ASSERT_EQ(pending.size(), 2U);
     EXPECT_LE(pending[0].trigger_at, pending[1].trigger_at);
 }
@@ -175,12 +175,12 @@ TEST(ReminderServiceTest, FiresOneShotOnceAndRollsDailyForward)
     EXPECT_EQ(second[0].scheduled_at, dailyAt);
 
     // 一次性已删行，每日仍在队列且滚动后不会再触发
-    const auto remaining = service.list(10);
+    const auto remaining = service.list(10).value();
     ASSERT_EQ(remaining.size(), 1U);
     EXPECT_EQ(remaining[0].id, dailyId);
     EXPECT_EQ(remaining[0].trigger_at, dailyAt + 86400);
     EXPECT_TRUE(service.popDue(dailyAt + 1).empty());
-    EXPECT_FALSE(service.cancel(10, oneShotId));
+    EXPECT_EQ(service.cancel(10, oneShotId), ReminderService::CancelResult::NotFound);
 }
 
 TEST(ReminderServiceTest, SameSecondEventsBothFire)
@@ -209,9 +209,9 @@ TEST(ReminderServiceTest, CancelValidatesOwnership)
 
     const int64_t id = service.add(10, "mine", nowSeconds() + 600, "none");
     EXPECT_GT(id, 0);
-    EXPECT_FALSE(service.cancel(20, id));
-    EXPECT_TRUE(service.cancel(10, id));
-    EXPECT_TRUE(service.list(10).empty());
+    EXPECT_EQ(service.cancel(20, id), ReminderService::CancelResult::NotFound);
+    EXPECT_EQ(service.cancel(10, id), ReminderService::CancelResult::Cancelled);
+    EXPECT_TRUE(service.list(10).value().empty());
 }
 
 TEST(ReminderServiceTest, RecoversMissedOneShotWithinWindowAndDropsBeyond)
@@ -233,7 +233,7 @@ TEST(ReminderServiceTest, RecoversMissedOneShotWithinWindowAndDropsBeyond)
     EXPECT_EQ(due[0].content, "missed-recently");
     EXPECT_TRUE(due[0].late);
     // 超窗事件被丢弃，两条都不再存在
-    EXPECT_TRUE(store.loadPending().empty());
+    EXPECT_TRUE(store.loadPending().value().empty());
 }
 
 TEST(ReminderServiceTest, RecoversMissedDailyByFiringOnceThenRolling)
@@ -257,7 +257,7 @@ TEST(ReminderServiceTest, RecoversMissedDailyByFiringOnceThenRolling)
 
     // 补发一次后滚动到下一次（严格晚于 now），不再立即触发
     EXPECT_TRUE(service.popDue(now).empty());
-    const auto remaining = service.list(10);
+    const auto remaining = service.list(10).value();
     ASSERT_EQ(remaining.size(), 1U);
     EXPECT_GT(remaining[0].trigger_at, now);
     EXPECT_EQ(remaining[0].repeat_rule, "daily");
@@ -275,21 +275,21 @@ TEST(ReminderDeliveryTest, OneShotIsDeletedOnlyAfterItWasDelivered)
     const auto due = service.popDue(now);
     ASSERT_EQ(due.size(), 1U);
     EXPECT_FALSE(due[0].correlation_id.empty());
-    ASSERT_EQ(store.loadSending().size(), 1U) << "还没有送达结果：库里要留着";
+    ASSERT_EQ(store.loadSending().value().size(), 1U) << "还没有送达结果：库里要留着";
     // 已经响了、收不回来：不列出，也不能取消
-    EXPECT_TRUE(service.list(10).empty());
-    EXPECT_FALSE(service.cancel(10, id));
+    EXPECT_TRUE(service.list(10).value().empty());
+    EXPECT_EQ(service.cancel(10, id), ReminderService::CancelResult::NotFound);
     EXPECT_EQ(service.pendingCount(10), 0U);
 
     DeliveryReceipt someoneElse;
     someoneElse.correlation_id = "outreach-1-1";
     someoneElse.status = "sent";
     service.onReceipt(someoneElse);
-    EXPECT_EQ(store.loadSending().size(), 1U) << "别人的回执不算";
+    EXPECT_EQ(store.loadSending().value().size(), 1U) << "别人的回执不算";
 
     service.onReceipt(receiptFor(due[0], "sent"));
-    EXPECT_TRUE(store.loadSending().empty());
-    EXPECT_TRUE(store.loadPending().empty());
+    EXPECT_TRUE(store.loadSending().value().empty());
+    EXPECT_TRUE(store.loadPending().value().empty());
 }
 
 // Issue #27：渲染途中或还在发送队列里时进程退出，下次启动补发
@@ -355,7 +355,7 @@ TEST(ReminderDeliveryTest, RejectedReminderIsRetriedThenKeptAsFailed)
             reject(due[0]);
             EXPECT_TRUE(service.popDue(now + ReminderService::kRetryDelaySeconds - 1).empty())
                 << "不到一分钟不重试";
-            EXPECT_EQ(service.list(10).size(), 1U) << "等着重试时看得到";
+            EXPECT_EQ(service.list(10).value().size(), 1U) << "等着重试时看得到";
             due = popRetry(service);
             ASSERT_EQ(due.size(), 1U);
             EXPECT_EQ(due[0].scheduled_at, now) << "说给用户的仍是原定时间";
@@ -367,14 +367,14 @@ TEST(ReminderDeliveryTest, RejectedReminderIsRetriedThenKeptAsFailed)
     ReminderStore store(dbPath);
     ReminderService service(store);
     EXPECT_TRUE(service.popDue(nowSeconds() + 86400).empty()) << "重启后也不再自动发";
-    const auto kept = service.list(10);
+    const auto kept = service.list(10).value();
     ASSERT_EQ(kept.size(), 1U);
     EXPECT_EQ(kept[0].state, reminder_state::kFailed);
     EXPECT_EQ(service.pendingCount(10), 0U) << "不占待触发名额";
     ListRemindersAction listAction(service);
     EXPECT_NE(listAction.execute({}, {10, 0, ""}).content.find("没能送达"), std::string::npos);
-    EXPECT_TRUE(service.cancel(10, id));
-    EXPECT_TRUE(service.list(10).empty());
+    EXPECT_EQ(service.cancel(10, id), ReminderService::CancelResult::Cancelled);
+    EXPECT_TRUE(service.list(10).value().empty());
 }
 
 // 超时、断连时可能已经送到：按送达处理，不重发
@@ -389,7 +389,7 @@ TEST(ReminderDeliveryTest, UnknownReceiptCountsAsDelivered)
     ASSERT_EQ(due.size(), 1U);
 
     service.onReceipt(receiptFor(due[0], "unknown"));
-    EXPECT_TRUE(store.loadSending().empty());
+    EXPECT_TRUE(store.loadSending().value().empty());
     EXPECT_TRUE(popRetry(service).empty());
 }
 
@@ -412,7 +412,7 @@ TEST(ReminderDeliveryTest, ExceptionWhileSendingIsRetried)
     ASSERT_EQ(retried.size(), 1U);
     EXPECT_EQ(retried[0].content, "喝水");
     service.onReceipt(receiptFor(due[0], "sent"));
-    EXPECT_EQ(store.loadSending().size(), 1U);
+    EXPECT_EQ(store.loadSending().value().size(), 1U);
 }
 
 // 重复提醒：这一次没送到只重试这一次，不影响下一次，也不会排成两份
@@ -432,8 +432,8 @@ TEST(ReminderDeliveryTest, DailyReminderRetriesThisOccurrenceAndKeepsTheNext)
     ASSERT_EQ(due.size(), 1U);
     EXPECT_EQ(due[0].scheduled_at, now);
     service.onReceipt(receiptFor(due[0], "sent"));
-    ASSERT_EQ(service.list(10).size(), 1U);
-    EXPECT_EQ(service.list(10)[0].trigger_at, tomorrow);
+    ASSERT_EQ(service.list(10).value().size(), 1U);
+    EXPECT_EQ(service.list(10).value()[0].trigger_at, tomorrow);
     EXPECT_EQ(service.popDue(tomorrow).size(), 1U);
 }
 
@@ -457,7 +457,7 @@ TEST(ReminderDeliveryTest, DailyReminderGivesUpOnlyThisOccurrence)
     service.onReceipt(receiptFor(due[0], "failed"));
     EXPECT_TRUE(popRetry(service).empty());
 
-    const auto kept = service.list(10);
+    const auto kept = service.list(10).value();
     ASSERT_EQ(kept.size(), 1U);
     EXPECT_EQ(kept[0].state, reminder_state::kWaiting);
     EXPECT_EQ(kept[0].trigger_at, now + 86400);
@@ -493,8 +493,8 @@ TEST(ReminderDeliveryTest, RestartWhileSendingDailyKeepsItsSchedule)
     }
     for (const uint64_t user : {10, 20})
     {
-        ASSERT_EQ(service.list(user).size(), 1U);
-        EXPECT_EQ(service.list(user)[0].trigger_at, today + 86400);
+        ASSERT_EQ(service.list(user).value().size(), 1U);
+        EXPECT_EQ(service.list(user).value()[0].trigger_at, today + 86400);
     }
 }
 
@@ -526,7 +526,7 @@ TEST(ReminderStoreIntegrationTest, AddsDeliveryColumnsToAnOldTable)
     ASSERT_TRUE(executeSql(dbPath, oldInsert + "'换回旧程序时设的', " + now + ", 'none', " + now + ");"));
     ReminderStore store(dbPath);
     ReminderService service(store);
-    ASSERT_EQ(service.list(10).size(), 1U);
+    ASSERT_EQ(service.list(10).value().size(), 1U);
     EXPECT_EQ(service.popDue(nowSeconds()).size(), 1U);
 }
 
@@ -547,7 +547,7 @@ TEST(ReminderOriginTest, AddsTheColumnToAnOldTableAndRecordsNewOnes)
     context.conversation_id = "会话甲";
     action.execute({{"content", "喝水"}, {"time", futureIsoTime()}}, context);
 
-    const auto reminders = service.list(10);
+    const auto reminders = service.list(10).value();
     ASSERT_EQ(reminders.size(), 2U);
     EXPECT_EQ(reminders[0].content, "以前的");
     EXPECT_EQ(reminders[0].origin, "");
@@ -571,9 +571,9 @@ TEST(ReminderOriginTest, RemindersKeepWorkingWhenTheColumnCannotBeAdded)
     ASSERT_TRUE(store.isOpen());
     ReminderService service(store);
     EXPECT_GT(service.add(10, "喝水", nowSeconds(), "none", "会话甲"), 0);
-    ASSERT_EQ(service.list(10).size(), 1U);
-    EXPECT_EQ(service.list(10)[0].content, "喝水");
-    EXPECT_EQ(service.list(10)[0].origin, "");
+    ASSERT_EQ(service.list(10).value().size(), 1U);
+    EXPECT_EQ(service.list(10).value()[0].content, "喝水");
+    EXPECT_EQ(service.list(10).value()[0].origin, "");
     EXPECT_EQ(service.popDue(nowSeconds()).size(), 1U);
 }
 
@@ -605,9 +605,9 @@ TEST(SetReminderActionTest, RegistersValidReminderAndReportsId)
         {10, 0, "每天早上提醒我喝水"});
     EXPECT_NE(result.content.find("提醒已设置"), std::string::npos);
     EXPECT_NE(result.content.find("每天重复"), std::string::npos);
-    ASSERT_EQ(service.list(10).size(), 1U);
-    EXPECT_EQ(service.list(10)[0].content, "喝水");
-    EXPECT_EQ(service.list(10)[0].repeat_rule, "daily");
+    ASSERT_EQ(service.list(10).value().size(), 1U);
+    EXPECT_EQ(service.list(10).value()[0].content, "喝水");
+    EXPECT_EQ(service.list(10).value()[0].repeat_rule, "daily");
 }
 
 TEST(SetReminderActionTest, RejectsInvalidTimeContentAndRepeat)
@@ -635,7 +635,7 @@ TEST(SetReminderActionTest, RejectsInvalidTimeContentAndRepeat)
                              context)
                   .content.find("错误"),
               std::string::npos);
-    EXPECT_TRUE(service.list(10).empty());
+    EXPECT_TRUE(service.list(10).value().empty());
 }
 
 TEST(SetReminderActionTest, EnforcesPerUserPendingCap)
@@ -689,7 +689,7 @@ TEST(ListAndCancelReminderActionTest, RoundTripsReminderLifecycle)
               std::string::npos);
     EXPECT_NE(cancelAction.execute({{"id", 1}}, {10, 0, ""}).content.find("已取消"),
               std::string::npos);
-    EXPECT_TRUE(service.list(10).empty());
+    EXPECT_TRUE(service.list(10).value().empty());
     EXPECT_NE(cancelAction.execute({{"id", 1}}, {10, 0, ""}).content.find("未找到"),
               std::string::npos);
     EXPECT_NE(cancelAction.execute({}, {10, 0, ""}).content.find("错误"),

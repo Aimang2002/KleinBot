@@ -74,7 +74,8 @@ struct Harness
 
 std::string slotValue(MemoryStore &store, std::uint64_t user, const std::string &predicate)
 {
-    for (const SubjectSlot &slot : store.cardSlots(user))
+    const std::vector<SubjectSlot> slots = store.cardSlots(user).value();
+    for (const SubjectSlot &slot : slots)
         if (slot.predicate == predicate)
             return slot.value;
     return {};
@@ -537,9 +538,9 @@ TEST(PersonCardMarkTest, ClearingAnEntryClearsItsMark)
         {
             Harness harness;
             ASSERT_TRUE(harness.cards.write(kAqing, slot, "爱钓鱼", 1, roundOf(1, OthersMayKnow::No)).ok);
-            ASSERT_EQ(harness.store.cardSlots(kAqing).size(), 2U);
+            ASSERT_EQ(harness.store.cardSlots(kAqing).value().size(), 2U);
             ASSERT_TRUE(harness.cards.write(kAqing, slot, "", 1, roundOf(2, whenClearing)).ok);
-            EXPECT_TRUE(harness.store.cardSlots(kAqing).empty()) << slot;
+            EXPECT_TRUE(harness.store.cardSlots(kAqing).value().empty()) << slot;
         }
 }
 
@@ -551,10 +552,12 @@ TEST(PersonCardMarkTest, MarksNeverShowUpInRecallOrExtraction)
     ASSERT_TRUE(harness.cards.write(kAqing, "note", "爱钓大鱼", 1, roundOf(2, OthersMayKnow::No)).ok);
     for (const std::string temporal : {"current", "earliest", "previous", "timeline"})
         for (const std::string predicate : {"others_may_know", "card.others_may_know.note1", "钓鱼", "card", ""})
-            for (const StructuredFactResult &fact :
-                 harness.store.searchFacts(kAqing, {{"user:self", predicate, temporal}}, 50))
+        {
+            const auto facts = harness.store.searchFacts(kAqing, {{"user:self", predicate, temporal}}, 50).value();
+            for (const StructuredFactResult &fact : facts)
                 EXPECT_EQ(fact.predicate, "card.note1") << temporal << " " << predicate;
-    EXPECT_EQ(harness.store.searchFacts(kAqing, {{"user:self", "card.note1", "timeline"}}, 50).size(), 2U);
+        }
+    EXPECT_EQ(harness.store.searchFacts(kAqing, {{"user:self", "card.note1", "timeline"}}, 50).value().size(), 2U);
     for (const StructuredFactQuery &query :
          harness.store.planFactQueries(kAqing, "我的 card.others_may_know.note1 爱钓大鱼吗", 50))
         EXPECT_EQ(query.predicate, "card.note1");
@@ -583,7 +586,7 @@ TEST(PersonCardMarkTest, TheToolIsUnchangedUnlessItAsks)
     speaking.user_id = kAqing;
     action.execute({{"slot", "note"}, {"value", "爱钓鱼"}, {"others_may_know", true}}, speaking);
     EXPECT_EQ(firstNoteMark(harness), OthersMayKnow::Unmarked);
-    EXPECT_EQ(harness.store.cardSlots(kAqing).size(), 1U);
+    EXPECT_EQ(harness.store.cardSlots(kAqing).value().size(), 1U);
 }
 
 TEST(PersonCardMarkTest, TheToolAsksAndKeepsTheEntryWhenTheAnswerIsMissing)

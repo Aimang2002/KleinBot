@@ -9,6 +9,22 @@
 
 namespace
 {
+ReminderRecord readRecord(const SqliteStatement &row)
+{
+    ReminderRecord record;
+    record.id = row.integer(0);
+    record.user_id = static_cast<uint64_t>(row.integer(1));
+    record.content = row.text(2);
+    record.trigger_at = row.integer(3);
+    record.repeat_rule = row.text(4);
+    record.created_at = row.integer(5);
+    record.state = row.text(6);
+    record.occurrence_at = row.integer(7);
+    record.attempts = static_cast<int>(row.integer(8));
+    record.origin = row.text(9);
+    return record;
+}
+
 // 还会触发：等着的，和正在送这一次、之后还有下一次的重复提醒
 constexpr const char *kWillTrigger =
     "(state='waiting' OR (state='sending' AND repeat_rule<>'none'))";
@@ -61,27 +77,10 @@ ReminderStore::ReminderStore(const std::string &dbPath)
 
 std::string ReminderStore::selectColumns() const
 {
-    // 列的顺序与 rowToRecord 一致
+    // 列的顺序与 readRecord 一致
     return std::string("SELECT id, user_id, content, trigger_at, repeat_rule, created_at,"
                        " state, occurrence_at, attempts, ") +
            (hasOriginColumn ? "origin" : "''") + " FROM reminders ";
-}
-
-ReminderRecord ReminderStore::rowToRecord(sqlite3_stmt *stmt)
-{
-    ReminderRecord record;
-    record.id = static_cast<int64_t>(sqlite3_column_int64(stmt, 0));
-    record.user_id = static_cast<uint64_t>(sqlite3_column_int64(stmt, 1));
-    record.content = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-    record.trigger_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 3));
-    const char *repeat = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 4));
-    record.repeat_rule = repeat ? repeat : "none";
-    record.created_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 5));
-    record.state = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 6));
-    record.occurrence_at = static_cast<int64_t>(sqlite3_column_int64(stmt, 7));
-    record.attempts = sqlite3_column_int(stmt, 8);
-    record.origin = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 9));
-    return record;
 }
 
 int64_t ReminderStore::insert(uint64_t user_id, const std::string &content,
@@ -91,139 +90,112 @@ int64_t ReminderStore::insert(uint64_t user_id, const std::string &content,
     std::lock_guard<std::mutex> lock(dbMutex);
     if (!db)
         return 0;
-    const char *sql =
-        hasOriginColumn
-            ? "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at, origin) "
-              "VALUES (?,?,?,?,?,?);"
-            : "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at) "
-              "VALUES (?,?,?,?,?);";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    int64_t id = 0;
+    const bool stored = writeTogether(db, "存一条提醒", [&]
     {
-        LOG_ERROR("reminders insert prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return 0;
-    }
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-    sqlite3_bind_text(stmt, 2, content.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(trigger_at));
-    sqlite3_bind_text(stmt, 4, repeat_rule.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 5, static_cast<sqlite3_int64>(std::time(nullptr)));
-    if (hasOriginColumn)
-        sqlite3_bind_text(stmt, 6, origin.c_str(), -1, SQLITE_TRANSIENT);
-    int64_t insertedId = 0;
-    if (sqlite3_step(stmt) != SQLITE_DONE)
-        LOG_ERROR("reminders insert step 失败：" + std::string(sqlite3_errmsg(db)));
-    else
-        insertedId = static_cast<int64_t>(sqlite3_last_insert_rowid(db));
-    sqlite3_finalize(stmt);
-    return insertedId;
+        SqliteStatement reminder(
+            db, hasOriginColumn
+                    ? "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at, origin) "
+                      "VALUES (?,?,?,?,?,?);"
+                    : "INSERT INTO reminders (user_id, content, trigger_at, repeat_rule, created_at) "
+                      "VALUES (?,?,?,?,?);");
+        reminder.bind(user_id, content, trigger_at, repeat_rule, static_cast<int64_t>(std::time(nullptr)));
+        if (hasOriginColumn)
+            reminder.bind(origin);
+        id = reminder.insert();
+    });
+    return stored ? id : 0;
 }
 
-std::vector<ReminderRecord> ReminderStore::listForUser(uint64_t user_id)
+std::optional<std::vector<ReminderRecord>> ReminderStore::listForUser(uint64_t user_id)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    std::vector<ReminderRecord> out;
     if (!db)
-        return out;
-    const std::string sql = selectColumns() + "WHERE user_id=? AND (" + kWillTrigger +
-                            " OR state='failed') ORDER BY trigger_at ASC, id ASC;";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return std::nullopt;
+    std::vector<ReminderRecord> records;
+    const bool read = readWhole("读一个人的提醒", [&]
     {
-        LOG_ERROR("reminders listForUser prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return out;
-    }
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-        out.push_back(rowToRecord(stmt));
-    sqlite3_finalize(stmt);
-    return out;
+        SqliteStatement rows(db, selectColumns() + "WHERE user_id=? AND (" + kWillTrigger +
+                                     " OR state='failed') ORDER BY trigger_at ASC, id ASC;");
+        rows.bind(user_id);
+        while (rows.next())
+            records.push_back(readRecord(rows));
+    });
+    if (!read)
+        return std::nullopt;
+    return records;
 }
 
-std::size_t ReminderStore::countForUser(uint64_t user_id)
+std::optional<std::size_t> ReminderStore::countForUser(uint64_t user_id)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
+    if (!db)
+        return std::nullopt;
     std::size_t count = 0;
-    if (!db)
-        return count;
-    const std::string sql =
-        std::string("SELECT COUNT(*) FROM reminders WHERE user_id=? AND ") + kWillTrigger + ";";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    const bool read = readWhole("数一个人的提醒", [&]
     {
-        LOG_ERROR("reminders countForUser prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return count;
-    }
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(user_id));
-    if (sqlite3_step(stmt) == SQLITE_ROW)
-        count = static_cast<std::size_t>(sqlite3_column_int64(stmt, 0));
-    sqlite3_finalize(stmt);
+        SqliteStatement row(
+            db, std::string("SELECT COUNT(*) FROM reminders WHERE user_id=? AND ") + kWillTrigger + ";");
+        if (row.bind(user_id).next())
+            count = static_cast<std::size_t>(row.integer(0));
+    });
+    if (!read)
+        return std::nullopt;
     return count;
 }
 
-std::vector<ReminderRecord> ReminderStore::loadPending()
+std::optional<std::vector<ReminderRecord>> ReminderStore::loadPending()
 {
     return loadByState(reminder_state::kWaiting);
 }
 
-std::vector<ReminderRecord> ReminderStore::loadSending()
+std::optional<std::vector<ReminderRecord>> ReminderStore::loadSending()
 {
     return loadByState(reminder_state::kSending);
 }
 
-std::vector<ReminderRecord> ReminderStore::loadByState(const char *state)
+std::optional<std::vector<ReminderRecord>> ReminderStore::loadByState(const char *state)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
-    std::vector<ReminderRecord> out;
     if (!db)
-        return out;
-    const std::string sql =
-        selectColumns() + "WHERE state=? ORDER BY trigger_at ASC, id ASC;";
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return std::nullopt;
+    std::vector<ReminderRecord> records;
+    const bool read = readWhole(std::string("读状态为 ") + state + " 的提醒", [&]
     {
-        LOG_ERROR("reminders loadByState prepare 失败：" + std::string(sqlite3_errmsg(db)));
-        return out;
-    }
-    sqlite3_bind_text(stmt, 1, state, -1, SQLITE_TRANSIENT);
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-        out.push_back(rowToRecord(stmt));
-    sqlite3_finalize(stmt);
-    return out;
+        SqliteStatement rows(db, selectColumns() + "WHERE state=? ORDER BY trigger_at ASC, id ASC;");
+        rows.bind(state);
+        while (rows.next())
+            records.push_back(readRecord(rows));
+    });
+    if (!read)
+        return std::nullopt;
+    return records;
 }
 
-bool ReminderStore::updateRow(const char *operation, const char *sql, const std::vector<int64_t> &values)
+bool ReminderStore::updateRow(const std::string &purpose, const char *sql, const std::vector<int64_t> &values)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (!db)
         return false;
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    std::size_t changed = 0;
+    const bool written = writeTogether(db, purpose, [&]
     {
-        LOG_ERROR("reminders " + std::string(operation) + " prepare 失败：" +
-                  std::string(sqlite3_errmsg(db)));
-        return false;
-    }
-    int index = 1;
-    for (const int64_t value : values)
-        sqlite3_bind_int64(stmt, index++, static_cast<sqlite3_int64>(value));
-    const bool done = sqlite3_step(stmt) == SQLITE_DONE;
-    if (!done)
-        LOG_ERROR("reminders " + std::string(operation) + " step 失败：" +
-                  std::string(sqlite3_errmsg(db)));
-    const bool changed = done && sqlite3_changes(db) > 0;
-    sqlite3_finalize(stmt);
-    return changed;
+        SqliteStatement row(db, sql);
+        for (const int64_t value : values)
+            row.bind(value);
+        changed = row.run();
+    });
+    return written && changed > 0;
 }
 
 bool ReminderStore::deleteById(int64_t id)
 {
-    return updateRow("delete", "DELETE FROM reminders WHERE id=?;", {id});
+    return updateRow("删一条提醒", "DELETE FROM reminders WHERE id=?;", {id});
 }
 
 bool ReminderStore::updateTrigger(int64_t id, int64_t trigger_at)
 {
-    return updateRow("updateTrigger",
+    return updateRow("把提醒滚动到下一次",
                      "UPDATE reminders SET trigger_at=?, state='waiting', occurrence_at=0, attempts=0"
                      " WHERE id=?;",
                      {trigger_at, id});
@@ -231,7 +203,7 @@ bool ReminderStore::updateTrigger(int64_t id, int64_t trigger_at)
 
 bool ReminderStore::markSending(int64_t id, int64_t occurrence_at, int attempts, int64_t nextTrigger)
 {
-    return updateRow("markSending",
+    return updateRow("把提醒标成发送中",
                      "UPDATE reminders SET state='sending', occurrence_at=?, attempts=?, trigger_at=?"
                      " WHERE id=?;",
                      {occurrence_at, attempts, nextTrigger, id});
@@ -239,18 +211,18 @@ bool ReminderStore::markSending(int64_t id, int64_t occurrence_at, int attempts,
 
 bool ReminderStore::scheduleRetry(int64_t id, int64_t retryAt)
 {
-    return updateRow("scheduleRetry",
+    return updateRow("给提醒排重试",
                      "UPDATE reminders SET state='waiting', trigger_at=? WHERE id=?;", {retryAt, id});
 }
 
 bool ReminderStore::markFailed(int64_t id)
 {
-    return updateRow("markFailed", "UPDATE reminders SET state='failed' WHERE id=?;", {id});
+    return updateRow("把提醒标成没送到", "UPDATE reminders SET state='failed' WHERE id=?;", {id});
 }
 
 bool ReminderStore::finishOccurrence(int64_t id)
 {
-    return updateRow("finishOccurrence",
+    return updateRow("把提醒的这一次标成结束",
                      "UPDATE reminders SET state='waiting', occurrence_at=0, attempts=0 WHERE id=?;",
                      {id});
 }

@@ -35,10 +35,16 @@ ReminderService::ReminderService(ReminderStore &store) : store(store)
     const int64_t now = nowSeconds();
     int64_t recovered = 0;
     int64_t dropped = 0;
-    std::vector<ReminderRecord> records = store.loadPending();
+    std::optional<std::vector<ReminderRecord>> pending = store.loadPending();
+    std::optional<std::vector<ReminderRecord>> unsettled = store.loadSending();
+    if (!pending || !unsettled)
+        LOG_ERROR("之前设的提醒没全读出来，没读出来的这次运行不会响；库里的不动，库好了重启再补");
+    std::vector<ReminderRecord> records;
+    if (pending)
+        records = std::move(*pending);
     // 退出时还停在“发送中”的没有等到送达结果，和漏触发的一样补发
-    for (ReminderRecord &record : store.loadSending())
-        records.push_back(std::move(record));
+    if (unsettled)
+        records.insert(records.end(), unsettled->begin(), unsettled->end());
     for (const ReminderRecord &record : records)
     {
         DueEvent event = eventFrom(record);
@@ -123,26 +129,31 @@ int64_t ReminderService::add(uint64_t user_id, const std::string &content,
     return id;
 }
 
-std::vector<ReminderRecord> ReminderService::list(uint64_t user_id)
+std::optional<std::vector<ReminderRecord>> ReminderService::list(uint64_t user_id)
 {
     return store.listForUser(user_id);
 }
 
-bool ReminderService::cancel(uint64_t user_id, int64_t id)
+ReminderService::CancelResult ReminderService::cancel(uint64_t user_id, int64_t id)
 {
     if (id <= 0)
-        return false;
+        return CancelResult::NotFound;
     // 校验归属、出队、删行都在锁内，和触发、回执互不穿插
     std::lock_guard<std::mutex> lock(queueMutex);
     const auto visible = store.listForUser(user_id);
-    const bool owned = std::any_of(visible.begin(), visible.end(),
+    if (!visible)
+        return CancelResult::Failed;
+    const bool owned = std::any_of(visible->begin(), visible->end(),
                                    [id](const ReminderRecord &record) { return record.id == id; });
     if (!owned)
-        return false;
+        return CancelResult::NotFound;
+    // 先删库再出队：没删成就什么都不动，不能说已经取消了
+    if (!store.deleteById(id))
+        return CancelResult::Failed;
     removeFromQueue(id);
     // 重复提醒正在送的那一次收不回来，但之后没送到也不再重试
     sending.erase(id);
-    return store.deleteById(id);
+    return CancelResult::Cancelled;
 }
 
 std::vector<DueEvent> ReminderService::popDue(int64_t now, std::size_t limit)

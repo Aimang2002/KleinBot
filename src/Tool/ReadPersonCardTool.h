@@ -49,8 +49,11 @@ public:
         if (!user || !includes(ctx.readable_cards, *user))
             return {"看不到这个人的卡片。", {}, {}};
 
+        const std::optional<PersonCard> card = cards.read(*user);
+        if (!card)
+            return {"这张卡片没读出来，不知道上面有什么，请稍后再试。", {}, {}};
         const std::string entries =
-            renderCardEntries(cards.load(*user), {ctx.card_notes, includes(ctx.whole_cards, *user)});
+            renderCardEntries(*card, {ctx.card_notes, includes(ctx.whole_cards, *user)});
         if (entries.empty())
             return {"这张卡片上没有你记下的内容。", {}, {}};
         ToolResult result;

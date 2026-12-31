@@ -1,7 +1,6 @@
 #include "ModelUsageStore.h"
 #include "SchemaUpgrade.h"
 #include "SqliteStatement.h"
-#include "../Log/Log.h"
 #include "../utils/LocalDate.h"
 
 #include <ctime>
@@ -70,23 +69,13 @@ constexpr const char *kConversationTotals =
     "FROM model_calls WHERE conversation_id=? AND called_at>=? AND called_at<? "
     "GROUP BY label ORDER BY SUM(input_tokens) DESC, COUNT(*) DESC, label;";
 
-// 六列：名字、次数、失败、输入、命中、输出。读完即释放语句
-std::vector<ModelUsageTotal> readRows(sqlite3_stmt *stmt)
+// 六列：名字、次数、失败、输入、命中、输出
+std::vector<ModelUsageTotal> readTotals(SqliteStatement &rows)
 {
     std::vector<ModelUsageTotal> totals;
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        ModelUsageTotal total;
-        const unsigned char *name = sqlite3_column_text(stmt, 0);
-        total.name = name != nullptr ? reinterpret_cast<const char *>(name) : "";
-        total.calls = sqlite3_column_int64(stmt, 1);
-        total.failures = sqlite3_column_int64(stmt, 2);
-        total.input_tokens = sqlite3_column_int64(stmt, 3);
-        total.cached_input_tokens = sqlite3_column_int64(stmt, 4);
-        total.output_tokens = sqlite3_column_int64(stmt, 5);
-        totals.push_back(std::move(total));
-    }
-    sqlite3_finalize(stmt);
+    while (rows.next())
+        totals.push_back({rows.text(0), rows.integer(1), rows.integer(2), rows.integer(3), rows.integer(4),
+                          rows.integer(5)});
     return totals;
 }
 } // namespace
@@ -101,11 +90,6 @@ std::int64_t ModelUsageStore::now() const
     return clock ? clock() : static_cast<std::int64_t>(std::time(nullptr));
 }
 
-bool ModelUsageStore::execute(const char *sql)
-{
-    return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK;
-}
-
 void ModelUsageStore::report(const ModelUsage &usage)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
@@ -113,51 +97,17 @@ void ModelUsageStore::report(const ModelUsage &usage)
         return;
     const std::int64_t calledAt = now();
     const std::string today = localDateIsoOf(static_cast<std::time_t>(calledAt));
-
-    if (execute("BEGIN IMMEDIATE;"))
+    writeTogether(db, "记模型用量", [&]
     {
-        if (addToDay(usage, today) && addCall(usage, calledAt) && execute("COMMIT;"))
-            return;
-        LOG_WARNING("模型用量没记上：" + std::string(sqlite3_errmsg(db)));
-        execute("ROLLBACK;");
-        return;
-    }
-    LOG_WARNING("模型用量没记上：" + std::string(sqlite3_errmsg(db)));
-}
-
-bool ModelUsageStore::addToDay(const ModelUsage &usage, const std::string &localDate)
-{
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, kAddUsage, -1, &stmt, nullptr) != SQLITE_OK)
-        return false;
-    sqlite3_bind_text(stmt, 1, localDate.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, usage.model.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, usage.label.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 4, usage.ok ? 0 : 1);
-    sqlite3_bind_int(stmt, 5, usage.input_tokens);
-    sqlite3_bind_int(stmt, 6, usage.cached_input_tokens);
-    sqlite3_bind_int(stmt, 7, usage.output_tokens);
-    const bool added = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
-    return added;
-}
-
-bool ModelUsageStore::addCall(const ModelUsage &usage, std::int64_t calledAt)
-{
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, kAddCall, -1, &stmt, nullptr) != SQLITE_OK)
-        return false;
-    sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(calledAt));
-    sqlite3_bind_text(stmt, 2, usage.conversation_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, usage.model.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 4, usage.label.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 5, usage.ok ? 1 : 0);
-    sqlite3_bind_int(stmt, 6, usage.input_tokens);
-    sqlite3_bind_int(stmt, 7, usage.cached_input_tokens);
-    sqlite3_bind_int(stmt, 8, usage.output_tokens);
-    const bool added = sqlite3_step(stmt) == SQLITE_DONE;
-    sqlite3_finalize(stmt);
-    return added;
+        SqliteStatement(db, kAddUsage)
+            .bind(today, usage.model, usage.label, !usage.ok, usage.input_tokens, usage.cached_input_tokens,
+                  usage.output_tokens)
+            .run();
+        SqliteStatement(db, kAddCall)
+            .bind(calledAt, usage.conversation_id, usage.model, usage.label, usage.ok, usage.input_tokens,
+                  usage.cached_input_tokens, usage.output_tokens)
+            .run();
+    });
 }
 
 std::vector<ModelUsageTotal> ModelUsageStore::totalsByDate(const std::string &firstDate,
@@ -167,19 +117,16 @@ std::vector<ModelUsageTotal> ModelUsageStore::totalsByDate(const std::string &fi
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
         return {};
-    const std::string sql = totalsByDateSql(labels.size());
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    std::vector<ModelUsageTotal> totals;
+    readWhole("按天读模型用量", [&]
     {
-        LOG_WARNING("模型用量读不出来：" + std::string(sqlite3_errmsg(db)));
-        return {};
-    }
-    int parameter = 1;
-    sqlite3_bind_text(stmt, parameter++, firstDate.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, parameter++, lastDate.c_str(), -1, SQLITE_TRANSIENT);
-    for (const std::string &label : labels)
-        sqlite3_bind_text(stmt, parameter++, label.c_str(), -1, SQLITE_TRANSIENT);
-    return readRows(stmt);
+        SqliteStatement rows(db, totalsByDateSql(labels.size()));
+        rows.bind(firstDate, lastDate);
+        for (const std::string &label : labels)
+            rows.bind(label);
+        totals = readTotals(rows);
+    });
+    return totals;
 }
 
 std::vector<ModelUsageTotal> ModelUsageStore::conversationTotals(const std::string &conversationId,
@@ -191,16 +138,14 @@ std::vector<ModelUsageTotal> ModelUsageStore::conversationTotals(const std::stri
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
         return {};
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, kConversationTotals, -1, &stmt, nullptr) != SQLITE_OK)
+    std::vector<ModelUsageTotal> totals;
+    readWhole("按会话读模型用量", [&]
     {
-        LOG_WARNING("模型用量读不出来：" + std::string(sqlite3_errmsg(db)));
-        return {};
-    }
-    sqlite3_bind_text(stmt, 1, conversationId.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 2, static_cast<sqlite3_int64>(from));
-    sqlite3_bind_int64(stmt, 3, static_cast<sqlite3_int64>(until));
-    return readRows(stmt);
+        SqliteStatement rows(db, kConversationTotals);
+        rows.bind(conversationId, from, until);
+        totals = readTotals(rows);
+    });
+    return totals;
 }
 
 std::size_t ModelUsageStore::pruneCalls()
@@ -208,18 +153,10 @@ std::size_t ModelUsageStore::pruneCalls()
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
         return 0;
-    sqlite3_stmt *stmt = nullptr;
-    bool pruned = false;
-    if (sqlite3_prepare_v2(db, "DELETE FROM model_calls WHERE called_at<?;", -1, &stmt, nullptr) == SQLITE_OK)
+    std::size_t removed = 0;
+    const bool pruned = writeTogether(db, "清理模型调用明细", [&]
     {
-        sqlite3_bind_int64(stmt, 1, static_cast<sqlite3_int64>(now() - kCallKeepSeconds));
-        pruned = sqlite3_step(stmt) == SQLITE_DONE;
-    }
-    sqlite3_finalize(stmt);
-    if (!pruned)
-    {
-        LOG_WARNING("模型调用明细没清成：" + std::string(sqlite3_errmsg(db)));
-        return 0;
-    }
-    return static_cast<std::size_t>(sqlite3_changes(db));
+        removed = SqliteStatement(db, "DELETE FROM model_calls WHERE called_at<?;").bind(now() - kCallKeepSeconds).run();
+    });
+    return pruned ? removed : 0;
 }

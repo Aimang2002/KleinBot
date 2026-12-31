@@ -65,8 +65,8 @@ void UserSessionService::setImageAssetStore(ImageAssetStore *store)
 Person UserSessionService::createDefaultPerson(const uint64_t user_id, const BotIdentity &bot)
 {
     Person person;
-    // 优先恢复持久化的人格（#设置人格），没有记录再回退 soul.md 默认人格
-    person.system_prompt = this->store.loadPersona(user_id);
+    // 优先恢复持久化的人格（#设置人格），没有记录或没读成再回退 soul.md 默认人格；库里那份不动
+    person.system_prompt = this->store.loadPersona(user_id).value_or("");
     if (person.system_prompt.empty())
         person.system_prompt = this->loadSoulFallback(bot);
     // 模型不在这里复制：current_model 留空 = 跟随默认模型，见 resolveModelName
@@ -105,7 +105,15 @@ void UserSessionService::ensureUserExistsUnlock(const uint64_t user_id, const Bo
     Person p = this->createDefaultPerson(user_id, bot);
     // 冷启动只读回上下文起点之后的消息：轻重置留下的旧话题行
     // 留在库里供召回，但不再进入内存镜像和模型窗口
-    p.user_chatHistory = this->store.loadFrom(user_id, this->store.contextStartId(user_id));
+    std::optional<std::vector<TimestampedMessage>> history;
+    if (const std::optional<int64_t> start = this->store.contextStartId(user_id))
+        history = this->store.loadFrom(user_id, *start);
+    // 起点或对话没读成：不知道哪些已经被重置掉，宁可一句都不带
+    p.history_unread = !history;
+    if (history)
+        p.user_chatHistory = std::move(*history);
+    else if (this->store.isOpen())
+        LOG_ERROR("用户 " + std::to_string(user_id) + " 之前的对话没读出来，这次从空开始；库里的不动");
     this->user_messages->emplace(user_id, p);
 }
 
@@ -142,6 +150,9 @@ void UserSessionService::startNewTopicUnlock(const uint64_t user_id, Person &per
     int64_t lastSavedId = 0;
     for (const TimestampedMessage &message : person.user_chatHistory)
         lastSavedId = std::max(lastSavedId, message.id);
+    // 库里还有没读出来的，内存里看不到它们的行号：起点越过用过的最大行号，重启后它们才不会又冒出来
+    if (person.history_unread)
+        lastSavedId = std::max(lastSavedId, this->store.latestId());
     if (lastSavedId > 0)
         this->store.setContextStartId(user_id, lastSavedId + 1);
     person.user_chatHistory.clear();
@@ -160,15 +171,17 @@ bool UserSessionService::resetContext(const uint64_t user_id)
     user->second.history_anchor = 0;
     user->second.context_digest.clear();
     bool cleared = this->store.clearUser(user_id); // 同步清库
-    this->store.setContextStartId(user_id, 0);
+    // 行没删成时起点不能归零，不然重启后连更早重置掉的也读回来
+    if (cleared)
+        this->store.setContextStartId(user_id, 0);
     if (this->memoryService != nullptr)
         cleared = this->memoryService->clearUser(user_id) && cleared;
     if (this->imageAssetStore != nullptr)
         cleared = this->imageAssetStore->clearUser(user_id) && cleared;
     // 人格回归手动人格/soul.md 原文；手动人格保留（#设置人格 的明确意志）
-    user->second.system_prompt = this->store.loadPersona(user_id);
-    if (user->second.system_prompt.empty())
-        user->second.system_prompt = this->loadSoulFallback(*bot);
+    // 没读成就不知道 TA 设没设过：保持现在用的，不换掉 TA 设置的人格
+    if (const std::optional<std::string> persona = this->store.loadPersona(user_id))
+        user->second.system_prompt = persona->empty() ? this->loadSoulFallback(*bot) : *persona;
     lock.unlock();
     if (this->personForgotten)
         this->personForgotten(user_id);

@@ -227,7 +227,7 @@ struct UndoWorld
     {
         return runSql(dbPath, "SELECT memory_key FROM memories WHERE active=1 ORDER BY memory_key;");
     }
-    std::size_t backlogSize() { return backlog.list(MemoryService::kBacklogKind).size(); }
+    std::size_t backlogSize() { return backlog.list(MemoryService::kBacklogKind).value().size(); }
 
     std::string writeRegistry()
     {
@@ -665,7 +665,7 @@ TEST(UndoKeepsLearningTest, OnlyStoredRequestsFromBeforeTheUndoneTurnSurvive)
                         R"({"source_start_id":1,"source_end_id":100})");
     world.undo();
 
-    const std::vector<LearningBacklogEntry> left = world.backlog.list(MemoryService::kBacklogKind);
+    const std::vector<LearningBacklogEntry> left = world.backlog.list(MemoryService::kBacklogKind).value();
     ASSERT_EQ(left.size(), 2U);
     EXPECT_TRUE(contains(left[0].userPrompt, "第一句"));
     EXPECT_EQ(left[1].userPrompt, "别人的请求");

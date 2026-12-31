@@ -37,10 +37,12 @@ ActionResult ListRemindersAction::execute(const nlohmann::json & /*arguments*/,
                                           const ActionContext &context)
 {
     const auto pending = reminders.list(context.user_id);
-    if (pending.empty())
+    if (!pending)
+        return {"错误：提醒读取失败，不知道有没有，请稍后重试。", {}, {}, false};
+    if (pending->empty())
         return {"当前没有待触发的提醒。", {}, {}, false};
-    std::string output = "当前共有 " + std::to_string(pending.size()) + " 条提醒：";
-    for (const ReminderRecord &record : pending)
+    std::string output = "当前共有 " + std::to_string(pending->size()) + " 条提醒：";
+    for (const ReminderRecord &record : *pending)
         output += "\n编号 " + std::to_string(record.id) + "：" +
                   formatLocal(record.trigger_at) + repeatLabel(record.repeat_rule) +
                   "：" + placeTag(context.reminder_place_of, record.origin) + record.content +

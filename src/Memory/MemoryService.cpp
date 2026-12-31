@@ -12,6 +12,10 @@
 
 namespace
 {
+// 召回工具什么都没找到时给模型的一句。有库没读成就不能说“没有找到”：她会当成没聊过
+constexpr const char *kNothingFound = "没有找到与这些检索词相关的长期记忆或原始对话。";
+constexpr const char *kNotAllRead = "记忆与原始对话这次没能读全，没找到不等于没有，请稍后再试。";
+
 enum class RecallKind
 {
     StructuredFact,
@@ -257,6 +261,7 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
     const std::size_t candidateLimit = effectiveLimit * 3;
     std::vector<MemoryItem> memories;
     std::vector<StructuredFactResult> facts;
+    bool readAll = true; // 有一样没读成，就不能说“没有找到”
     // 长期记忆关着时只查原始对话（与启动时关闭的行为相同）
     // 别名展开（S3c，ADR-038）：查询提到某个主体的名字或别名时，补上它的其他叫法一起查（记忆与原始对话）
     std::vector<std::string> expanded = queries;
@@ -265,11 +270,19 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         const std::vector<std::string> extra =
             store.aliasExpansions(user_id, queries, MemoryWriteQualityRules::kMaxAliasExpansions, reach);
         expanded.insert(expanded.end(), extra.begin(), extra.end());
-        facts = store.searchFacts(user_id, factQueries, candidateLimit, reach);
-        memories = store.search(user_id, expanded, candidateLimit, reach);
+        auto foundFacts = store.searchFacts(user_id, factQueries, candidateLimit, reach);
+        auto foundMemories = store.search(user_id, expanded, candidateLimit, reach);
+        readAll = foundFacts && foundMemories;
+        if (foundFacts)
+            facts = std::move(*foundFacts);
+        if (foundMemories)
+            memories = std::move(*foundMemories);
     }
-    const std::vector<TimestampedMessage> rawMessages =
-        conversationStore.searchMany(user_id, expanded, candidateLimit, excludeConversationId, reach);
+    std::vector<TimestampedMessage> rawMessages;
+    if (auto found = conversationStore.searchMany(user_id, expanded, candidateLimit, excludeConversationId, reach))
+        rawMessages = std::move(*found);
+    else
+        readAll = false;
 
     std::vector<RankedRecall> ranked;
     ranked.reserve(facts.size() + memories.size() + rawMessages.size());
@@ -315,7 +328,7 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
         ranked.resize(effectiveLimit);
 
     if (ranked.empty())
-        return "没有找到与这些检索词相关的长期记忆或原始对话。";
+        return readAll ? kNothingFound : kNotAllRead;
 
     std::ostringstream output;
     output << "按相关性排序的记忆与原始历史：\n";
@@ -391,7 +404,7 @@ std::string MemoryService::recallForMessage(uint64_t user_id, const std::string 
     // limit 传 0 = 按配置的 recall_limit
     const std::string result = recallWith(
         *options, user_id, {text}, 0, factQueries, currentMessageId, trace, reach);
-    if (result == "没有找到与这些检索词相关的长期记忆或原始对话。")
+    if (result == kNothingFound || result == kNotAllRead)
         return {};
     return result;
 }
@@ -430,7 +443,17 @@ std::vector<SourceSpan> MemoryService::dropWithdrawnBacklog(uint64_t user_id, in
     std::vector<SourceSpan> dropped;
     if (backlog == nullptr)
         return dropped;
-    for (const LearningBacklogEntry &entry : backlog->list(kBacklogKind))
+    const std::optional<std::vector<LearningBacklogEntry>> entries = backlog->list(kBacklogKind);
+    if (!entries)
+    {
+        uncheckedWithdrawals.push_back({user_id, firstSourceId, conversationStore.latestId()});
+        LOG_ERROR("长期记忆提取：撤回时没读出积压，重发之前再核对有没有被撤回的内容");
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (extracting && extracting->user_id == user_id && extracting->backlogId != 0)
+            extracting.reset(); // 正在重发的那条说不清，回答不要；原件还在，核对过再重发
+        return dropped;
+    }
+    for (const LearningBacklogEntry &entry : *entries)
     {
         const ExtractionRequest request = storedRequest(entry);
         if (entry.owner != user_id || !isWithdrawn(request, firstSourceId))
@@ -689,6 +712,15 @@ bool MemoryService::replayDue(const std::string &modelName)
         if (!entry || voidBacklog.count(entry->id) != 0)
             return false;
         request = storedRequest(*entry);
+        if (withdrawnUnchecked(entry->owner, request))
+        {
+            keptAnswers.erase(entry->id);
+            LOG_WARNING("长期记忆提取：积压 #" + std::to_string(entry->id) + " 含有被撤回的内容，不再重发");
+            if (backlog->done(entry->id))
+                return true;
+            voidBacklog.insert(entry->id);
+            return false;
+        }
         if (const auto kept = keptAnswers.find(entry->id); kept != keptAnswers.end())
             request.answer = kept->second;
         std::lock_guard<std::mutex> lock(queueMutex);
@@ -754,6 +786,19 @@ void MemoryService::keepAnswer(const LearningBacklogEntry &entry, ExtractionRequ
         keptAnswers[entry.id] = answer; // 库还写不进去：先记在进程里，免得每次都再问一遍模型
 }
 
+bool MemoryService::withdrawnUnchecked(uint64_t user_id, const ExtractionRequest &request) const
+{
+    return std::any_of(uncheckedWithdrawals.begin(), uncheckedWithdrawals.end(),
+                       [&](const UncheckedWithdrawal &withdrawal)
+                       {
+                           // 行号读不出来（0）时分不清先后，宁可多丢一条，不把撤回的又写回来
+                           const bool saidBefore =
+                               withdrawal.lastSourceId == 0 || request.sourceEndId <= withdrawal.lastSourceId;
+                           return withdrawal.user_id == user_id && saidBefore &&
+                                  isWithdrawn(request, withdrawal.firstSourceId);
+                       });
+}
+
 void MemoryService::dropVoidBacklog()
 {
     for (auto id = voidBacklog.begin(); id != voidBacklog.end();)
@@ -774,10 +819,10 @@ bool MemoryService::finishExtracting()
     return counts;
 }
 
-std::vector<SubjectSlot> MemoryService::cardSlots(uint64_t user_id)
+std::optional<std::vector<SubjectSlot>> MemoryService::cardSlots(uint64_t user_id)
 {
     if (!storeOpen)
-        return {};
+        return std::nullopt;
     return store.cardSlots(user_id);
 }
 
@@ -792,11 +837,11 @@ bool MemoryService::setCardSlot(uint64_t user_id, const std::string &predicate, 
     return ok;
 }
 
-std::vector<SubjectSlot> MemoryService::subjectSlots(uint64_t owner, const std::string &subjectKey,
-                                                     const std::string &predicatePrefix)
+std::optional<std::vector<SubjectSlot>> MemoryService::subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                                    const std::string &predicatePrefix)
 {
     if (!storeOpen)
-        return {};
+        return std::nullopt;
     return store.subjectSlots(owner, subjectKey, predicatePrefix);
 }
 

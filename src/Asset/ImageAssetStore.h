@@ -45,10 +45,11 @@ public:
     void attachToConversation(uint64_t user_id, const std::string &asset_id, int64_t message_id);
 
     bool clearUser(uint64_t user_id); // 没删成返回 false，图片文件也不动
+    // 没删成时记 ERROR，行和图片文件都不动
     void removeByConversationFrom(uint64_t user_id, int64_t first_message_id);
 
     // 短时缓冲清理（群实例用）：删除 created_at < now-ttlSeconds 的行，以及每个 owner
-    // 超出 perOwnerCap 的最旧行；文件一并删除。返回删除条数
+    // 超出 perOwnerCap 的最旧行；行删掉了才删文件。返回删除条数
     std::size_t prune(int64_t now, int64_t ttlSeconds, int perOwnerCap);
 
     const std::string &tableName() const { return table; }
@@ -58,7 +59,7 @@ private:
     std::optional<ImageAsset> saveBytes(uint64_t user_id, const std::string &bytes,
                                         const std::string &claimed_mime_type, const std::string &source,
                                         const std::string &prompt, int64_t source_message_id);
-    std::optional<ImageAsset> insertAsset(const ImageAsset &asset);
+    bool insertAsset(const ImageAsset &asset); // 没写成返回假
     std::vector<ImageAsset> query(const std::string &sql, uint64_t user_id,
                                   const std::string &asset_id, const std::string &source,
                                   int limit) const;

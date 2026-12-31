@@ -642,9 +642,9 @@ TEST(AtReplyBaselineTest, ResetContextInGroupDeletesSendersHistoryAndMemory)
 
     EXPECT_EQ(fixture.sender.texts.back(), "上下文已彻底重置，对话、长期记忆与图片资源全部删除。");
     EXPECT_TRUE(storedLines(fixture, kAsker).empty());
-    EXPECT_TRUE(fixture.memory.cardSlots(kAsker).empty());
+    EXPECT_TRUE(fixture.memory.cardSlots(kAsker).value().empty());
     EXPECT_EQ(storedLines(fixture, kOtherPerson), (Lines{"user：你好呀", "assistant：你好"})) << "别人的不动";
-    EXPECT_EQ(fixture.memory.cardSlots(kOtherPerson).size(), 1U) << "别人的不动";
+    EXPECT_EQ(fixture.memory.cardSlots(kOtherPerson).value().size(), 1U) << "别人的不动";
 }
 
 TEST(AtReplyBaselineTest, ResetContextInGroupDeletesNothingWhenSplit)
@@ -660,7 +660,7 @@ TEST(AtReplyBaselineTest, ResetContextInGroupDeletesNothingWhenSplit)
 
     EXPECT_TRUE(contains(fixture.sender.texts.back(), "在群里不执行")) << fixture.sender.texts.back();
     EXPECT_EQ(storedLines(fixture, kAsker), (Lines{"user：我在阳台养了薄荷", "assistant：薄荷好养"}));
-    EXPECT_EQ(fixture.memory.cardSlots(kAsker).size(), 1U);
+    EXPECT_EQ(fixture.memory.cardSlots(kAsker).value().size(), 1U);
 }
 
 // 为什么要钉住：删的是这个人最近的一轮，不管在哪说的；在群里发，删掉的可能是私聊（现状基线，之后会有意改掉）

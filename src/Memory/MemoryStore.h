@@ -74,10 +74,11 @@ public:
     // 这个人的全部记忆一起删；没删成返回假，一条都不会少
     bool clearUser(uint64_t user_id);
     // 下面的查询都收 reach（ADR-049）：够不着的来源当它不存在，不占条数，也不参与打分与规划。
-    // 实体的名字与别名按实体行自己的来源算，够不着时只剩 subject_key
-    std::vector<MemoryItem> search(uint64_t user_id, const std::vector<std::string> &queries,
-                                   std::size_t limit, const RecallReach &reach = {});
-    std::vector<StructuredFactResult> searchFacts(
+    // 实体的名字与别名按实体行自己的来源算，够不着时只剩 subject_key。
+    // 返回 std::optional 的查询，空 = 不知道（库没打开或没读成），和“没有”是两回事；别的查询没读成时当作没有
+    std::optional<std::vector<MemoryItem>> search(uint64_t user_id, const std::vector<std::string> &queries,
+                                                  std::size_t limit, const RecallReach &reach = {});
+    std::optional<std::vector<StructuredFactResult>> searchFacts(
         uint64_t user_id, const std::vector<StructuredFactQuery> &queries, std::size_t limit,
         const RecallReach &reach = {});
     std::vector<StructuredFactQuery> planFactQueries(uint64_t user_id,
@@ -88,7 +89,7 @@ public:
     // 历史、按来源回滚、按人清除都沿用事实表的；不建新表、不加列。
     // cardSlots：某人当前有效的卡片事实；setCardSlot：写一个槽位，value 为空 = 清掉，
     // canonicalText 同 SubjectSlotWrite
-    std::vector<SubjectSlot> cardSlots(uint64_t user_id);
+    std::optional<std::vector<SubjectSlot>> cardSlots(uint64_t user_id);
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
                      const std::string &canonicalText, int64_t sourceId, const std::string &origin = {},
                      bool hasSourceRows = true);
@@ -99,8 +100,8 @@ public:
     // setSubjectSlot：写一项，同主体同谓词的新值取代旧值、旧值在历史里记 superseded；value 为空 = 清掉；
     // 当场写的就是现在的值，不和已有的比来源先后。没写成返回假；
     // clearSubject：删掉属主下这个主体的全部事实（当前、历史、实体行），返回删掉的当前事实条数；没删成返回空，什么都不少
-    std::vector<SubjectSlot> subjectSlots(uint64_t owner, const std::string &subjectKey,
-                                          const std::string &predicatePrefix);
+    std::optional<std::vector<SubjectSlot>> subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                         const std::string &predicatePrefix);
     bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
     std::optional<std::size_t> clearSubject(uint64_t owner, const std::string &subjectKey);
     // 属主下主体以 subjectPrefix 开头、谓词以 predicatePrefix 开头的当前事实用过的谓词，按用过的主体数从多到少

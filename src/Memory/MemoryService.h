@@ -91,15 +91,16 @@ public:
 
     // 人物卡（ADR-032）：卡片存在事实表里（谓词前缀 card.），读写经记忆库自己的锁。代数在卡片可能变了的
     // 时候前进（写槽位、按人清除、按来源回滚），PersonCards 的缓存据此失效。批量提取不写这个前缀
-    std::vector<SubjectSlot> cardSlots(uint64_t user_id);
+    // 查询返回空 = 不知道（记忆库不可用或没读成），见 MemoryStore
+    std::optional<std::vector<SubjectSlot>> cardSlots(uint64_t user_id);
     bool setCardSlot(uint64_t user_id, const std::string &predicate, const std::string &value,
                      const std::string &canonicalText, int64_t sourceId, const std::string &origin = {},
                      bool hasSourceRows = true);
     std::uint64_t cardGeneration() const { return cardGen.load(); }
     // 某个主体的一组事实（人物卡与群卡共用，ADR-036；见 MemoryStore::subjectSlots）。写入与清除同样让
     // 卡片代数前进，GroupCards 的缓存据此失效
-    std::vector<SubjectSlot> subjectSlots(uint64_t owner, const std::string &subjectKey,
-                                          const std::string &predicatePrefix);
+    std::optional<std::vector<SubjectSlot>> subjectSlots(uint64_t owner, const std::string &subjectKey,
+                                                         const std::string &predicatePrefix);
     bool setSubjectSlot(uint64_t owner, const SubjectSlotWrite &write);
     std::optional<std::size_t> clearSubject(uint64_t owner, const std::string &subjectKey);
     // 见 MemoryStore::predicatesInUse（群卡的跨群项名，S3c）；记忆库不可用时为空
@@ -134,6 +135,14 @@ private:
         int64_t knownSourceId = 0;     // 同 ExtractionRequest::knownSourceId
     };
 
+    // 撤回时没能读出积压：分不出哪几条含有被撤回的内容，先记下，重发之前逐条核对
+    struct UncheckedWithdrawal
+    {
+        uint64_t user_id = 0;
+        int64_t firstSourceId = 0; // 同 removeBySourceFrom
+        int64_t lastSourceId = 0;  // 撤回那时用过的最大行号：之后才说的话不在这次撤回里
+    };
+
     std::string recallWith(const MemoryOptions &options, uint64_t user_id,
                            const std::vector<std::string> &queries, std::size_t limit,
                            const std::vector<StructuredFactQuery> &factQueries,
@@ -156,6 +165,8 @@ private:
     void retryLater(const LearningBacklogEntry &entry, const std::string &what);
     // 模型回了却没写进库：把回答和请求存在一起，下次只补写
     void keepAnswer(const LearningBacklogEntry &entry, ExtractionRequest request, const std::string &answer);
+    // 含有被撤回的内容、撤回时却没核对过
+    bool withdrawnUnchecked(uint64_t user_id, const ExtractionRequest &request) const;
     // 该删没删成的积压再删一次
     void dropVoidBacklog();
     // 正在提取的还作不作数（撤回与重置会让它作废）
@@ -164,7 +175,7 @@ private:
     bool finishExtracting();
 
     // 撤回的几步，调用时都已持 undoMutex。
-    // 删掉含有被撤回轮次的积压，返回它们各自的来源范围
+    // 删掉含有被撤回轮次的积压，返回它们各自的来源范围；积压没读出来时记进 uncheckedWithdrawals
     std::vector<SourceSpan> dropWithdrawnBacklog(uint64_t user_id, int64_t firstSourceId);
     // 这些范围里没被撤回的轮次，从会话库读回来
     std::vector<MemoryTurn> readKeptTurns(uint64_t user_id, const std::vector<SourceSpan> &spans,
@@ -185,8 +196,9 @@ private:
     // 撤回、重置与后台线程的“写请求”“收结果”互斥：撤回做完之后，不会再有它之前的内容写进请求、记忆库或积压。
     // 等模型回复时不持有。锁的顺序：会话服务的锁 → undoMutex → queueMutex；各个库自己的锁在最里面
     std::mutex undoMutex;
-    // 下面两样由 undoMutex 保护，只在库写不进去的那段时间里有东西
+    // 下面三样由 undoMutex 保护，只在库出错之后有东西
     std::set<int64_t> voidBacklog;                        // 含有被撤回的内容、却没删成的积压：不再重发
+    std::vector<UncheckedWithdrawal> uncheckedWithdrawals;
     std::unordered_map<int64_t, std::string> keptAnswers; // 积压编号 → 模型的回答，没能和请求存在一起的
     std::mutex queueMutex; // 保护 pending、extracting、stopping；持有时不碰数据库
     std::condition_variable queueChanged;

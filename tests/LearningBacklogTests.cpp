@@ -47,7 +47,7 @@ TEST(LearningBacklogTest, StoresTheRequestVerbatimRetriesThreeTimesThenWaitsForR
     const std::string user = "用户ID仅用于隔离，不要写入记忆：10\n待分析对话：[{\"user\":\"我在学吉他\"}]";
     const std::int64_t id = backlog.store("memory", 10, system, user, R"({"source_start_id":1,"source_end_id":2})");
     ASSERT_NE(id, 0);
-    const std::vector<LearningBacklogEntry> stored = backlog.list("memory");
+    const std::vector<LearningBacklogEntry> stored = backlog.list("memory").value();
     ASSERT_EQ(stored.size(), 1u);
     EXPECT_EQ(stored.front().systemPrompt, system);
     EXPECT_EQ(stored.front().userPrompt, user) << "原样存，不改一个字";
@@ -71,7 +71,7 @@ TEST(LearningBacklogTest, StoresTheRequestVerbatimRetriesThreeTimesThenWaitsForR
     // 3 次重试用完：不再自己试，数据还在
     now += 6 * 3600;
     EXPECT_FALSE(backlog.hasDue("memory"));
-    ASSERT_EQ(backlog.list("memory").size(), 1u);
+    ASSERT_EQ(backlog.list("memory").value().size(), 1u);
 
     // 模型恢复了：马上到点，次数从头算；补上就删
     EXPECT_EQ(backlog.recovered(), 1u);
@@ -79,7 +79,7 @@ TEST(LearningBacklogTest, StoresTheRequestVerbatimRetriesThreeTimesThenWaitsForR
     ASSERT_TRUE(due.has_value());
     EXPECT_EQ(due->failures, 0);
     backlog.done(due->id);
-    EXPECT_TRUE(backlog.list("memory").empty());
+    EXPECT_TRUE(backlog.list("memory").value().empty());
     EXPECT_EQ(backlog.failedAgain(due->id).id, 0) << "已不在";
 }
 
@@ -125,15 +125,15 @@ TEST(LearningBacklogTest, KeepsSevenDaysAndResetClearsOnlyThatPerson)
     EXPECT_EQ(backlog.expire(), 0u) << "正好 7 天，还不丢";
     now += 1;
     EXPECT_EQ(backlog.expire(), 1u);
-    ASSERT_EQ(backlog.list("memory").size(), 2u);
-    EXPECT_EQ(backlog.list("memory").front().userPrompt, "第四天");
+    ASSERT_EQ(backlog.list("memory").value().size(), 2u);
+    EXPECT_EQ(backlog.list("memory").value().front().userPrompt, "第四天");
 
     // #重置上下文：只删这个人的私聊积压
     EXPECT_EQ(backlog.clearOwner("memory", 10), 1u);
     EXPECT_EQ(backlog.clearOwner("memory", 10), 0u) << "本来就没有";
-    ASSERT_EQ(backlog.list("memory").size(), 1u);
-    EXPECT_EQ(backlog.list("memory").front().owner, 11u);
-    EXPECT_EQ(backlog.list("reflection").size(), 1u);
+    ASSERT_EQ(backlog.list("memory").value().size(), 1u);
+    EXPECT_EQ(backlog.list("memory").value().front().owner, 11u);
+    EXPECT_EQ(backlog.list("reflection").value().size(), 1u);
 }
 
 TEST(LearningBacklogTest, FailedDeletesSaySoAndTheContextCanBeReplaced)
@@ -143,7 +143,7 @@ TEST(LearningBacklogTest, FailedDeletesSaySoAndTheContextCanBeReplaced)
     LearningBacklog backlog(database.path(), [&now] { return now; });
     const std::int64_t id = backlog.store("reflection", 7, "s", "u", "{}");
     EXPECT_TRUE(backlog.updateContext(id, R"({"answer":"a"})"));
-    EXPECT_EQ(backlog.list("reflection").front().contextJson, R"({"answer":"a"})");
+    EXPECT_EQ(backlog.list("reflection").value().front().contextJson, R"({"answer":"a"})");
 
     sqlite3 *other = nullptr;
     ASSERT_EQ(sqlite3_open(database.path().c_str(), &other), SQLITE_OK);
@@ -154,7 +154,7 @@ TEST(LearningBacklogTest, FailedDeletesSaySoAndTheContextCanBeReplaced)
               SQLITE_OK);
     EXPECT_FALSE(backlog.clearOwner("reflection", 7).has_value());
     EXPECT_FALSE(backlog.done(id));
-    EXPECT_EQ(backlog.list("reflection").size(), 1u);
+    EXPECT_EQ(backlog.list("reflection").value().size(), 1u);
     sqlite3_close(other);
 }
 
