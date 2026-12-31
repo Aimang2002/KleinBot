@@ -155,7 +155,10 @@ bool Message::isFirstTalk(const InboundMessage &data) const
 	// #重置上下文 会删掉历史行，部署者不能因此变成没聊过的人
 	const std::uint64_t managerId = options.get()->bot.managerId;
 	const bool fromManager = managerId != 0 && data.user_id == managerId;
-	return !fromManager && !userSession.hasTalkedBefore(data.user_id);
+	if (fromManager || userSession.hasTalkedBefore(data.user_id))
+		return false;
+	// 会话拆分打开后，群里的来往不写进 TA 的会话，要另找依据：TA 在群里 @ 她时建过卡
+	return !(splitConversations && personCards != nullptr && !personCards->load(data.user_id).firstSeen.empty());
 }
 
 std::string Message::privateChatFact(const InboundMessage &data) const

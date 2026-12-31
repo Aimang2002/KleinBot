@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include "MessageFixture.h"
+#include "SplitWorld.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -127,4 +127,28 @@ TEST(FirstTalkTest, NotKnowingCountsAsHavingTalked)
     ASSERT_EQ(sqlite3_exec(other, "DROP TABLE conversations;", nullptr, nullptr, nullptr), SQLITE_OK);
     sqlite3_close(other);
     EXPECT_EQ(systemNotesIn(say(broken, privateText(kPerson, "在吗"))), 0U);
+}
+
+// 会话拆分打开后群里的来往不写进 TA 的会话，靠卡片认出来
+TEST(FirstTalkTest, WithTheSplitSomeoneMetInAGroupIsNotAStranger)
+{
+    split_tests::CardWorld world;
+    world.ask("在吗");
+    ASSERT_TRUE(world.bot.store.loadAll(split_tests::kAsker).empty()) << "会话里确实没有";
+    world.bot.message.handleMessage(privateText(split_tests::kAsker, "是我"));
+    EXPECT_FALSE(split_tests::contains(world.lastRequest().system_prompt, "以前没有聊过"));
+}
+
+// 只在群里说过话、没 @ 过她的，和从没见过的一样，是第一次
+TEST(FirstTalkTest, WithTheSplitSomeoneSheNeverAnsweredIsStillAStranger)
+{
+    split_tests::CardWorld world;
+    world.note(split_tests::kOtherPerson, "爱钓鱼", split_tests::kHere);
+    for (const std::uint64_t person : {split_tests::kOtherPerson, std::uint64_t(99)})
+    {
+        world.bot.message.handleMessage(privateText(person, "在吗"));
+        EXPECT_TRUE(split_tests::contains(world.lastRequest().system_prompt, kFirstTalkNote)) << person;
+        world.bot.message.handleMessage(privateText(person, "还在吗"));
+        EXPECT_FALSE(split_tests::contains(world.lastRequest().system_prompt, "以前没有聊过")) << person;
+    }
 }

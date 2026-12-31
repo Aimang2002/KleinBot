@@ -852,6 +852,7 @@ notice/request 事件不再进入 `Message::classify`：`workingThread` 按 `pos
 - 群背景经 `GroupContextService::assembleAround` 选：没有检索词时也带必选的那几组，触发那句的正文不重复；没开观察的群没有背景；
 - 她真的说出口之后，`Message` 才调 `ChatService::rememberTurn` 送去提取长期记忆，来源是这个群、行号是借来的；
 - `#重置对话`、`#重置上下文`、`#删除上条对话`（含别名）在群里不执行，回一句固定的话。
+- 只在群里 @ 过她的人第一次来私聊，不算“以前没有聊过”：群里的来往不写进 TA 的会话，改看 TA 有没有人物卡（被 @ 时建的）。长期记忆关着时没有卡片，仍算第一次。
 
 连续上下文（ADR-056）也打开、群有观察、计划没有生效时，群背景、群卡、在场的人与认识不再每次重拼，而是接在这个群的连续上下文后面（`Message/ContinuousAtReply`）；只给这一轮用的（自动召回、附上的图、更早的相关消息、连发注记）另起一条 user 消息，没有就不带。`ChatService::reply` 经 `ReplyExtras::readyHistory` 收下现成的历史，不知道它从哪来。
 
