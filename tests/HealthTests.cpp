@@ -321,12 +321,12 @@ TEST(HealthAggregatorTest, SameClassIsSuppressedInsideCooldown)
     reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
     EXPECT_TRUE(aggregator.collect(1010).empty());
 
-    // 第一次重复的冷却翻倍成 200 秒：1050 还不报
+    // 1050 仍在冷却里
     now = 1050;
     reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
     EXPECT_TRUE(aggregator.collect(1050).empty());
 
-    // 1000 + 200 = 1200 才报
+    // 1200 已过冷却，再报一次
     now = 1200;
     reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
     const std::vector<HealthEvent> events = aggregator.collect(1200);

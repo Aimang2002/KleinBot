@@ -828,7 +828,7 @@ notice/request 事件不进入 `Message::classify`：`InboundHandler` 按 `post_
 **话题会话（意志层 v2，`EngagementService`）。** 每群至多一个存活会话，从激活、逐轮判断到收场，之后保留一阵再清掉；会话状态只在内存里，重启即失。三个入口：被 @（回答走普通回复路径，会话只跟着记活动）、没有 @ 但提到她的名字、群聊突然变热。
 
 - 是不是在叫她、要不要接，由她本人（人格主模型）读现场决定，不交给独立的分类器加字符串判断。旧的判定器曾把“介入输出 YES”误读成 NO，点名没人应。
-- 每轮她用工具说话、沉默或离场。发进群里的只有 `group_say` 的文字和离场的最后一句；直接写出来的文字一律当作沉默，因为她常把“为什么不说话”写成一句旁白（ADR-017 的 L3 护栏，`Application/EngagementTurn`）。
+- 每轮她用工具说话、沉默或离场。发进群里的只有 `group_say` 的文字和离场的最后一句；直接写出来的文字一律当作沉默，因为她常把“为什么不说话”写成一句旁白（ADR-017 的 L3 护栏，`Perception/EngagementTurn`）。
 - 会话轮用 `ChatService::requestInCharacter`：历史与工具由调用方给定，不读任何人的私聊会话，不落库，不进长期记忆。
 - 它也能看图、画图、搜索、发语音、写卡片，名单由组合根给，管理员工具永不开放。工具以群的身份执行，只看得到本群的图。
 - 提示词先讲看懂再开口：不懂就问一句或查一下，装懂是最尴尬的行为；不写长规则清单，那会让她表演。
@@ -1451,7 +1451,7 @@ lock → 判断 empty → move front → pop → unlock
 | 运行时刷新无锁 | map/vector 数据竞争 | 不可变快照整份替换（活值，ADR-023） | 模块不自己给配置加 setter，每次操作开头取一份快照 |
 | `std::map<timestamp,...>` 存提醒 | 同一秒的提醒互相覆盖 | 每条有唯一编号，同一秒可以排多条 | 时间不能当唯一标识 |
 | 图片下载不设上限 | SSRF、内存耗尽、超时 | 时限与大小已限（#41），格式按文件头认（#42），SSRF 未根治 | 上线外部 URL 能力前必须补安全限制 |
-| 会话轮把无工具调用的非空 content 当成发言（"宽容规则"） | 她写给自己的旁白被发进群 | 会话轮只认工具调用里的话，判定唯一实现 `Application/EngagementTurn`（L3 护栏） | 会话轮发言只取 `group_say` 的 text 与离场的 final_text，不得恢复"content 非空即说话"；`EngagementTurnTests` 与 `EngagementTests` 的裸文本用例守住 |
+| 会话轮把无工具调用的非空 content 当成发言（"宽容规则"） | 她写给自己的旁白被发进群 | 会话轮只认工具调用里的话，判定唯一实现 `Perception/EngagementTurn`（L3 护栏） | 会话轮发言只取 `group_say` 的 text 与离场的 final_text，不得恢复"content 非空即说话"；`EngagementTurnTests` 与 `EngagementTests` 的裸文本用例守住 |
 | 配置重载发布语义校验失败的候选：`ConfigSnapshotStore::reload()` 先把诊断移进结果再调 `canStart()`，后者只剩“config 非空”一个条件 | 手改 `.config.json` 出错（如缺 `bot.id`、档案 `path` 不以 `/` 开头）后 `#刷新配置文件` 仍发布坏快照、返回 success=true、反馈“已刷新”，只有 JSON 解析失败或文件打不开才被拒绝；面板保存有 `ConfigWriter` 严格校验在前，不受影响 | 先判 `canStart()` 再移动诊断；失败时诊断完整带回、旧快照不变、差异为空 | `ConfigSnapshotStoreTest.KeepsCurrentSnapshotWhenParsedCandidateHas{Fatal,Error}` 用能解析但不合格的候选（不能只用解析失败的候选测“不发布”）；`ConfigReloaderFixture.ParsedButInvalidCandidateAppliesNothing` 钉住这类候选不触发应用 |
 
 历史问题档案的用途是防止“代码看起来更短”但重新引入过去已经付出代价解决的问题。重构时如果删除某个抽象，应先确认它是否对应表中的历史故障。

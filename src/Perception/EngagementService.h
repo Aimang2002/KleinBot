@@ -15,7 +15,7 @@
  * 轮次循环：主 Agent（人格 system + 公共上下文材料 + 动作工具表）每轮
  * 三选一——group_say（说话）/ 不调用工具（pass，这一拍沉默；连续沉默不会让会话结束）/
  * leave_topic（离场，可带最后一句）。发进群里的只有 group_say 的话与离场最后一句：
- * 不调工具、直接写出的文字按沉默处理，不发出（L3 护栏，判定见 Application/EngagementTurn）。
+ * 不调工具、直接写出的文字按沉默处理，不发出（L3 护栏，判定见 Perception/EngagementTurn）。
  * 定案前可走至多 3 趟工具轮（recall_context 召回 + setTools 开放的注册表工具，
  * 如 inspect_image / generate_image / klein_web_search），结果回灌后再定案；
  * 工具产出的出站消息（图）当场投递并入群缓冲。
@@ -240,7 +240,7 @@ public:
     // pollingThread 每 3s：硬后盖（消息量/不活跃）+ 保留期清扫 + 追问窗口/lull 轮次触发
     void pump(std::int64_t now);
 
-    // 群 lane worker 内执行：一轮跟进（装配材料 → 主 Agent → 定案（Application/EngagementTurn）
+    // 群 lane worker 内执行：一轮跟进（装配材料 → 主 Agent → 定案（Perception/EngagementTurn）
     // → 动作分发）
     void runTurn(std::uint64_t groupId);
 

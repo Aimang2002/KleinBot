@@ -1239,7 +1239,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         }
 
         turn = parseEngagementTurn(response);
-        // 没调工具、直接写出的文字已按沉默处理（L3 护栏，判定见 Application/EngagementTurn）。
+        // 没调工具、直接写出的文字已按沉默处理（L3 护栏，判定见 Perception/EngagementTurn）。
         // 只记长度：那段文字可能引用了群友的话或昵称，原文不进日志
         if (turn.unspokenChars > 0)
             LOG_WARNING("会话轮模型未经 group_say 直接输出了 " +

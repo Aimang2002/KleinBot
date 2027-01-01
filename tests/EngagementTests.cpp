@@ -1762,6 +1762,10 @@ public:
     {
         return webSearchUsageGuidance(scene, context);
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return webSearchGuidancePlace(scene);
+    }
     // 与 WebSearchAction 一样读开关（L2.a 稳定外壳：始终注册，开关决定是否开放）
     bool available() const override { return enabled; }
     ToolResult execute(const std::string &args, const ToolContext &ctx) override

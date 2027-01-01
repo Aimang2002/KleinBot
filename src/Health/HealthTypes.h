@@ -84,7 +84,7 @@ struct HealthEvent
     int windowFailures = 0;  // 窗口内该类失败次数
     int windowAttempts = 0;  // 窗口内该类失败 + 成功次数（比例的分母）
     std::int64_t windowSeconds = 0; // 统计这些次数所用的窗口长度（写成“最近 N 分钟”）
-    std::int64_t firstFailureAt = 0; // 窗口内第一次该类失败的时刻
+    std::int64_t firstFailureAt = 0; // 这次故障里该类第一次失败的时刻，可能早于窗口
     std::int64_t collectedAt = 0;    // collect 的时刻，用于把绝对时间写成“多久之前”
     std::int64_t outageSeconds = 0;  // 恢复事件：从报警起始到恢复的中断时长；Retired 事件：闲置了多久
 };
