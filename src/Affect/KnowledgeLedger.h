@@ -248,6 +248,8 @@ public:
     std::vector<KnowledgeEntry> query(const KnowledgeQuery &query) const;
     // 某条的历史（新的在前）
     std::vector<KnowledgeHistoryRow> history(std::int64_t id) const;
+    // 这次经历已经给这一条下过结论没有（成立或不成立）。一次经历只算一次：同一批经历重跑时靠它认出来
+    bool alreadyChecked(std::int64_t id, const std::string &decisionId) const;
     // 当前起作用的作者：最近一次来自回想、教导或整理的改动的来源（遗忘行跳过，回滚行按它恢复到的那一版算）；
     // 没有为空串，回滚到“还不存在”为 rollback
     std::string authorOf(std::int64_t id) const;

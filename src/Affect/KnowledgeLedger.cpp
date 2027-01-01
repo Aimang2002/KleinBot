@@ -1018,6 +1018,21 @@ std::vector<KnowledgeHistoryRow> KnowledgeLedger::history(std::int64_t id) const
     return historyDesc(db, id);
 }
 
+bool KnowledgeLedger::alreadyChecked(std::int64_t id, const std::string &decisionId) const
+{
+    // 检验的依据只有一项，就是那一次经历（KnowledgeGuard 核对）
+    const nlohmann::json ids = {"decision:" + decisionId};
+    const std::vector<KnowledgeHistoryRow> rows = history(id);
+    return std::any_of(rows.begin(), rows.end(),
+                       [&ids](const KnowledgeHistoryRow &row)
+                       {
+                           if (!isCheckOp(row.change))
+                               return false;
+                           const nlohmann::json evidence = nlohmann::json::parse(row.evidenceJson, nullptr, false);
+                           return evidence.is_object() && evidence.value("ids", nlohmann::json()) == ids;
+                       });
+}
+
 std::string KnowledgeLedger::authorOf(std::int64_t id) const
 {
     std::lock_guard<std::mutex> lock(mutex);

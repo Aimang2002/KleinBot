@@ -27,6 +27,7 @@ namespace affect
 namespace
 {
 constexpr std::int64_t kPumpIntervalSeconds = 60;
+constexpr const char *kReadingSource = "self_reflection"; // 回想写下的读法在反馈表里的来源
 constexpr std::size_t kScanLimit = 60; // 找经历时一页取多少条决策（游标之后）
 constexpr std::size_t kExpiredCountLimit = 1000; // 数作废的经历时最多数这么多（日志写“至少”）
 
@@ -63,6 +64,17 @@ CardWrite writeCardItem(GroupCards &cards, std::uint64_t groupId, const Reflecti
 bool spokenExecution(const ExecutionRecord &execution)
 {
     return execution.status != "skipped" && execution.status != "failed" && !execution.actualText.empty();
+}
+
+// 这些经历里已经有读法的：同一批经历重跑时不再写一份
+std::set<std::string> alreadyRead(const DecisionStore &store, const std::vector<std::string> &decisionIds)
+{
+    std::set<std::string> read;
+    for (const std::string &id : decisionIds)
+        for (const FeedbackRecord &feedback : store.feedbackFor(id))
+            if (feedback.source == kReadingSource)
+                read.insert(id);
+    return read;
 }
 
 // 程序出错，她没有机会开口：不是她的经历
@@ -960,7 +972,10 @@ ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::stri
         output = ReflectionOutput{};
     }
 
+    // 结果写成了、游标却没推过去（进度没写进库就重启，或群卡与积压都写不进）时，同一批经历会再回想一遍：
+    // 已经有的读法与检验不再记，不然一次经历会把强度改两遍
     // ---- 读法 → 反馈 ----
+    const std::set<std::string> read = alreadyRead(store, decisionIds);
     for (const ReflectionReading &reading : output->readings)
     {
         std::string reason;
@@ -970,9 +985,11 @@ ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::stri
             LOG_INFO("回想：群 " + std::to_string(groupId) + " 一条读法没收（" + reason + "）");
             continue;
         }
+        if (read.count(reading.decisionId) != 0)
+            continue;
         FeedbackRecord feedback;
         feedback.decisionId = reading.decisionId;
-        feedback.source = "self_reflection";
+        feedback.source = kReadingSource;
         feedback.status = "known";
         feedback.confidence = reading.confidence;
         feedback.evidenceJson = nlohmann::json{{"reading", reading.reading},
@@ -1025,6 +1042,8 @@ ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::stri
         }
         if (check.result == "n/a" || !checkedPairs.insert({check.id, check.decisionId}).second)
             continue; // 用不上、看不出的不记；重复的只算第一条
+        if (ledger.alreadyChecked(check.id, check.decisionId))
+            continue;
         KnowledgeChange change;
         change.op = check.result == "held" ? "confirm" : "contradict";
         change.targetId = check.id;

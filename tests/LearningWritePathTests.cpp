@@ -472,3 +472,66 @@ TEST(LearningWritePathTest, AnOldStoredRequestIsStillWrittenAfterARestart)
     EXPECT_EQ(harness.nextTurn().replySection,
               std::string("[你的认识]\n当熟人说加班累时，我先接一句体谅\n") + kAdvice);
 }
+
+// 群卡没写进去、积压也存不进：游标不动，过一阵同一批经历整个再回想一遍。已经记过的检验与读法不再记一次，
+// 不然一次经历会把强度改两遍
+TEST(LearningWritePathTest, ReflectingOnTheSameExperienceAgainDoesNotCountItTwice)
+{
+    LearningHarness harness;
+    const std::vector<std::int64_t> ids = harness.learn({kComfort, kJoke});
+    const std::string id = harness.experience(harness.now - kHour);
+    harness.reply = nlohmann::json{
+        {"readings", {LearningHarness::read(id)}},
+        {"checks", {LearningHarness::checked(ids[0], id, "held"), LearningHarness::checked(ids[1], id, "failed")}},
+        {"group_card", {{{"attribute", "常聊的话题"}, {"value", "加班"}}}}}
+                        .dump();
+    harness.cardDb.block("no_card", "INSERT ON memory_current_facts");
+    harness.backlogDb.block("no_store", "INSERT ON learning_backlog");
+    EXPECT_EQ(harness.process->service.runNow(kGroup, false).skipped, "结果没写进去");
+    EXPECT_NEAR(harness.strengthOf(ids[0]), 0.7, 1e-9);
+
+    harness.cardDb.unblock("no_card");
+    harness.backlogDb.unblock("no_store");
+    harness.now += affect::ReflectionRules::kRetrySeconds;
+    const affect::ReflectionReport again = harness.process->service.runNow(kGroup, false);
+    EXPECT_TRUE(again.skipped.empty()) << again.skipped;
+    EXPECT_EQ(again.cardWritten, 1u) << "上次没写成的这次写成";
+    EXPECT_EQ(again.checked, 0u);
+    EXPECT_EQ(again.readings, 0u);
+    EXPECT_NEAR(harness.strengthOf(ids[0]), 0.7, 1e-9);
+    EXPECT_NEAR(harness.strengthOf(ids[1]), 0.4, 1e-9);
+    EXPECT_EQ(harness.rowsOf(ids[0], "confirm"), 1u);
+    EXPECT_EQ(harness.rowsOf(ids[1], "contradict"), 1u);
+    EXPECT_EQ(harness.readingsOf(id), 1u);
+}
+
+// 结果写成了、进度没写进去，这时进程重启：游标还在老地方，同一批经历会再看一遍，同样不能记两次
+TEST(LearningWritePathTest, ALostCursorAcrossARestartDoesNotCountTheSameCheckTwice)
+{
+    LearningHarness harness;
+    const std::int64_t comfort = harness.learn({kComfort}).front();
+    const std::string id = harness.experience(harness.now - kHour);
+    harness.reply = nlohmann::json{{"readings", {LearningHarness::read(id)}},
+                                   {"checks", {LearningHarness::checked(comfort, id, "held")}}}
+                        .dump();
+    harness.ledgerDb.block("no_progress", "UPDATE ON perception_meta");
+    EXPECT_EQ(harness.process->service.runNow(kGroup, false).checked, 1u);
+    harness.ledgerDb.unblock("no_progress");
+    harness.restart();
+
+    // 第二次模型改了主意也一样：这次经历已经给这一条下过结论
+    nlohmann::json changedMind = nlohmann::json::parse(harness.reply);
+    changedMind["checks"][0]["result"] = "failed";
+    harness.reply = changedMind.dump();
+    ASSERT_TRUE(harness.process->service.runNow(kGroup, false).ran) << "进度没存下，会再看一遍";
+    EXPECT_EQ(harness.ledger().history(comfort).size(), 2u);
+    EXPECT_NEAR(harness.strengthOf(comfort), 0.7, 1e-9);
+    EXPECT_EQ(harness.readingsOf(id), 1u);
+
+    // 别的经历照常检验
+    const std::string later = harness.experience(harness.now);
+    harness.now += kHour;
+    harness.reply = nlohmann::json{{"checks", {LearningHarness::checked(comfort, later, "held")}}}.dump();
+    EXPECT_EQ(harness.process->service.runNow(kGroup, false).checked, 1u);
+    EXPECT_NEAR(harness.strengthOf(comfort), 0.8, 1e-9);
+}
