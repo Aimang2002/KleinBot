@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -148,7 +149,36 @@ private:
 
     SubjectState &subjectLocked(const std::string &sourceId, const std::string &subject,
                                 std::int64_t now);
+
+    // collect 的各步，按调用顺序。带 Locked 的调用前必须持有 mutex_
+    // 闲置到期、且这一轮没有哪一类能恢复
+    static bool shouldStopTracking(const SubjectState &state, const HealthProfile &profile,
+                                   std::int64_t now);
+    static HealthEvent retiredEvent(const SubjectKey &key, const SubjectState &state,
+                                    const HealthProfile &profile, std::int64_t now);
+    // 判一类：能恢复就恢复，否则看要不要报警；没有要告诉收件人的返回空
+    std::optional<HealthEvent> judgeClassLocked(const SubjectKey &key, SubjectState &state,
+                                                const HealthProfile &profile, HealthSeverity severity,
+                                                std::int64_t now) const;
+    static bool hasRecovered(const ClassState &cs, const HealthProfile &profile, std::int64_t now);
+    // 清掉这一类的故障状态；中断太短时返回空
+    std::optional<HealthEvent> recoverLocked(const SubjectKey &key, SubjectState &state,
+                                             const HealthProfile &profile, HealthSeverity severity,
+                                             std::int64_t now) const;
+    // 达到阈值且过了冷却才报警，并记下这次报警
+    std::optional<HealthEvent> alertIfDueLocked(const SubjectKey &key, SubjectState &state,
+                                                const HealthProfile &profile, HealthSeverity severity,
+                                                std::int64_t now) const;
+    // 报警与恢复事件共有的部分：加上这一类最近一次失败的说明
+    static HealthEvent failureEvent(HealthEventKind kind, const SubjectKey &key, const ClassState &cs,
+                                    const HealthProfile &profile, HealthSeverity severity,
+                                    std::int64_t now);
+    static ClassState &classOf(SubjectState &state, HealthSeverity severity);
+    static SampleKind failureKindOf(HealthSeverity severity);
+
     void pushSampleLocked(SubjectState &state, const Sample &sample) const;
+    // 裁掉两类都用不到的旧样本，清掉各类已经滚出窗口的首次失败标记
+    void pruneToWindowsLocked(SubjectState &state, const HealthProfile &profile, std::int64_t now) const;
     void pruneLocked(SubjectState &state, std::int64_t now, std::int64_t windowSeconds) const;
     // 清掉某一类“已经滚出窗口”的首次失败标记
     void pruneClassLocked(ClassState &state, std::int64_t now, std::int64_t windowSeconds) const;

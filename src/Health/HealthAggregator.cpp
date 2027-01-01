@@ -88,6 +88,39 @@ std::int64_t alertCooldownFor(const HealthProfile &profile, int streak)
     }
     return cooldown;
 }
+
+std::int64_t windowSecondsFor(const HealthProfile &profile, HealthSeverity severity)
+{
+    return severity == HealthSeverity::NeedsAttention ? profile.attentionWindowSeconds
+                                                      : profile.transientWindowSeconds;
+}
+
+bool reachesThreshold(const HealthProfile &profile, HealthSeverity severity, int failures,
+                      int attempts, std::int64_t failingForSeconds)
+{
+    const bool attention = severity == HealthSeverity::NeedsAttention;
+    const int minFailures = attention ? profile.attentionMinFailures : profile.transientMinFailures;
+    const double minRatio = attention ? profile.attentionMinRatio : profile.transientMinRatio;
+    const bool failingOften = failures >= minFailures && attempts > 0 &&
+                              static_cast<double>(failures) / attempts >= minRatio;
+    // 持续时长只约束临时故障。不能给“需要处理”当成下限 0 来比：上报与 collect 各自取时间，
+    // 刚失败的那一刻可能比 now 还晚，时长是负的
+    return failingOften && (attention || failingForSeconds >= profile.transientMinDurationSeconds);
+}
+
+// 三种事件都有的部分
+HealthEvent makeEvent(HealthEventKind kind, const std::pair<std::string, std::string> &subjectKey,
+                      const HealthProfile &profile, HealthSeverity severity, std::int64_t now)
+{
+    HealthEvent event;
+    event.kind = kind;
+    event.sourceId = subjectKey.first;
+    event.subject = subjectKey.second;
+    event.displayName = profile.displayName;
+    event.severity = severity;
+    event.collectedAt = now;
+    return event;
+}
 } // namespace
 
 HealthAggregator::HealthAggregator(const HealthProfileRegistry &profiles, Clock clock)
@@ -120,12 +153,7 @@ void HealthAggregator::report(HealthSignal signal)
     std::lock_guard<std::mutex> lock(mutex_);
     SubjectState &state = subjectLocked(signal.sourceId, signal.subject, now);
     state.lastUpdatedAt = now;
-
-    const std::int64_t attentionWindow = profile->attentionWindowSeconds;
-    const std::int64_t transientWindow = profile->transientWindowSeconds;
-    pruneLocked(state, now, std::max(attentionWindow, transientWindow));
-    pruneClassLocked(state.attention, now, attentionWindow);
-    pruneClassLocked(state.transient, now, transientWindow);
+    pruneToWindowsLocked(state, *profile, now);
 
     if (signal.ok)
     {
@@ -169,163 +197,171 @@ std::vector<HealthEvent> HealthAggregator::collect(std::int64_t now)
             continue;
         }
 
-        // 闲置到期：这么久没有任何上报，对象可能已经不再被使用。报警中的告诉收件人
-        // “不再跟踪”（否则它永远等不到恢复），没报警的静默清掉
-        // 这一轮能恢复的报警类先走恢复（例如自检关着期间已经好了、又闲置到期）：
-        // 让收件人收到“已恢复”而不是“不再跟踪”；恢复后的下一轮再按闲置静默清掉
-        const auto recoverable = [&](const ClassState &cs) {
-            return cs.alertActive && cs.consecutiveSuccesses >= profile->recoverySuccesses &&
-                   (cs.lastFailureAt < 0 || now - cs.lastFailureAt >= profile->recoveryQuietSeconds);
-        };
-        if (profile->staleSubjectSeconds > 0 &&
-            now - state.lastUpdatedAt >= profile->staleSubjectSeconds &&
-            !recoverable(state.attention) && !recoverable(state.transient))
+        if (shouldStopTracking(state, *profile, now))
         {
+            // 报警中的告诉收件人“不再跟踪”（否则它永远等不到恢复），没报警的静默清掉
             if (state.alerting())
-            {
-                HealthEvent event;
-                event.kind = HealthEventKind::Retired;
-                event.sourceId = key.first;
-                event.subject = key.second;
-                event.displayName = profile->displayName;
-                event.severity = state.attention.alertActive ? HealthSeverity::NeedsAttention
-                                                             : HealthSeverity::Transient;
-                event.collectedAt = now;
-                event.outageSeconds = now - state.lastUpdatedAt; // 闲置了多久
-                events.push_back(std::move(event));
-            }
+                events.push_back(retiredEvent(key, state, *profile, now));
             it = subjects_.erase(it);
             continue;
         }
 
-        const std::int64_t attentionWindow = profile->attentionWindowSeconds;
-        const std::int64_t transientWindow = profile->transientWindowSeconds;
-        pruneLocked(state, now, std::max(attentionWindow, transientWindow));
-        pruneClassLocked(state.attention, now, attentionWindow);
-        pruneClassLocked(state.transient, now, transientWindow);
-
-        // 两类各自走一遍：恢复、报警与冷却都只看各自那一类的状态
-        for (int severityIndex = 0; severityIndex < 2; ++severityIndex)
+        pruneToWindowsLocked(state, *profile, now);
+        // 先判“需要处理”：同一轮里它刚报出或刚恢复，都影响“临时故障”要不要压住
+        for (const HealthSeverity severity : {HealthSeverity::NeedsAttention, HealthSeverity::Transient})
         {
-            const bool attention = severityIndex == 0;
-            const HealthSeverity severity =
-                attention ? HealthSeverity::NeedsAttention : HealthSeverity::Transient;
-            const std::int64_t windowSeconds = attention ? attentionWindow : transientWindow;
-            const SampleKind failureKind =
-                attention ? SampleKind::AttentionFailure : SampleKind::TransientFailure;
-            ClassState &cs = attention ? state.attention : state.transient;
-
-            // 恢复：这一类的连续成功够数，且距这一类的最近一次失败已过安静期。
-            // 另一类失败不参与判定（它只会打断它自己的恢复）。
-            const bool quietEnough =
-                cs.lastFailureAt < 0 || now - cs.lastFailureAt >= profile->recoveryQuietSeconds;
-            if (cs.alertActive && cs.consecutiveSuccesses >= profile->recoverySuccesses &&
-                quietEnough)
-            {
-                // 起点兜底：万一没有留下报警起始（不该发生），按“现在”算，绝不拿 -1
-                // 去做减法（那会得到几万天，或者变成负数）
-                const std::int64_t startedAt = cs.incidentStartedAt >= 0 ? cs.incidentStartedAt : now;
-                const std::int64_t outage = std::max<std::int64_t>(0, now - startedAt);
-                HealthEvent event;
-                event.kind = HealthEventKind::Recovery;
-                event.sourceId = key.first;
-                event.subject = key.second;
-                event.displayName = profile->displayName;
-                event.severity = severity;
-                event.code = cs.lastCode;
-                event.detail = cs.lastDetail;
-                event.hint = cs.lastHint;
-                event.windowFailures = cs.alarmFailures;
-                event.windowSeconds = windowSeconds;
-                event.windowAttempts = cs.alarmAttempts;
-                event.firstFailureAt = cs.alarmFirstFailureAt;
-                event.collectedAt = now;
-                event.outageSeconds = outage;
-
-                // 恢复只清这一类的“这一轮坏”：样本、连续成功、首次失败、报警快照。
-                // 这一类的冷却与翻倍计数**不重置**——否则间歇故障每次都能立刻再报一遍。
-                cs.alertActive = false;
-                cs.consecutiveSuccesses = 0;
-                cs.incidentStartedAt = 0;
-                cs.firstFailureAt = -1;
-                cs.alarmFailures = 0;
-                cs.alarmAttempts = 0;
-                cs.alarmFirstFailureAt = 0;
-                dropFailureSamplesLocked(state, failureKind);
-
-                if (outage >= profile->minOutageToReportSeconds)
-                {
-                    // 报出了这一类的恢复消息：这次故障告一段落，下一次再坏从基础冷却重新数
-                    cs.alertStreak = 0;
-                    events.push_back(std::move(event));
-                }
-                continue;
-            }
-
-            // 一件事只报一次（档案开关 suppressTransientWhileAttention 打开时）：同一对象
-            // 已有“需要处理”的报警挂着，就不再为它另报“临时故障”。临时类的样本照常累积，
-            // 需要处理的那类恢复后照常判定；放在恢复判定之后，已挂着的临时报警照常恢复。
-            // 同一轮里需要处理的那类先判（severityIndex 0），刚报出的也算挂着。
-            if (!attention && profile->suppressTransientWhileAttention &&
-                state.attention.alertActive)
-                continue;
-
-            const WindowStats stats =
-                windowStatsLocked(state, now, windowSeconds, failureKind);
-            bool fires = stats.failures >= (attention ? profile->attentionMinFailures
-                                                      : profile->transientMinFailures) &&
-                         stats.attempts() > 0 &&
-                         static_cast<double>(stats.failures) / stats.attempts() >=
-                             (attention ? profile->attentionMinRatio
-                                        : profile->transientMinRatio);
-            // 本轮故障的首次失败：正常路径上由 report 记下、只在窗口里没有本类失败时
-            // 清空；这里兜底成“现在”，让持续时长从 0 起算而不是拿 -1 去做减法。
-            const std::int64_t firstFailureAt = cs.firstFailureAt >= 0 ? cs.firstFailureAt : now;
-            if (!attention)
-            {
-                // 持续时长看“这一类本轮故障的首次失败”，不看样本队列：
-                // 高频对象的早期样本会被 256 条上限挤出，但时长不能因此归零
-                fires = fires && now - firstFailureAt >= profile->transientMinDurationSeconds;
-            }
-
-            // 冷却序列是 base、2×、4×……：第一次之后的间隔是 base，第二次之后 2×……
-            // 所以用“已经报过几次 - 1”算翻倍档位（还没报过时按基础冷却）。
-            const int streak = cs.alertStreak;
-            const std::int64_t cooldown =
-                alertCooldownFor(*profile, streak > 0 ? streak - 1 : 0);
-            if (!fires || !cooldownElapsed(cs.lastAlertAt, now, cooldown))
-                continue;
-
-            HealthEvent event;
-            event.kind = HealthEventKind::Alert;
-            event.sourceId = key.first;
-            event.subject = key.second;
-            event.displayName = profile->displayName;
-            event.severity = severity;
-            event.code = cs.lastCode;
-            event.detail = cs.lastDetail;
-            event.hint = cs.lastHint;
-            event.windowFailures = stats.failures;
-            event.windowSeconds = windowSeconds;
-            event.windowAttempts = stats.attempts();
-            event.firstFailureAt = firstFailureAt;
-            event.collectedAt = now;
-
-            if (!cs.alertActive)
-                cs.incidentStartedAt = firstFailureAt;
-            cs.alertActive = true;
-            // 恢复必须从这次报警之后重新数这一类的连续成功，不能沿用报警前的成功。
-            cs.consecutiveSuccesses = 0;
-            cs.alarmFailures = stats.failures;
-            cs.alarmAttempts = stats.attempts();
-            cs.alarmFirstFailureAt = firstFailureAt;
-            cs.lastAlertAt = now;
-            ++cs.alertStreak;
-            events.push_back(std::move(event));
+            std::optional<HealthEvent> event = judgeClassLocked(key, state, *profile, severity, now);
+            if (event.has_value())
+                events.push_back(std::move(*event));
         }
         ++it;
     }
     return events;
+}
+
+bool HealthAggregator::hasRecovered(const ClassState &cs, const HealthProfile &profile,
+                                    std::int64_t now)
+{
+    // 只看这一类自己的连续成功与安静期：另一类失败不参与判定（它只会打断它自己的恢复）
+    const bool quietEnough =
+        cs.lastFailureAt < 0 || now - cs.lastFailureAt >= profile.recoveryQuietSeconds;
+    return cs.alertActive && cs.consecutiveSuccesses >= profile.recoverySuccesses && quietEnough;
+}
+
+bool HealthAggregator::shouldStopTracking(const SubjectState &state, const HealthProfile &profile,
+                                          std::int64_t now)
+{
+    const bool stale = profile.staleSubjectSeconds > 0 &&
+                       now - state.lastUpdatedAt >= profile.staleSubjectSeconds;
+    // 这一轮能恢复的先走恢复（例如自检关着期间已经好了、又闲置到期）：让收件人收到
+    // “已恢复”而不是“不再跟踪”；恢复后的下一轮再按闲置清掉
+    return stale && !hasRecovered(state.attention, profile, now) &&
+           !hasRecovered(state.transient, profile, now);
+}
+
+HealthEvent HealthAggregator::retiredEvent(const SubjectKey &key, const SubjectState &state,
+                                           const HealthProfile &profile, std::int64_t now)
+{
+    const HealthSeverity severity =
+        state.attention.alertActive ? HealthSeverity::NeedsAttention : HealthSeverity::Transient;
+    HealthEvent event = makeEvent(HealthEventKind::Retired, key, profile, severity, now);
+    event.outageSeconds = now - state.lastUpdatedAt; // 闲置了多久
+    return event;
+}
+
+std::optional<HealthEvent> HealthAggregator::judgeClassLocked(const SubjectKey &key, SubjectState &state,
+                                                              const HealthProfile &profile,
+                                                              HealthSeverity severity,
+                                                              std::int64_t now) const
+{
+    const ClassState &cs = classOf(state, severity);
+    if (hasRecovered(cs, profile, now))
+        return recoverLocked(key, state, profile, severity, now);
+
+    // 一件事只报一次（档案开关 suppressTransientWhileAttention 打开时）：同一对象
+    // 已有“需要处理”的报警挂着，就不再为它另报“临时故障”。临时类的样本照常累积，
+    // 需要处理的那类恢复后照常判定；放在恢复判定之后，已挂着的临时报警照常恢复。
+    if (severity == HealthSeverity::Transient && profile.suppressTransientWhileAttention &&
+        state.attention.alertActive)
+        return std::nullopt;
+
+    return alertIfDueLocked(key, state, profile, severity, now);
+}
+
+std::optional<HealthEvent> HealthAggregator::recoverLocked(const SubjectKey &key, SubjectState &state,
+                                                           const HealthProfile &profile,
+                                                           HealthSeverity severity,
+                                                           std::int64_t now) const
+{
+    ClassState &cs = classOf(state, severity);
+    // 起点兜底：万一没有留下报警起始（不该发生），按“现在”算，绝不拿 -1
+    // 去做减法（那会得到几万天，或者变成负数）
+    const std::int64_t startedAt = cs.incidentStartedAt >= 0 ? cs.incidentStartedAt : now;
+    const std::int64_t outage = std::max<std::int64_t>(0, now - startedAt);
+
+    HealthEvent event = failureEvent(HealthEventKind::Recovery, key, cs, profile, severity, now);
+    event.windowFailures = cs.alarmFailures;
+    event.windowAttempts = cs.alarmAttempts;
+    event.firstFailureAt = cs.alarmFirstFailureAt;
+    event.outageSeconds = outage;
+
+    // 恢复只清这一类的“这一轮坏”：样本、连续成功、首次失败、报警快照。
+    // 这一类的冷却与翻倍计数**不重置**——否则间歇故障每次都能立刻再报一遍。
+    cs.alertActive = false;
+    cs.consecutiveSuccesses = 0;
+    cs.incidentStartedAt = 0;
+    cs.firstFailureAt = -1;
+    cs.alarmFailures = 0;
+    cs.alarmAttempts = 0;
+    cs.alarmFirstFailureAt = 0;
+    dropFailureSamplesLocked(state, failureKindOf(severity));
+
+    if (outage < profile.minOutageToReportSeconds)
+        return std::nullopt;
+    // 报出了这一类的恢复消息：这次故障告一段落，下一次再坏从基础冷却重新数
+    cs.alertStreak = 0;
+    return event;
+}
+
+std::optional<HealthEvent> HealthAggregator::alertIfDueLocked(const SubjectKey &key, SubjectState &state,
+                                                              const HealthProfile &profile,
+                                                              HealthSeverity severity,
+                                                              std::int64_t now) const
+{
+    ClassState &cs = classOf(state, severity);
+    const WindowStats stats =
+        windowStatsLocked(state, now, windowSecondsFor(profile, severity), failureKindOf(severity));
+    // 本轮故障的首次失败：正常路径上由 report 记下、只在窗口里没有本类失败时
+    // 清空；这里兜底成“现在”，让持续时长从 0 起算而不是拿 -1 去做减法。
+    const std::int64_t firstFailureAt = cs.firstFailureAt >= 0 ? cs.firstFailureAt : now;
+    if (!reachesThreshold(profile, severity, stats.failures, stats.attempts(), now - firstFailureAt))
+        return std::nullopt;
+
+    // 冷却序列是 base、2×、4×……：第一次之后的间隔是 base，第二次之后 2×……
+    // 所以用“已经报过几次 - 1”算翻倍档位（还没报过时按基础冷却）。
+    const std::int64_t cooldown = alertCooldownFor(profile, std::max(0, cs.alertStreak - 1));
+    if (!cooldownElapsed(cs.lastAlertAt, now, cooldown))
+        return std::nullopt;
+
+    HealthEvent event = failureEvent(HealthEventKind::Alert, key, cs, profile, severity, now);
+    event.windowFailures = stats.failures;
+    event.windowAttempts = stats.attempts();
+    event.firstFailureAt = firstFailureAt;
+
+    if (!cs.alertActive)
+        cs.incidentStartedAt = firstFailureAt;
+    cs.alertActive = true;
+    // 恢复必须从这次报警之后重新数这一类的连续成功，不能沿用报警前的成功。
+    cs.consecutiveSuccesses = 0;
+    cs.alarmFailures = stats.failures;
+    cs.alarmAttempts = stats.attempts();
+    cs.alarmFirstFailureAt = firstFailureAt;
+    cs.lastAlertAt = now;
+    ++cs.alertStreak;
+    return event;
+}
+
+HealthEvent HealthAggregator::failureEvent(HealthEventKind kind, const SubjectKey &key,
+                                           const ClassState &cs, const HealthProfile &profile,
+                                           HealthSeverity severity, std::int64_t now)
+{
+    HealthEvent event = makeEvent(kind, key, profile, severity, now);
+    event.code = cs.lastCode;
+    event.detail = cs.lastDetail;
+    event.hint = cs.lastHint;
+    event.windowSeconds = windowSecondsFor(profile, severity);
+    return event;
+}
+
+HealthAggregator::ClassState &HealthAggregator::classOf(SubjectState &state, HealthSeverity severity)
+{
+    return severity == HealthSeverity::NeedsAttention ? state.attention : state.transient;
+}
+
+HealthAggregator::SampleKind HealthAggregator::failureKindOf(HealthSeverity severity)
+{
+    return severity == HealthSeverity::NeedsAttention ? SampleKind::AttentionFailure
+                                                      : SampleKind::TransientFailure;
 }
 
 std::size_t HealthAggregator::trackedSubjectCount() const
@@ -467,6 +503,15 @@ void HealthAggregator::pushSampleLocked(SubjectState &state, const Sample &sampl
     // collect 的遍历量因此有界（高频上报的对象不会把内存与判定耗时拖长）。
     while (state.samples.size() > kMaxSamplesPerSubject)
         state.samples.pop_front();
+}
+
+void HealthAggregator::pruneToWindowsLocked(SubjectState &state, const HealthProfile &profile,
+                                            std::int64_t now) const
+{
+    // 两类共用一条样本队列，按较长的窗口保留；各自的首次失败标记按各自的窗口清
+    pruneLocked(state, now, std::max(profile.attentionWindowSeconds, profile.transientWindowSeconds));
+    pruneClassLocked(state.attention, now, profile.attentionWindowSeconds);
+    pruneClassLocked(state.transient, now, profile.transientWindowSeconds);
 }
 
 void HealthAggregator::pruneLocked(SubjectState &state, std::int64_t now,
