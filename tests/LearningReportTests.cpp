@@ -183,7 +183,9 @@ TEST_F(LearningReportTest, OnlyGlobalPracticesAreListedAndCounted)
     facts.push_back(seedLegacyKnowledge(path, "group", 800000002, 0, "g", "这个群常玩桌游", now));
     facts.push_back(seedLegacyKnowledge(path, "person", 0, 20002, "p", "他喜欢猫", now));
     facts.push_back(seedLegacyKnowledge(path, "habit", 800000002, 0, "h", "在这里少说话", now));
-    respond({habit, facts[0], facts[1], facts[2]}, "sent");
+    facts.push_back(seedLegacyKnowledge(path, "habit", 0, 20002, "u", "和他说话短一点", now));
+    facts.push_back(seedLegacyKnowledge(path, "episode", 0, 0, "e", "那天大家一起看了流星", now));
+    respond({habit, facts[0], facts[1], facts[2], facts[3], facts[4]}, "sent");
 
     const affect::LearningSummary result = summary();
     ASSERT_EQ(result.practices.size(), 2u);

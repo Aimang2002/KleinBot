@@ -43,7 +43,26 @@ std::time_t firstMoment(std::time_t now, int days)
     return localDayStartBefore(now, days - 1);
 }
 
-// 全部做法的历史，从头读一遍，边读边数
+struct StoredPractice
+{
+    std::string text;
+    std::time_t createdAt = 0;
+    bool active = false;
+};
+
+// 全部做法，包括放下与撤回的：它们的变化与检验也要数
+std::map<std::int64_t, StoredPractice> readPractices(sqlite3 *db)
+{
+    std::map<std::int64_t, StoredPractice> practices;
+    SqliteStatement rows(db, "SELECT k.id, k.text, k.created_at, k.status FROM affect_knowledge k WHERE " +
+                                 kIsPractice + ";");
+    while (rows.next())
+        practices[rows.integer(0)] = {rows.text(1), static_cast<std::time_t>(rows.integer(2)),
+                                      rows.text(3) == "active"};
+    return practices;
+}
+
+// 历史从头读一遍，边读边数
 class HistoryCount
 {
 public:
@@ -60,29 +79,31 @@ public:
         chartFrom = firstMoment(now, days);
     }
 
-    void read(sqlite3 *db)
+    void read(sqlite3 *db, const std::map<std::int64_t, StoredPractice> &practices)
     {
-        // 新的在前，数作者与检验次数的两个函数要这个顺序。CROSS JOIN 让它照历史表的顺序走，不用另外排序
-        SqliteStatement rows(db, "SELECT h.knowledge_id, h.change, h.origin, h.created_at,"
-                                 " CASE h.origin WHEN 'rollback' THEN h.evidence_json ELSE '{}' END"
-                                 " FROM affect_knowledge_history h CROSS JOIN affect_knowledge k"
-                                 " ON k.id=h.knowledge_id WHERE " + kIsPractice + " ORDER BY h.id DESC;");
+        // 新的在前：数作者与检验次数的两个函数要这个顺序。是不是做法在这里认，不让数据库一行行去关联，快一倍
+        SqliteStatement rows(db, "SELECT knowledge_id, change, origin, created_at,"
+                                 " CASE origin WHEN 'rollback' THEN evidence_json ELSE '{}' END"
+                                 " FROM affect_knowledge_history ORDER BY id DESC;");
         while (rows.next())
         {
+            const auto practice = practices.find(rows.integer(0));
+            if (practice == practices.end())
+                continue;
             KnowledgeHistoryRow row;
-            row.knowledgeId = rows.integer(0);
+            row.knowledgeId = practice->first;
             row.change = rows.text(1);
             row.origin = rows.text(2);
             row.createdAt = rows.integer(3);
             row.evidenceJson = rows.text(4);
             count(row);
-            historyOf[row.knowledgeId].push_back(std::move(row));
+            if (practice->second.active)
+                historyOf[practice->first].push_back(std::move(row));
         }
-        summary.recorded = !historyOf.empty();
     }
 
     LearningSummary summary;
-    std::map<std::int64_t, std::vector<KnowledgeHistoryRow>> historyOf; // 新的在前
+    std::map<std::int64_t, std::vector<KnowledgeHistoryRow>> historyOf; // 在用的那些，新的在前
 
 private:
     void count(const KnowledgeHistoryRow &row)
@@ -141,24 +162,25 @@ std::map<std::int64_t, int> countUses(sqlite3 *db, std::time_t now)
 }
 
 std::vector<LearnedPractice> practicesInUse(
-    sqlite3 *db, const std::map<std::int64_t, std::vector<KnowledgeHistoryRow>> &historyOf,
+    const std::map<std::int64_t, StoredPractice> &stored,
+    const std::map<std::int64_t, std::vector<KnowledgeHistoryRow>> &historyOf,
     const std::map<std::int64_t, int> &uses)
 {
     std::vector<LearnedPractice> practices;
-    SqliteStatement rows(db, "SELECT k.id, k.text, k.created_at FROM affect_knowledge k WHERE " + kIsPractice +
-                                 " AND k.status='active' ORDER BY k.id;");
-    while (rows.next())
+    for (const auto &[id, each] : stored)
     {
+        if (!each.active)
+            continue;
         LearnedPractice practice;
-        practice.id = rows.integer(0);
-        practice.text = shownText(rows.text(1));
-        practice.learnedOn = localDateIsoOf(static_cast<std::time_t>(rows.integer(2)));
-        if (const auto history = historyOf.find(practice.id); history != historyOf.end())
+        practice.id = id;
+        practice.text = shownText(each.text);
+        practice.learnedOn = localDateIsoOf(each.createdAt);
+        if (const auto history = historyOf.find(id); history != historyOf.end())
         {
             knowledge_rows::tallyChecks(history->second, practice.held, practice.failed);
             practice.taught = knowledge_rows::authorFrom(history->second) == "teaching";
         }
-        if (const auto used = uses.find(practice.id); used != uses.end())
+        if (const auto used = uses.find(id); used != uses.end())
             practice.used = used->second;
         practices.push_back(std::move(practice));
     }
@@ -182,8 +204,10 @@ std::optional<LearningSummary> LearningReport::summary(std::time_t now, int days
         const SqliteConnection db = openForReading(path);
         if (!ledgerExists(db))
             return;
-        counted.read(db);
-        counted.summary.practices = practicesInUse(db, counted.historyOf, countUses(db, now));
+        const std::map<std::int64_t, StoredPractice> practices = readPractices(db);
+        counted.summary.recorded = !practices.empty();
+        counted.read(db, practices);
+        counted.summary.practices = practicesInUse(practices, counted.historyOf, countUses(db, now));
     });
     if (!read)
         return std::nullopt;
