@@ -12,6 +12,8 @@
 | `kleinbot_replay_dump --reflection` | 本目录，C++ | 给一个回想场景，导出真实的回想提示请求 |
 | `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
 | `kleinbot_replay_dump --private` | 本目录，C++ | 给一道私聊题，导出这次回复本来要发给主模型的请求，可以选不带认识 |
+| `kleinbot_replay_dump --self-material` / `--self-request` / `--self-check` | 本目录，C++ | 离线试写“我自己的样子”：取材料、出请求、查回答 |
+| 试写材料 | `self-scenes/`，3 份 | 虚构的材料，另有一份编的回答 |
 | `kleinbot_replay_dump --continuous` | 本目录，C++ | 给一个多轮场景，导出连续几轮的请求 |
 | 多轮场景 | `continuous-scenes/`，2 个 | 虚构的连续几轮，看后一轮是不是以前一轮开头 |
 | `kleinbot_replay_dump --at-reply --split --continuous` | 本目录，C++ | 给一个多轮场景，导出被 @ 与主动接话交替的连续几轮 |
@@ -507,6 +509,38 @@ $DUMP --private --no-knowledge $SCENE /tmp/without.json
 说话方式（`kind: style`）带不带，看 `history` 里对方在私聊说的话有多少句用了它的标记，偶尔用时按比例带。具体到一道题是确定的：由对方的号码、`say` 的 `id` 和时刻算出来，想换一个结果就改 `id`。
 
 导出的内容同被 @ 回复，`kind` 是 `private_reply`。与线上的差别也相同，只是认识账本接上了；图片、语音、`#命令` 没有支持。
+
+## 离线试写“我自己的样子”
+
+把她的人格、各处的说话形态、她学来的做法放在一起，由她写出几条“我自己的样子”（#7）。这里只离线试，没有接进她平时的运行，也不调用模型。提示词与检查都是 `src/Affect/SelfPortrait` 的。
+
+```bash
+DUMP=build/linux-debug/tools/replay/kleinbot_replay_dump
+$DUMP --self-material <数据库> <人格文件> /tmp/material.json               # 取材料，只读打开数据库
+$DUMP --self-material --places 1,3 <数据库> <人格文件> /tmp/half.json      # 只取其中几处，试“换一半材料”
+$DUMP --self-request /tmp/material.json /tmp/request.json                  # 出请求：system + 一条 user
+$DUMP --self-check /tmp/material.json /tmp/answer.txt /tmp/result.json     # 查模型的回答
+```
+
+没有真实材料时用 `self-scenes/` 里编的三份：`self-01-far-apart` 几处差别很大、还没有自己的样子；`self-02-one-place` 只有一处；`self-03-already-has-self` 已经有几条，配一份回答 `answer-03.txt`，两条收、两条不收。
+
+材料里有什么：
+
+| 字段 | 内容 |
+| --- | --- |
+| `soul` | 人格原文 |
+| `self` | 她现在自己的样子：`id`、`text`、`age_days`（写下几天了）、`from`（取自哪几处）。库里还没有，导出时是空的；要试第二次，把上一次结果里的 `self` 抄进来 |
+| `places` | 各处：`place` 是序号，`speech` 是群卡里的“说话形态”各项，`said` / `days` 是她在那里说过多少句、待了多少天，`null` 是数不出来 |
+| `practices` | 她自己学来的、对哪里都算的做法，带成立、不成立的次数（与回想时给她看的同一个算法） |
+| `taught` | 部署者教的做法与说话方式，只供对照 |
+| `notes` | 导出时的说明，不进请求 |
+
+- **说过多少句**只算发出去了的回应，一次回应算一句；**待了多少天**是那一处从第一条决策记录到最后一条。开始记录之前的不在里面。
+- **处的序号**只由库里有哪些处决定，用 `--places` 只取一部分时不重新编号，几次结果里的“第 N 处”是同一处。同一份数据库才对得上：多了或少了一处，序号会变。
+- **没有群号、号码和昵称**：有像号码的长数字，或有库里认得出的名字（群友昵称、群名、人物卡上的称呼）的文字，整条不导出，人格是整行不导出；去掉了几段写在 `notes` 里，也打到标准错误。早就不在库里的昵称认不出来，**导出之后先看一眼再用**。昵称恰好是常用词时，会多去掉几条。
+- 数据库是 WAL 模式时，SQLite 可能在旁边建 `-shm`、`-wal` 文件。用备份出来的副本，别直接指向正在用的库。
+
+结果里 `accepted` 是收下的改动，`refused` 是没收的与原因，`self` 是改完之后的全部几条，每条带着取自哪几处。回答读不出来时报错、不写结果文件：那不等于“什么都不改”。
 
 ## 怎么读结果
 

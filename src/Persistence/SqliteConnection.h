@@ -17,6 +17,8 @@ public:
     static SqliteConnection openOrCreate(const std::string &path, int busyTimeoutMs = kDefaultBusyTimeoutMs);
     // 打开已经有的库：不新建文件，也不改它的日志模式。打不开抛 SqliteError
     static SqliteConnection openExisting(const std::string &path);
+    // 只读打开已经有的库：经这条连接写什么都会报错。打不开抛 SqliteError
+    static SqliteConnection openReadOnly(const std::string &path);
 
     operator sqlite3 *() const { return handle.get(); }
 

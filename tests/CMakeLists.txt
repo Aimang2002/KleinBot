@@ -96,6 +96,7 @@ add_executable(kleinbot_tests
     ReplyImageTests.cpp
     ReplyMaterialTests.cpp
     SchemaUpgradeTests.cpp
+    SelfDraftTests.cpp
     SelfPortraitTests.cpp
     ShadowDecisionTests.cpp
     RecentTimesTests.cpp

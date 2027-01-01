@@ -6,7 +6,9 @@ add_library(kleinbot_replay STATIC
     ReflectionDump.cpp
     ReplayDump.cpp
     ReplayParts.cpp
-    ReplyStage.cpp)
+    ReplyStage.cpp
+    SelfDraft.cpp
+    SelfMaterialExport.cpp)
 kleinbot_enable_warnings(kleinbot_replay)
 target_link_libraries(kleinbot_replay PUBLIC kleinbot_core)
 target_compile_features(kleinbot_replay PUBLIC cxx_std_17)

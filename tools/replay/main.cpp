@@ -5,10 +5,12 @@
 // 加 --split 按会话拆分打开后的样子装配。--continuous 按连续上下文打开后的样子导出连续几轮；和 --at-reply
 // 一起用时要加 --split，被 @ 与主动接话可以交替。
 // --private 导出私聊的回复请求，见 PrivateReplyDump.h；加 --no-knowledge 不带认识，别的一字不差。
+// --self-material、--self-request、--self-check 离线试写“我自己的样子”，各有自己的参数，见 SelfDraft.h。
 #include "AtReplyDump.h"
 #include "PrivateReplyDump.h"
 #include "ReplayDump.h"
 #include "ReflectionDump.h"
+#include "SelfDraft.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -20,6 +22,10 @@
 
 int main(int argc, char **argv)
 {
+    const std::vector<std::string> args(argv + 1, argv + argc);
+    if (replay::isSelfDraftCommand(args))
+        return replay::runSelfDraftCommand(args);
+
     replay::DumpOptions options;
     bool atReply = false;
     bool privateReply = false;

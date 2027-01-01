@@ -47,3 +47,8 @@ SqliteConnection SqliteConnection::openExisting(const std::string &path)
 {
     return SqliteConnection(path, SQLITE_OPEN_READWRITE, kDefaultBusyTimeoutMs);
 }
+
+SqliteConnection SqliteConnection::openReadOnly(const std::string &path)
+{
+    return SqliteConnection(path, SQLITE_OPEN_READONLY, kDefaultBusyTimeoutMs);
+}
