@@ -5693,9 +5693,13 @@
 
     // 输入分成的两段；环、柱与读数都照这张表，柱子从基线往上排
     const USAGE_PARTS = [
-      { name: "命中", mark: "is-hit", tokensOf: (usage) => usage.cached_input_tokens },
-      { name: "未命中", mark: "is-miss", tokensOf: (usage) => usage.input_tokens - usage.cached_input_tokens }
+      { name: "命中", mark: "is-hit", amountOf: (usage) => usage.cached_input_tokens },
+      { name: "未命中", mark: "is-miss", amountOf: (usage) => usage.input_tokens - usage.cached_input_tokens }
     ];
+
+    function partsTotal(parts, row) {
+      return parts.reduce((total, part) => total + part.amountOf(row), 0);
+    }
 
     function sumUsage(rows) {
       const sum = { input_tokens: 0, cached_input_tokens: 0 };
@@ -5731,7 +5735,7 @@
 
     // 每段从环上哪里开始、画多长。两段都有时各让出半道缝，只有一段时画满整圈
     function ringArcs(usage) {
-      const amounts = USAGE_PARTS.map((part) => part.tokensOf(usage));
+      const amounts = USAGE_PARTS.map((part) => part.amountOf(usage));
       const gap = amounts.every((amount) => amount > 0) ? USAGE_RING.gap : 0;
       let start = 0;
       return amounts.map((amount) => {
@@ -5771,24 +5775,26 @@
           const part = USAGE_PARTS[index];
           arcs[index].setAttribute("stroke-dasharray", arc.length + " " + USAGE_RING_LENGTH);
           arcs[index].setAttribute("stroke-dashoffset", -arc.start);
-          arcs[index].replaceChildren(svgNode("title", {}, part.name + " " + tokensText(part.tokensOf(usage))));
+          arcs[index].replaceChildren(svgNode("title", {}, part.name + " " + tokensText(part.amountOf(usage))));
         });
       };
       return { node: ring, show: show };
     }
 
-    // ---------- 缓存命中率：每天的柱 ----------
-    // SVG 的坐标就是屏幕像素，宽度变了重画一张
+    // ---------- 每天的柱 ----------
+    // SVG 的坐标就是屏幕像素，宽度变了重画一张。一张图怎么画由 chart 说：
+    //   parts：一根柱从下往上分哪几段；minStep：刻度至少隔多少；fillTip(tip, row)：某一天的提示写什么
 
     const USAGE_CHART = { height: 148, left: 46, top: 6, bottom: 22, tickCount: 3 };
     const USAGE_COLUMN = { maxWidth: 24, bandShare: 0.66, radius: 4, gap: 2, minHeight: 2 };
     const USAGE_DATE_LABEL = { spacing: 48, halfWidth: 17 }; // 横轴日期至少隔这么远；半个标签的宽度
 
     // 坐标轴的刻度：步长取 1、2、2.5、5 乘以 10 的幂，最后一格盖过最大值
-    function axisTicks(maxValue, count) {
-      const roughStep = Math.max(10, maxValue / count); // 步长不小于 10：刻度都是整数
+    function axisTicks(maxValue, count, minStep) {
+      const roughStep = Math.max(minStep, maxValue / count);
       const power = Math.pow(10, Math.floor(Math.log10(roughStep)));
-      const step = [1, 2, 2.5, 5, 10].map((factor) => factor * power).find((value) => value >= roughStep);
+      const step = [1, 2, 2.5, 5, 10].map((factor) => factor * power)
+        .find((value) => value >= roughStep && Number.isInteger(value)); // 2.5 条这样的刻度没有意义
       const ticks = [];
       for (let index = 0; index * step < maxValue + step; index++) ticks.push(index * step);
       return ticks;
@@ -5814,7 +5820,7 @@
       };
     }
 
-    function drawTokenAxis(svg, width, ticks, yOf) {
+    function drawAmountAxis(svg, width, ticks, yOf) {
       for (const tick of ticks) {
         const y = yOf(tick);
         svg.append(
@@ -5838,41 +5844,43 @@
       }
     }
 
-    // 一根柱：命中在下、未命中在上，没有量的那段不画。两段都放得下时中间留一道缝，缝从上面那段里扣
-    function drawColumn(svg, row, x, width, baseline, height) {
-      const parts = USAGE_PARTS.filter((part) => part.tokensOf(row) > 0);
+    // 一根柱：没有量的那段不画。两段都放得下时中间留一道缝，缝从上面那段里扣
+    function drawColumn(svg, allParts, row, x, width, baseline, height) {
+      const parts = allParts.filter((part) => part.amountOf(row) > 0);
+      const total = partsTotal(parts, row);
       let bottom = baseline;
       parts.forEach((part, index) => {
-        const share = height * part.tokensOf(row) / row.input_tokens;
+        const share = height * part.amountOf(row) / total;
         const gap = index > 0 && share > 2 * USAGE_COLUMN.gap ? USAGE_COLUMN.gap : 0;
         const top = bottom - share;
         const className = "usage-column " + part.mark;
         svg.appendChild(index === parts.length - 1
           ? svgNode("path", { class: className, d: roundedTopPath(x, top, width, share - gap) })
-          : svgNode("rect", { class: className, x: x, y: top, width: width, height: share }));
+          : svgNode("rect", { class: className, x: x, y: top, width: width, height: share - gap }));
         bottom = top;
       });
     }
 
-    function drawUsagePlot(plot, rows, description) {
+    function drawUsagePlot(plot, chart, rows, description) {
       const { height, top, bottom, tickCount } = USAGE_CHART;
       const width = plot.clientWidth;
       const baseline = height - bottom;
       const bands = dayBands(rows.length, width);
-      const ticks = axisTicks(Math.max(...rows.map((row) => row.input_tokens)), tickCount);
-      const heightOf = (tokens) => tokens / ticks[ticks.length - 1] * (baseline - top);
+      const totalOf = (row) => partsTotal(chart.parts, row);
+      const ticks = axisTicks(Math.max(...rows.map(totalOf)), tickCount, chart.minStep);
+      const heightOf = (amount) => amount / ticks[ticks.length - 1] * (baseline - top);
       const columnWidth = Math.min(USAGE_COLUMN.maxWidth, bands.width * USAGE_COLUMN.bandShare);
 
       const svg = svgNode("svg", { width: width, height: height, role: "img", "aria-label": description });
       const activeBand = svgNode("rect", { class: "usage-active-band", y: top, width: bands.width,
         height: baseline - top, visibility: "hidden" });
       svg.appendChild(activeBand);
-      drawTokenAxis(svg, width, ticks, (tokens) => baseline - heightOf(tokens));
+      drawAmountAxis(svg, width, ticks, (amount) => baseline - heightOf(amount));
       drawDateAxis(svg, width, rows, bands);
       rows.forEach((row, index) => {
-        if (row.input_tokens === 0) return;
-        drawColumn(svg, row, bands.center(index) - columnWidth / 2, columnWidth, baseline,
-          Math.max(USAGE_COLUMN.minHeight, heightOf(row.input_tokens)));
+        if (totalOf(row) === 0) return;
+        drawColumn(svg, chart.parts, row, bands.center(index) - columnWidth / 2, columnWidth, baseline,
+          Math.max(USAGE_COLUMN.minHeight, heightOf(totalOf(row))));
       });
 
       const tip = document.createElement("div");
@@ -5882,7 +5890,7 @@
       bindUsageTip(svg, bands, (index) => {
         activeBand.setAttribute("x", bands.start(index));
         activeBand.setAttribute("visibility", "visible");
-        fillUsageTip(tip, rows[index]);
+        chart.fillTip(tip, rows[index]);
         placeUsageTip(tip, width, bands.center(index), columnWidth);
       });
     }
@@ -5896,30 +5904,35 @@
       }
     });
 
-    function usagePlot(rows, description) {
+    // container 里的图随后就被换掉：只松开这里的，别的页面上的照常跟着宽度重画
+    function releasePlots(container) {
+      for (const plot of container.querySelectorAll(".usage-plot")) usagePlotResizer.unobserve(plot);
+    }
+
+    function usagePlot(chart, rows, description) {
       const plot = document.createElement("div");
       plot.className = "usage-plot";
-      plot.draw = () => drawUsagePlot(plot, rows, description);
+      plot.draw = () => drawUsagePlot(plot, chart, rows, description);
       usagePlotResizer.observe(plot);
       return plot;
     }
 
-    // ---------- 缓存命中率：某一天的提示 ----------
+    // ---------- 某一天的提示 ----------
 
     function hideUsageTip() {
-      for (const tip of document.querySelectorAll("#usageBody .usage-tip")) tip.hidden = true;
-      for (const band of document.querySelectorAll("#usageBody .usage-active-band"))
+      for (const tip of document.querySelectorAll(".usage-tip")) tip.hidden = true;
+      for (const band of document.querySelectorAll(".usage-active-band"))
         band.setAttribute("visibility", "hidden");
     }
 
     // 名称与数值的一览，卡片里的读数和提示共用
-    function usagePartEntries(usage) {
-      return USAGE_PARTS.flatMap((part) => {
+    function usagePartEntries(parts, row) {
+      return parts.flatMap((part) => {
         const name = document.createElement("dt");
         name.className = "usage-part " + part.mark;
         name.textContent = part.name;
         const amount = document.createElement("dd");
-        amount.textContent = tokensText(part.tokensOf(usage));
+        amount.textContent = tokensText(part.amountOf(row));
         return [name, amount];
       });
     }
@@ -5932,12 +5945,14 @@
       const list = document.createElement("dl");
       list.append(date, rate);
       if (row.input_tokens > 0) {
-        list.append(...usagePartEntries(row));
+        list.append(...usagePartEntries(USAGE_PARTS, row));
         tip.replaceChildren(list);
       } else {
         tip.replaceChildren(list, "没有对话");
       }
     }
+
+    const USAGE_PLOT = { parts: USAGE_PARTS, minStep: 10, fillTip: fillUsageTip };
 
     // 放在柱子右边，放不下就换到左边
     function placeUsageTip(tip, plotWidth, columnCenter, distance) {
@@ -5972,7 +5987,7 @@
         return [empty];
       }
       if (rows.length === 1) return [];
-      return [usagePlot(rows, range + "，每天" + kind.name + "输入里命中与未命中的 token 数")];
+      return [usagePlot(USAGE_PLOT, rows, range + "，每天" + kind.name + "输入里命中与未命中的 token 数")];
     }
 
     function usageCard(kind) {
@@ -5997,7 +6012,7 @@
         const rows = data.days.map((day) => Object.assign({ date: day.date }, day[kind.key]));
         const total = sumUsage(rows);
         ring.show(total);
-        amounts.replaceChildren(...usagePartEntries(total));
+        amounts.replaceChildren(...usagePartEntries(USAGE_PARTS, total));
         detail.replaceChildren(...usageDetail(kind, rows, data.first_date + " 至 " + data.last_date));
       };
       return { node: card, show: show };
@@ -6043,7 +6058,7 @@
       }
       if (isOutdated()) return;
 
-      usagePlotResizer.disconnect(); // 旧图随后就被换掉
+      releasePlots(body);
       for (const card of usageCards) card.show(data);
       if (!usageCardGrid.isConnected) body.replaceChildren(usageCardGrid);
       body.removeAttribute("aria-busy");
