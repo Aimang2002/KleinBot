@@ -447,13 +447,10 @@ json usageTokens(const ModelUsageTotal &total)
     return {{"input_tokens", total.input_tokens}, {"cached_input_tokens", total.cached_input_tokens}};
 }
 
-// 没读出来的当作没有记录，日志里有原因
-std::map<std::string, ModelUsageTotal> usageByDate(const std::optional<std::vector<ModelUsageTotal>> &totals)
+std::map<std::string, ModelUsageTotal> usageByDate(const std::vector<ModelUsageTotal> &totals)
 {
     std::map<std::string, ModelUsageTotal> byDate;
-    if (!totals)
-        return byDate;
-    for (const ModelUsageTotal &total : *totals)
+    for (const ModelUsageTotal &total : totals)
         byDate[total.name] = total;
     return byDate;
 }
@@ -661,16 +658,19 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
                                  "application/json");
             return;
         }
-        if (usage == nullptr || !usage->isOpen())
+        const std::time_t now = std::time(nullptr);
+        RecentChatUsage recent;
+        if (usage != nullptr)
+            recent = recentChatUsage(*usage, now, *days);
+        // 读不出来不能显示成 0：那看上去像没人和她说过话
+        if (!recent.privateChat || !recent.groupChat)
         {
             response.status = 503;
-            response.set_content(json({{"error", "用量记录不可用（数据库未打开）"}}).dump(), "application/json");
+            response.set_content(json({{"error", "用量记录读不出来，原因见日志"}}).dump(), "application/json");
             return;
         }
-        const std::time_t now = std::time(nullptr);
-        const RecentChatUsage recent = recentChatUsage(*usage, now, *days);
-        auto privateChat = usageByDate(recent.privateChat);
-        auto groupChat = usageByDate(recent.groupChat);
+        auto privateChat = usageByDate(*recent.privateChat);
+        auto groupChat = usageByDate(*recent.groupChat);
 
         json daily = json::array();
         for (int daysAgo = *days - 1; daysAgo >= 0; --daysAgo)

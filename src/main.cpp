@@ -82,6 +82,7 @@
 #include "Action/KnowledgeAction.h"
 #include "Action/PersonCardAction.h"
 #include "Action/ConsolidateAction.h"
+#include "Action/ModelUsageAction.h"
 #include "Action/ReflectAction.h"
 #include "Command/GeneratePictureCommand.h"
 #include "Command/HelpCommand.h"
@@ -632,6 +633,9 @@ int main(int argc, char **argv)
 	// 看卡片上没自动摆出来的内容（ADR-050）：拆分关着时全都摆着，用不着它
 	if (splitConversations)
 		tools.registerTool(std::make_unique<ReadPersonCardTool>(personCards));
+	// 查模型用量（#62）：只在管理员私聊里开放
+	ModelUsageAction modelUsageAction(userSession, &modelUsageStore);
+	tools.registerTool(std::make_unique<ActionTool>(modelUsageAction));
 	std::string registeredTools;
 	for (const std::string &toolName : tools.registeredNames())
 	{

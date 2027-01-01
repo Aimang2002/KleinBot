@@ -412,7 +412,7 @@ flowchart TB
 | `ConversationStore` | `main` 栈对象 | USS 和记忆服务持引用 | 必须早于 USS 创建、晚于 USS 析构 |
 | `UserSessionService` | `main` 栈对象 | ChatService、Message、Command 持引用 | 消息任务退出前不可析构 |
 | `Dock` | `main` 栈对象 | ChatService、MemoryExtractor、图片工具与 `#生成图片` 持引用 | 模型调用和记忆线程退出前不可析构 |
-| `ModelUsageStore`（模型用量） | `main` 栈对象，紧接在 `Dock` 之前 | `Dock` 经端口持指针，面板线程持指针（读），`pollingThread` 持引用（清理明细） | 晚于 `Dock`、面板线程与定时线程 |
+| `ModelUsageStore`（模型用量） | `main` 栈对象，紧接在 `Dock` 之前 | `Dock` 经端口持指针，面板线程持指针（读），`pollingThread` 持引用（清理明细），`ModelUsageAction` 持指针（读） | 晚于 `Dock`、面板线程与定时线程 |
 | `MemoryService` | `main` 栈对象 | ChatService、USS、Recall tool 使用 | 消息线程完成后再 shutdown |
 | `PersonCards`（人物卡，ADR-032） | `main` 栈对象，紧随 `MemoryService` | `Message`、`EngagementService` 持指针，`UpdatePersonCardAction` 持引用 | 先于工具注册表构造、后于它析构 |
 | `GroupCards`（群卡，ADR-036） | `main` 栈对象，紧随 `PersonCards` | `Message`、`EngagementService`、`ReflectionService` 持指针；写群卡工具与 `ForgetGuidanceAction` 的删除回调是捕获它引用的 lambda | 先于工具注册表构造、后于它析构 |
@@ -857,7 +857,7 @@ notice/request 事件不进入 `Message::classify`：`InboundHandler` 按 `post_
 
 每次模型调用记两份：按天、模型、用途累加的总数一直保留；一次调用一行的明细只留一段时间。只存数字与几个名字，不存任何请求或回复内容。统计失败不影响模型调用，也不值得为它久等写锁。
 
-- 按会话的查询一次只能问一个会话，谁能问由调用方用代码限定；现在没有代码调用它，是为以后的工具备的。
+- 按会话的查询一次只能问一个会话，谁能问由调用方用代码限定；现在只有 `query_model_usage` 用它，问的是管理员自己当前的私聊（[卷09 §6.20](tech-max/09-Action与Tool体系.md)）。
 - 重置与按群清除都不涉及它们：明细里的会话标识能对应到群或人，目前靠保留期过期，没有接进 `#重置上下文`。
 
 表结构、保留期与读写见[卷13 附](tech-max/13-持久化层.md#附模型用量-model_usage--model_callsadr-047)。
@@ -957,7 +957,7 @@ notice/request 事件不进入 `Message::classify`：`InboundHandler` 按 `post_
 
 **业务能力只写一遍（ADR-014）**：`Action` 是纯业务单元，`#命令` 和模型工具都是它的入口；`ActionTool` 按描述符把它包成 `Tool`。没有业务状态、或直连 Dock 与存储的小工具直接写成 `Tool`。注册哪些由组合根显式决定。各工具的参数、行为与权限见[卷09 §6](tech-max/09-Action与Tool体系.md#6-模型工具逐个详解)，清单见[卷09 §7](tech-max/09-Action与Tool体系.md#7-工具-schema-汇总表发给模型的能力清单)。
 
-**开不开放看两件事**：配置开关与依赖是否就绪（`available()`），以及这次对话发生在哪（`offeredIn()`：私聊、群聊、管理员私聊）。工具始终注册，不可用的不出现在工具表里，模型硬叫也按未知工具拒绝。教她、翻看、回想、整理这几个只在管理员私聊里开放；只记事实的（人物卡、群卡）不要求管理员。工具实例由全体用户共用，这次是谁、在哪、看得到谁的卡片都走 `ToolContext`，由调用方给，不做成模型能填的参数。
+**开不开放看两件事**：配置开关与依赖是否就绪（`available()`），以及这次对话发生在哪（`offeredIn()`：私聊、群聊、管理员私聊）。工具始终注册，不可用的不出现在工具表里，模型硬叫也按未知工具拒绝。教她、翻看、回想、整理、查模型用量这几个只在管理员私聊里开放；只记事实的（人物卡、群卡）不要求管理员。工具实例由全体用户共用，这次是谁、在哪、看得到谁的卡片都走 `ToolContext`，由调用方给，不做成模型能填的参数。
 
 **工具循环只有一份**（`Application/ToolLoop`，ADR-022），私聊、群里被 @ 与话题会话轮共用：模型要工具就执行、把结果接在这一次请求后面、再请求，直到她给出回答、工具声明结束，或到了轮数上限。轮数上限防的是反复调用造成死循环和费用失控；到顶时保留工具表、在末尾追加一条收尾指令，因为动工具表或 system 会让前缀缓存全部作废。工具往返不写入用户原始对话（§19.7）。产生了直接出站消息的工具一律视为结束，即使它忘了声明，免得图片重复发送。
 

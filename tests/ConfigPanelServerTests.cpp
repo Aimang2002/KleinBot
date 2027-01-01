@@ -37,6 +37,7 @@ using json = nlohmann::json;
 #include <regex>
 #include <sstream>
 #include <set>
+#include <sqlite3.h>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1994,6 +1995,20 @@ TEST_F(PanelUsageTest, SaysSoWhenTheRecordsAreUnavailable)
     ASSERT_TRUE(closed);
     EXPECT_EQ(closed->status, 503);
     server->stop();
+}
+
+// 打开之后才读不出来：不能显示成那几天没有用量
+TEST_F(PanelUsageTest, SaysSoWhenReadingFails)
+{
+    record("私聊回复", 100, 40);
+    sqlite3 *other = nullptr;
+    ASSERT_EQ(sqlite3_open((dir / "usage.db").string().c_str(), &other), SQLITE_OK);
+    EXPECT_EQ(sqlite3_exec(other, "DROP TABLE model_usage;", nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close(other);
+
+    const auto response = get("/api/usage");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 503);
 }
 
 // 面板线程（Issue #22）：启动时抛、监听中抛（这时看门狗线程已经起来）都不穿出线程函数，隔一会儿重开；停止照常
