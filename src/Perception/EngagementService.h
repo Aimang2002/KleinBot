@@ -147,15 +147,10 @@ public:
     // 主模型会话轮 seam（组合根适配 ChatService::requestInCharacter——人格
     // system + 调用方 history/tools，单次请求不落库；测试注入 fake）。
     // conversationId（下面的 Worker 同）是这个群的会话标识，只给用量统计用，不进请求
-    using MainAgent = std::function<ChatResponse(const std::string &systemNote,
-                                                 const std::vector<ChatMessage> &history,
-                                                 const std::vector<std::string> &toolSchemas,
-                                                 const std::string &conversationId)>;
+    using MainAgent = GroupTurnParts::MainAgent;
     // 杂务模型 seam（组合根适配 ChatService::buildOnceWith——上下文压缩、
     // 情绪基调等后台苦力任务；空/失败返回空串）
-    using Worker = std::function<std::string(const std::string &systemPrompt,
-                                             const std::string &userPrompt,
-                                             const std::string &conversationId)>;
+    using Worker = GroupTurnParts::Worker;
     // 任务提交 seam（组合根适配 KeyedTaskScheduler::submit，按群占 lane；
     // 同群串行、不阻塞 worker/polling 线程；测试注入同步执行器）。返回收没收下：
     // 队列满了没收下的，pump 会再交。只在会话锁外调用
@@ -167,9 +162,7 @@ public:
     // 发出的一切——group_say 的话、离场最后一句、工具产出的图——都经它记进群缓冲，与
     // @ 路径共用同一条入库实现（占位符、回执关联键、会话活动）。先入库后投递（R0.2）。
     // 可空 = 只投递不入库
-    using OutboundRecorder = std::function<void(std::uint64_t groupId,
-                                                const OutboundMessage &message,
-                                                const std::string &correlationId)>;
+    using OutboundRecorder = GroupTurnParts::OutboundRecorder;
 
     // affectOptions：组合根的活值（ADR-023），每个会话轮开头取一次快照（策略选择与 enforce）
     // bot：组合根的活值（ADR-023），每个会话轮开头取一次（只用名字）
@@ -180,13 +173,13 @@ public:
                       std::function<std::int64_t()> clock = {},
                       GroupContinuity *continuity = nullptr);
 
-    void setMainAgent(MainAgent mainAgent) { this->mainAgent = std::move(mainAgent); }
+    void setMainAgent(MainAgent mainAgent) { parts.mainAgent = std::move(mainAgent); }
     // 计划 v2 生效时的主模型 seam（经历层 E1，ADR-027）：同 MainAgent，但人格之后不追加服务契约
     //（组合根适配 requestInCharacter(..., serviceContract=false)）。可空 = 用 mainAgent
-    void setPlannedAgent(MainAgent plannedAgent) { this->plannedAgent = std::move(plannedAgent); }
-    void setWorker(Worker worker) { this->worker = std::move(worker); }
+    void setPlannedAgent(MainAgent plannedAgent) { parts.plannedAgent = std::move(plannedAgent); }
+    void setWorker(Worker worker) { parts.worker = std::move(worker); }
     // 会话标识的写法（Port/Conversation.h）；启动线程前设置一次
-    void setConversationIdOf(ConversationIdOf conversationIdOf) { this->conversationIdOf = std::move(conversationIdOf); }
+    void setConversationIdOf(ConversationIdOf conversationIdOf) { parts.conversationIdOf = std::move(conversationIdOf); }
     void setSubmitTurn(Submit submitTurn) { this->submitTurn = std::move(submitTurn); }
     void setMemberProvider(MemberProvider memberProvider)
     {
@@ -194,35 +187,35 @@ public:
     }
     void setOutboundRecorder(OutboundRecorder outboundRecorder)
     {
-        this->outboundRecorder = std::move(outboundRecorder);
+        parts.outboundRecorder = std::move(outboundRecorder);
     }
     // M1 影子记录：可空；非空且启用时记录每轮决策/执行，不改变动作
     void setDecisionRecorder(affect::DecisionRecorder *recorder)
     {
-        this->decisionRecorder = recorder;
+        parts.decisionRecorder = recorder;
     }
     // R1 决策层：可空（= 基线）。非基线策略且记录器启用时，每轮在请求主模型前装配
     // 情境卡并 decide，记录换成按策略构造的决策；enforce=false（影子）时之后的流程
     // 与基线逐字相同（enforce 来自构造时给的活值）。policy 由组合根持有、须比本服务活得久；
     // 组合根给的是策略外壳，每个会话轮按 affect 快照 resolve 一次
-    void setPolicy(affect::DecisionPolicy *policy) { this->policy = policy; }
+    void setPolicy(affect::DecisionPolicy *policy) { parts.policy = policy; }
     // 事实卡（经历层 E0，ADR-026）：可空 = 不加事实卡。非空且当轮 affect.enabled 为真时，部署者
     // 事实段排在契约最前（进 system），现场事实作为一行放在材料之后（本轮 user 侧）。
     // facts 由组合根持有、须比本服务活得久；每轮现读一次文件
-    void setDeployerFacts(const affect::DeployerFacts *facts) { this->deployerFacts = facts; }
+    void setDeployerFacts(const affect::DeployerFacts *facts) { parts.deployerFacts = facts; }
     // 取用（经历层，ADR-029）：可空 = 不取用。非空且当轮 affect.enabled 为真时，从账本取全局的、本群的、
     // 现场的人（材料窗口里的发言者 + 回复候选）的认识：judge 的 prompt 尾部一份，表达请求在现场事实
     // 那一行之后、提问语之前一份；编号写进决策记录的 state_json。ledger 由组合根持有、须比本服务活得久
-    void setKnowledgeLedger(affect::KnowledgeLedger *ledger) { this->knowledgeLedger = ledger; }
+    void setKnowledgeLedger(affect::KnowledgeLedger *ledger) { parts.knowledgeLedger = ledger; }
     // 人物卡（ADR-032）：可空 = 不带。非空且长期记忆开着时，在场的人（与取用同一批人）各一行，放在现场
     // 事实之后、她的认识之前（本轮 user 侧）；判定器看同一份。cards 由组合根持有、须比本服务活得久
-    void setPersonCards(PersonCards *cards) { this->personCards = cards; }
+    void setPersonCards(PersonCards *cards) { parts.personCards = cards; }
     // 在这个群里，卡片上哪些内容给别人看（ADR-052）：在场的人那几行、判定器、写卡片的工具都按它。
     // 会话轮没有说话人，所以谁的卡片都不能整张看。空 = 全都摆出来
-    using CardNotesOf = std::function<CardNoteReach(std::uint64_t groupId)>;
-    void setCardNotesOf(CardNotesOf cardNotesOf) { this->cardNotesOf = std::move(cardNotesOf); }
+    using CardNotesOf = GroupTurnParts::CardNotesOf;
+    void setCardNotesOf(CardNotesOf cardNotesOf) { parts.cardNotesOf = std::move(cardNotesOf); }
     // 群卡（ADR-036）：可空；启动期接线一次
-    void setGroupCards(GroupCards *cards) { this->groupCards = cards; }
+    void setGroupCards(GroupCards *cards) { parts.groupCards = cards; }
     // 会话轮可用的注册表工具（如 inspect_image / generate_image / send_image /
     // klein_web_search / klein_web_fetch；契约追加开放工具自带的 GroupTurn 使用规则）：
     // tools 由组合根持有、须比本服务活得久；allowedNames 当场过滤——未注册或
@@ -264,19 +257,6 @@ public:
     affect::PresenceView presenceOf(std::uint64_t groupId) const;
 
 private:
-    struct PreparedContext
-    {
-        std::string material;
-        std::string digest;
-        std::int64_t compressedUpToSeq = 0;
-        bool digestUpdated = false;
-        std::vector<std::int64_t> shownSeqs; // 材料里出现过的消息（召回排除用）
-        // 材料里出现过的群友消息（不含她自己），与材料里同一份（超长的已截断）文本：说话方式按现场信号
-        // 取用的统计对象（ADR-044）。压缩失败退化为尾巴原文时 shownSeqs 与它都为空，这一轮不带说话方式
-        std::vector<std::string> peerTexts;
-    };
-
-    // triggerMessageId 只写进日志，触发句的正文不进日志
     // 正在跑的一轮。析构时收尾：不论从哪个出口离开，包括抛异常，都不会一直停在“正在想”
     struct TurnInProgress
     {
@@ -291,6 +271,9 @@ private:
         std::optional<TurnReason> reason; // 空 = 还没领到
         ContinuousContext::Mark contextMark = 0; // 读材料之前的忘记标记
         bool settled = false;             // 走到了写回会话那一步；没走到就是没成
+
+        // 旧消息压成了摘要，记回会话；会话已经不是那一段了返回假
+        bool keepDigest(const std::string &digest, std::int64_t compressedUpToSeq);
     };
 
     // 记下想要一轮；返回要不要交出去（已经有一轮在等就不用，合在一起）
@@ -335,19 +318,6 @@ private:
     bool replyToSelf(const GroupMessageRecord &record) const;
     // 提名字激活预算（资源护栏）：每群 60s 最小间隔 + 每小时上限；放行即记账
     bool allowNameActivationLocked(std::uint64_t groupId, std::int64_t now);
-    // 材料装配：原文窗口（超长保头截断）+ 预算内直灌；超预算把最旧一段经
-    // worker 合并进滚动摘要，只留原文尾巴。worker 调用在锁外由调用方保证
-    PreparedContext prepareContext(const BotIdentity &bot, const std::vector<GroupMessageRecord> &records,
-                                   const std::string &digest,
-                                   std::int64_t compressedUpToSeq,
-                                   const std::string &moodLine) const;
-    // 连续上下文（ADR-056）用的：最近 30 条，只用来定谁在场、统计说话方式、给判定器看，不进摘要
-    PreparedContext recentWindow(const BotIdentity &bot, const std::vector<GroupMessageRecord> &records,
-                                 const std::string &digest, const std::string &moodLine) const;
-    // 群缓冲里现在能用的消息：接了连续上下文时，去掉被要求忘掉之前的
-    std::vector<GroupMessageRecord> recordsOf(std::uint64_t groupId) const;
-    // 把旧的一段并进滚动摘要（调杂务模型）；没做成返回空串
-    std::string foldIntoDigest(std::uint64_t groupId, const std::string &digest, const std::string &lines) const;
     struct ContextRecall
     {
         std::string text;               // 回灌给模型的
@@ -378,12 +348,8 @@ private:
     // 学习/频控状态落库（UPSERT engagement_cold；锁内调用，低频）
     void persistColdLocked(std::uint64_t groupId);
 
-    const Live<BotIdentity> &botIdentity;
-    GroupContextStore *const store;
-    const Live<AffectOptions> &affectOptions;
-    MessageSenderPort *const sender;
-    const std::function<std::int64_t()> clock;
-    GroupContinuity *const continuity;
+    GroupTurnParts parts;
+    const GroupTurn groupTurn{parts};
     mutable std::mutex mutex;
     std::map<std::uint64_t, EngagementSession> sessions;
     std::uint64_t lastSessionId = 0;
@@ -397,22 +363,8 @@ private:
     };
     std::map<std::uint64_t, NameActivations> nameActivationHistory;
     std::map<std::uint64_t, affect::GroupPresence> presences; // 在场账本（ADR-024），会话锁保护
-    MainAgent mainAgent;
-    MainAgent plannedAgent;
-    Worker worker;
-    ConversationIdOf conversationIdOf = noConversationId;
     Submit submitTurn;
     MemberProvider memberProvider;
-    OutboundRecorder outboundRecorder;
-    affect::DecisionRecorder *decisionRecorder = nullptr;
-    affect::DecisionPolicy *policy = nullptr;
-    const affect::DeployerFacts *deployerFacts = nullptr;
-    affect::KnowledgeLedger *knowledgeLedger = nullptr;
-    PersonCards *personCards = nullptr;
-    CardNotesOf cardNotesOf;
-    GroupCards *groupCards = nullptr;
-    const ToolRegistry *tools = nullptr;
-    std::vector<std::string> turnToolNames; // setTools 过滤后的会话轮注册表工具名
 };
 
 #endif // ENGAGEMENT_SERVICE_H

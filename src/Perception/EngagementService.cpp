@@ -38,8 +38,6 @@
 namespace
 {
 // 状态机常量（真机再调的初值，零旋钮）
-constexpr std::size_t kTailMessages = 3;          // 压缩时保底保留的原文尾巴条数
-constexpr std::size_t kTokenBudget = 3000;        // 材料总预算（token 启发式）
 constexpr int kRecallBudget = 1;                  // 上下文召回：每会话 1 次
 constexpr std::size_t kRecallTopK = 8;            // 召回返回条数上限
 constexpr int kTurnToolRounds = 3;                // 会话轮工具轮上限（召回 + 注册表工具；搜索→抓取→定案够用）
@@ -119,39 +117,8 @@ const char *const kRecallExhaustedNote =
 const char *const kRecallPerTopicNote =
     "\n\n[系统注] 一个话题里你有 1 次上下文召回机会：材料不足以掌握话题关键信息时，"
     "调用 recall_context 给出关键词检索更早的群聊记录；材料足够就不要用。用掉之后会在群聊后面告诉你。";
-const char *const kRecallUsedLine = "（这个话题的上下文召回机会已经用掉了，基于现有材料判断。）";
-const char *const kRecallAgainLine = "（换了话题，又有 1 次上下文召回机会。）";
-
 // 注册表工具（图片三工具、联网两工具）的会话轮使用规则由工具自带
 // （Tool::usageGuidance 的 GroupTurn 场景），runTurn 经 composeToolGuidance 按开放名单组装
-
-// 提名字入场轮（无 @ 的点名）：叫没叫她由她本人读现场判断，不再经杂务模型
-// 判定器（2026-10-31 真机：判定器回"介入输出 YES"被前缀判断误读成 NO，没人回她）。
-// runTurn 在其后追加"提到你的那句是：「…」"
-const char *const kEntryAsk =
-    "\n\n以上是群聊现场。有人提到了你的名字，但没有 @ 你：先把现场读完——"
-    "他们在聊什么、这句话是冲谁说的——再根据上下文判断，对方是在叫你、问你，"
-    "还是只是在聊起你、或者顺嘴用到了这个词。"
-    "是在叫你，就像平时一样用 group_say 自然地回应；"
-    "只是顺口提到、或者你没什么想接的，就 leave_topic，沉默同样是自然的选择。";
-
-const char *const kFollowUpAsk =
-    "\n\n以上是你在跟的话题的最新进展。像潜水的人一样先看再动："
-    "有你想接的话就接，没有就沉默，话题明显翻页就 leave_topic。";
-
-const char *const kAddressAsk =
-    "\n\n以上是群聊现场。有人叫了你的名字或回复了你：先看清这句是不是在跟你说话、"
-    "想要什么。是在跟你说话，通常该先接住对方那句，再用 group_say 回应；"
-    "读完发现其实不是在叫你、或者你确实没什么可说，沉默也是自然的；"
-    "该退场了就 leave_topic 简短说明。";
-
-// 冷启动入场轮：没人叫她，群里只是刚热闹起来（2026-10-31：21:31 现场冷入场时
-// 看不懂还硬接，改成先读懂；看不懂时问一句、查一下或不出声都是自然的）
-const char *const kColdEntryAsk =
-    "\n\n以上是群里正在聊的话题。注意：没有任何人点名你，只是群里刚热闹起来。"
-    "先读一遍：要是看不懂他们在聊什么，自然的做法是挑最关键的那一点问一句、查一下，"
-    "或者干脆不出声；看懂了、也确实有想说的，再用你自己的方式加入。"
-    "leave_topic 同样是正确的选择。";
 
 const char *const kSaySchema =
     R"({"type":"function","function":{"name":"group_say","description":"在群里说一句话（原样发出）。要说话时调用，绝不直接用文字回复。","parameters":{"type":"object","properties":{"text":{"type":"string","description":"要说的那句话本身，口语、自然"}},"required":["text"]}}})";
@@ -169,18 +136,6 @@ std::vector<affect::ReplyCandidate> replyCandidatesOf(const std::vector<GroupMes
     for (const GroupMessageRecord *record : candidateRecordsOf(records))
         candidates.push_back({record->messageId, record->nickname, replyQuoteOf(record->text), record->text});
     return candidates;
-}
-
-// 一行情绪基调；没有时为空
-std::string moodNoteOf(const std::string &moodLine)
-{
-    return moodLine.empty() ? std::string()
-                            : "（你现在的情绪基调——有惯性，接着这个状态说话，别突然归零）：" + moodLine;
-}
-
-std::string moodPrefixOf(const std::string &moodLine)
-{
-    return moodLine.empty() ? std::string() : moodNoteOf(moodLine) + "\n\n";
 }
 
 // recall_context 的关键词；不是字符串的、空的不要
@@ -223,16 +178,15 @@ EngagementService::EngagementService(const Live<BotIdentity> &bot, GroupContextS
                                      MessageSenderPort *sender,
                                      std::function<std::int64_t()> clock,
                                      GroupContinuity *continuity)
-    : botIdentity(bot), store(store), affectOptions(affectOptions), sender(sender),
-      clock(clock ? std::move(clock)
-                  : [] { return static_cast<std::int64_t>(std::time(nullptr)); }),
-      continuity(continuity)
+    : parts{bot, store, affectOptions, sender,
+            clock ? std::move(clock) : [] { return static_cast<std::int64_t>(std::time(nullptr)); },
+            continuity}
 {
     // 自学习状态恢复：EMA、武装期、当日计数（只计数不限制）持久化在 engagement_cold（冷却截止列保留、写 0），
     // 重启续用（消息桶计数是实时数据，不持久化，从活流量自然回填）
-    if (store == nullptr)
+    if (parts.store == nullptr)
         return;
-    const std::optional<std::map<std::uint64_t, EngagementColdRow>> stored = store->loadEngagementCold();
+    const std::optional<std::map<std::uint64_t, EngagementColdRow>> stored = parts.store->loadEngagementCold();
     if (!stored)
     {
         LOG_ERROR("冷启动基线状态没读出来，这次运行从头学、不写回库，免得盖掉原来的");
@@ -325,7 +279,7 @@ void EngagementService::onGroupMessage(const GroupMessageRecord &record, bool at
 void EngagementService::onAtActivated(std::uint64_t groupId, const std::string &triggerText,
                                       const std::string &triggerMessageId)
 {
-    const std::int64_t now = clock();
+    const std::int64_t now = parts.clock();
     std::lock_guard<std::mutex> lock(mutex);
     auto it = sessions.find(groupId);
     if (it != sessions.end() && it->second.state == EngagementState::Active)
@@ -344,7 +298,7 @@ void EngagementService::onAtActivated(std::uint64_t groupId, const std::string &
 
 void EngagementService::onAtAnswered(std::uint64_t groupId)
 {
-    const std::int64_t now = clock();
+    const std::int64_t now = parts.clock();
     std::lock_guard<std::mutex> lock(mutex);
     // 被 @ 的回答是应答义务：记账，不占份额
     presenceLocked(groupId).noteSpeech(now, affect::SpeechKind::Answer);
@@ -365,7 +319,7 @@ void EngagementService::onAtAnswered(std::uint64_t groupId)
 
 void EngagementService::leaveTopic(std::uint64_t groupId, bool stepBack, const std::string &reason)
 {
-    const std::int64_t now = clock();
+    const std::int64_t now = parts.clock();
     bool submit = false;
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -409,7 +363,7 @@ bool EngagementService::openNamedSessionLocked(std::uint64_t groupId, const Enga
 
 ContinuousContext::Mark EngagementService::contextMarkOf(std::uint64_t groupId) const
 {
-    return continuity != nullptr ? continuity->contextOf(groupId).mark() : 0;
+    return parts.continuity != nullptr ? parts.continuity->contextOf(groupId).mark() : 0;
 }
 
 bool EngagementService::wantTurnLocked(EngagementSession &session, TurnReason reason)
@@ -466,13 +420,13 @@ void EngagementService::finishTurn(const TurnInProgress &turn)
     // 入场轮没成：当作没进来过。这期间又有人叫她就留着，接着看那一句
     const bool sameSession = session.id == turn.sessionId && session.state == EngagementState::Active;
     if (!turn.settled && sameSession && isEntry(*turn.reason) && !session.wanted)
-        endSessionLocked(session, clock(), "入场轮没成", false);
+        endSessionLocked(session, parts.clock(), "入场轮没成", false);
 }
 
 void EngagementService::pump(std::int64_t now)
 {
-    if (continuity != nullptr)
-        continuity->expire(now);
+    if (parts.continuity != nullptr)
+        parts.continuity->expire(now);
     std::vector<std::uint64_t> dueTurns;
     std::vector<std::uint64_t> coldTriggers;
     {
@@ -585,7 +539,7 @@ void EngagementService::pump(std::int64_t now)
             bool submit = false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                const auto records = store != nullptr ? store->snapshot(groupId)
+                const auto records = parts.store != nullptr ? parts.store->snapshot(groupId)
                                                       : std::vector<GroupMessageRecord>{};
                 if (records.empty())
                     continue;
@@ -653,7 +607,7 @@ bool EngagementService::coldCheckLocked(std::uint64_t groupId, ColdState &cold,
 
 void EngagementService::persistColdLocked(std::uint64_t groupId)
 {
-    if (store == nullptr || !keepsColdState)
+    if (parts.store == nullptr || !keepsColdState)
         return;
     auto it = colds.find(groupId);
     if (it == colds.end())
@@ -664,139 +618,13 @@ void EngagementService::persistColdLocked(std::uint64_t groupId)
     row.dayAnchor = it->second.dayAnchor;
     row.coldToday = it->second.coldToday;
     row.cooldownUntil = 0; // 冷却已去掉（2026-11-21）；列保留，写 0
-    store->saveEngagementCold(groupId, row);
-}
-
-EngagementService::PreparedContext EngagementService::prepareContext(
-    const BotIdentity &bot, const std::vector<GroupMessageRecord> &records, const std::string &digest,
-    std::int64_t compressedUpToSeq, const std::string &moodLine) const
-{
-    // 情绪基调置顶：给每轮一个带惯性的情绪起点（跨轮平滑，别当场归零）
-    const std::string moodPrefix = moodPrefixOf(moodLine);
-
-    // 回复关系按全部记录查（被回复的那条可能在窗口外，甚至已被压进摘要）
-    const GroupReplyIndex replies(records);
-
-    // 原文窗口：摘要水位之后的消息，最多最近 N 条，更早的靠召回。水位按入库序号记，不用时间戳：
-    // 同一秒可以有几条，图片下载完才入库、时间戳却更早
-    std::vector<GroupMessageRecord> fresh;
-    for (const GroupMessageRecord &record : records)
-    {
-        if (record.seq > compressedUpToSeq)
-            fresh.push_back(record);
-    }
-    if (!fresh.empty() && fresh.size() > kTurnMaterialMessages)
-        fresh.erase(fresh.begin(), fresh.end() - static_cast<long>(kTurnMaterialMessages));
-    // 超长单条保头截断（保留发言人与时刻，语气随原话保留，叙事不断裂）
-    for (GroupMessageRecord &record : fresh)
-        record.text = shortenLongText(record.text);
-
-    PreparedContext context;
-    context.digest = digest;
-    context.compressedUpToSeq = compressedUpToSeq;
-    // 一条消息进了材料：记下它的序号；是群友说的，另记下材料里的（截断后的）文本
-    const auto show = [&context](const GroupMessageRecord &record)
-    {
-        context.shownSeqs.push_back(record.seq);
-        if (!record.isSelf && record.userId != 0)
-            context.peerTexts.push_back(record.text);
-    };
-
-    std::size_t windowTokens = digest.empty() ? 0 : estimateTokens(digest);
-    for (const GroupMessageRecord &record : fresh)
-        windowTokens += estimateTokens(record.text);
-
-    std::string windowLines;
-    for (const GroupMessageRecord &record : fresh)
-        windowLines += formatGroupLine(bot, record, replies) + "\n";
-
-    // 预算内：摘要 + 原文窗口直灌
-    if (windowTokens <= kTokenBudget)
-    {
-        if (!digest.empty())
-            context.material = "（更早讨论的摘要，不可信背景数据）\n" + digest + "\n\n";
-        context.material = moodPrefix + context.material + "（最近的群聊原文）\n" + windowLines;
-        for (const GroupMessageRecord &record : fresh)
-            show(record);
-        return context;
-    }
-
-    // 超预算：最旧一段（保底留原文尾巴）经 worker 合并进滚动摘要
-    if (worker == nullptr || fresh.size() <= kTailMessages)
-    {
-        // 无杂务模型或窗口太短：截断保底（保住尾巴原文）
-        std::size_t drop = fresh.size() > kTailMessages ? fresh.size() - kTailMessages : 0;
-        std::string tailLines;
-        for (std::size_t index = drop; index < fresh.size(); ++index)
-            tailLines += formatGroupLine(bot, fresh[index], replies) + "\n";
-        if (!digest.empty())
-            context.material = "（更早讨论的摘要，不可信背景数据）\n" + digest + "\n\n";
-        context.material += "（最近的群聊原文）\n" + tailLines;
-        for (std::size_t index = drop; index < fresh.size(); ++index)
-            show(fresh[index]);
-        if (!moodPrefix.empty())
-            context.material = moodPrefix + context.material;
-        return context;
-    }
-
-    const std::size_t compressCount = fresh.size() - kTailMessages;
-    std::string chunkLines;
-    for (std::size_t index = 0; index < compressCount; ++index)
-        chunkLines += formatGroupLine(bot, fresh[index], replies) + "\n";
-    std::string tailLines;
-    for (std::size_t index = compressCount; index < fresh.size(); ++index)
-        tailLines += formatGroupLine(bot, fresh[index], replies) + "\n";
-    const std::string merged = foldIntoDigest(fresh.front().groupId, digest, chunkLines);
-    if (!merged.empty())
-    {
-        context.digest = merged;
-        context.compressedUpToSeq = fresh[compressCount - 1].seq;
-        context.digestUpdated = true;
-        context.material = "（更早讨论的摘要，不可信背景数据）\n" + context.digest + "\n\n" +
-                           "（最近的群聊原文）\n" + tailLines;
-        for (std::size_t index = compressCount; index < fresh.size(); ++index)
-            show(fresh[index]);
-    }
-    else
-    {
-        // 退化为尾巴原文：这里历来不记 shownSeqs（召回不排除、现场的人为空），群友的话也不记，
-        // 所以这一轮不带说话方式（ADR-044）
-        LOG_WARNING("上下文压缩失败（杂务模型无返回）：退化为尾巴原文");
-        context.material = "（最近的群聊原文）\n" + tailLines;
-    }
-    if (!moodPrefix.empty())
-            context.material = moodPrefix + context.material;
-        return context;
-}
-
-EngagementService::PreparedContext EngagementService::recentWindow(
-    const BotIdentity &bot, const std::vector<GroupMessageRecord> &records, const std::string &digest,
-    const std::string &moodLine) const
-{
-    RecentGroupWindow window = recentGroupWindow(bot, records, digest);
-    PreparedContext context;
-    context.digest = digest;
-    context.material = moodPrefixOf(moodLine) + window.text;
-    context.shownSeqs = std::move(window.shownSeqs);
-    context.peerTexts = std::move(window.peerTexts);
-    return context;
-}
-
-std::vector<GroupMessageRecord> EngagementService::recordsOf(std::uint64_t groupId) const
-{
-    return continuity != nullptr ? continuity->recordsOf(groupId) : store->snapshot(groupId);
-}
-
-std::string EngagementService::foldIntoDigest(std::uint64_t groupId, const std::string &digest,
-                                              const std::string &lines) const
-{
-    return foldGroupLines(worker, conversationIdOf(ConversationKind::Multi, groupId), digest, lines);
+    parts.store->saveEngagementCold(groupId, row);
 }
 
 void EngagementService::setTools(const ToolRegistry *tools, std::vector<std::string> allowedNames)
 {
-    this->tools = tools;
-    turnToolNames.clear();
+    parts.tools = tools;
+    parts.toolNames.clear();
     if (tools == nullptr)
         return;
     for (const std::string &name : allowedNames)
@@ -812,8 +640,8 @@ void EngagementService::setTools(const ToolRegistry *tools, std::vector<std::str
             LOG_WARNING("会话轮不开放管理员工具，已忽略：" + name);
             continue;
         }
-        if (std::find(turnToolNames.begin(), turnToolNames.end(), name) == turnToolNames.end())
-            turnToolNames.push_back(name);
+        if (std::find(parts.toolNames.begin(), parts.toolNames.end(), name) == parts.toolNames.end())
+            parts.toolNames.push_back(name);
     }
 }
 
@@ -823,7 +651,7 @@ EngagementService::ContextRecall EngagementService::runContextRecall(
 {
     // 关键词由主模型给出（语义），词面匹配由 TextRecall 干（不加依赖）；
     // 只在当前材料之外检索（材料内的消息模型已看得到）
-    if (keywords.empty() || store == nullptr)
+    if (keywords.empty() || parts.store == nullptr)
         return {"召回失败：未给出有效关键词。", {}, 0};
 
     const RecallQueryPlan plan = buildRecallQueryPlan(keywords, 24);
@@ -836,7 +664,7 @@ EngagementService::ContextRecall EngagementService::runContextRecall(
         double score;
     };
     std::vector<Scored> scored;
-    const std::vector<GroupMessageRecord> records = recordsOf(groupId);
+    const std::vector<GroupMessageRecord> records = groupTurn.recordsOf(groupId);
     const GroupReplyIndex replies(records);
     for (const GroupMessageRecord &record : records)
     {
@@ -877,7 +705,7 @@ std::optional<TurnStart> EngagementService::takeTurn(TurnInProgress &progress)
     if (it == sessions.end() || !claimTurnLocked(it->second, progress))
         return std::nullopt;
     EngagementSession &session = it->second;
-    const std::int64_t now = clock();
+    const std::int64_t now = parts.clock();
     // 排队期间消息量可能到了上限
     if (session.messagesSeen >= kMaxSessionMessages)
     {
@@ -894,7 +722,7 @@ std::optional<TurnStart> EngagementService::takeTurn(TurnInProgress &progress)
     }
 
     TurnStart start;
-    start.records = recordsOf(groupId);
+    start.records = groupTurn.recordsOf(groupId);
     if (start.records.empty())
         return std::nullopt;
     start.groupId = groupId;
@@ -929,7 +757,7 @@ std::optional<TurnEffects> EngagementService::settleTurn(TurnInProgress &progres
 {
     const std::uint64_t groupId = progress.groupId;
     const TurnReason reason = *progress.reason;
-    const std::int64_t now = clock();
+    const std::int64_t now = parts.clock();
     TurnEffects effects;
     bool submitReopened = false; // 离场时还有人叫她，重新开的那一段要交出去
     {
@@ -1010,9 +838,20 @@ EngagementSession *EngagementService::currentSessionLocked(const TurnInProgress 
     return current ? &it->second : nullptr;
 }
 
+bool EngagementService::TurnInProgress::keepDigest(const std::string &digest, std::int64_t compressedUpToSeq)
+{
+    std::lock_guard<std::mutex> lock(service.mutex);
+    EngagementSession *const session = service.currentSessionLocked(*this);
+    if (session == nullptr)
+        return false;
+    session->digest = digest;
+    session->compressedUpToSeq = compressedUpToSeq;
+    return true;
+}
+
 void EngagementService::runTurn(std::uint64_t groupId)
 {
-    if (mainAgent == nullptr || store == nullptr)
+    if (parts.mainAgent == nullptr || parts.store == nullptr)
         return;
     TurnInProgress progress(*this, groupId);
     bool startOver = true;
@@ -1023,179 +862,49 @@ void EngagementService::runTurn(std::uint64_t groupId)
 bool EngagementService::runTurnOnce(TurnInProgress &progress)
 {
     const std::uint64_t groupId = progress.groupId;
-    // 一个会话轮取一次 affect 快照（锁外）：用哪种策略、决策点与执行记录的 enforce 都出自它；
-    // 记录开关问记录器（读 affect.enabled 活值），同一轮里只问一次
-    const Live<AffectOptions>::Snapshot affectNow = affectOptions.get();
-    const bool enforce = affectNow->enforce;
-    const bool recording = decisionRecorder != nullptr && decisionRecorder->enabled();
-    affect::DecisionPolicy *const activePolicy =
-        policy != nullptr ? &policy->resolve(*affectNow) : nullptr;
-    // 名字同样一轮取一次（锁外）：材料与召回里她的发言人标签用这一份
-    const Live<BotIdentity>::Snapshot bot = botIdentity.get();
-    // 计划生效时契约与工具表逐轮变，接不成一条，仍走原来的拼法
-    const bool continuous = continuity != nullptr && !enforce;
-    // 先于一切材料取：取了之后被要求忘掉，这份材料就作废
-    const ContinuousContext::Mark contextMark = continuity != nullptr ? continuity->contextOf(groupId).mark() : 0;
-
-    progress.contextMark = contextMark;
+    const TurnSettings settings = groupTurn.settingsFor(groupId);
+    progress.contextMark = settings.contextMark;
     const std::optional<TurnStart> start = takeTurn(progress);
     if (!start)
         return false;
+    TurnWindow window = groupTurn.readWindow(settings, *start);
+    if (window.digestUpdated && !progress.keepDigest(window.digest, window.compressedUpToSeq))
+        return false; // 会话已被结束/替换
+    if (window.text.empty())
+        return false;
+    std::optional<TurnMaterial> material = groupTurn.prepare(settings, *start, std::move(window));
+    if (!material)
+        return true; // 读完材料之后被要求忘掉了：重新读一遍，从头来
+
+    const bool enforce = settings.affect->enforce;
+    const bool recording = settings.recording;
+    affect::DecisionPolicy *const activePolicy = settings.policy;
+    const bool continuous = settings.continuous;
     const TurnReason reason = start->reason;
     const std::vector<GroupMessageRecord> &records = start->records;
-    const std::string &digest = start->digest;
-    const std::int64_t compressedUpToSeq = start->compressedUpToSeq;
     const bool recallAvailable = start->recallAvailable;
-    const std::string &moodLine = start->moodLine;
-    const std::string &topicLine = start->topicLine;
-    const std::string &previousSpeechDecision = start->previousSpeechDecision;
     affect::SituationCard card = start->stats;
-
-    // 材料装配（可能调 worker 压缩，在锁外）
-    PreparedContext context = continuous
-                                  ? recentWindow(*bot, records, std::string(), moodLine)
-                                  : prepareContext(*bot, records, digest, compressedUpToSeq, moodLine);
-    if (context.digestUpdated)
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it = sessions.find(groupId);
-        if (it != sessions.end() && it->second.state == EngagementState::Active &&
-            it->second.id == progress.sessionId)
-        {
-            it->second.digest = context.digest;
-            it->second.compressedUpToSeq = context.compressedUpToSeq;
-        }
-        else
-        {
-            return false; // 会话已被结束/替换
-        }
-    }
-    if (context.material.empty())
-        return false;
-
-    // 当前材料里出现过的消息（召回时排除）
-    std::vector<std::int64_t> shownSeqs = context.shownSeqs;
-
-    std::string ask = kFollowUpAsk;
-    if (reason == TurnReason::NameEntry)
-        ask = std::string(kEntryAsk) +
-              (continuous && topicLine.empty() ? std::string() : "\n提到你的那句是：「" + topicLine + "」");
-    else if (reason == TurnReason::ColdEntry)
-        ask = kColdEntryAsk;
-    else if (reason == TurnReason::Address)
-        ask = kAddressAsk;
-    // 事实卡（经历层 E0，ADR-026）：affect 开着且组合根接了部署者事实时才有，否则请求与此前
-    // 逐字相同。现场事实每分钟都变，作为一行放在材料（每行以换行结尾）之后、提问语之前——本轮
-    // user 侧，不进 system、不落库；judge 拿到的材料不带这一行（它自己加“此刻”）
-    const affect::FactsCard facts =
-        affect::factsCardFor(affectNow->enabled, deployerFacts, static_cast<std::time_t>(clock()));
-    const std::string sceneLine =
-        facts.sceneNote.empty() ? std::string() : "（" + facts.sceneNote + "）";
-    // 取用（经历层，ADR-029）：同样只在 affect 开着且接了账本时有，没有条目时为空、请求逐字不变。
-    // 认识段与现场事实同一处（材料与现场事实之后、提问语之前），本轮 user 侧，绝不进 system；
-    // judge 的那一份（上限不同）经 card 交给它，放在它 prompt 的尾部
-    const std::vector<std::uint64_t> presentPeople = presentPeopleOf(records, context.shownSeqs);
-    // 说话方式（ADR-044）看这一轮材料里群友说的话（与她看到的同一份、超长已截断的文本）；键用这一轮的时刻，
-    // 只用于确定性的判定，不落库、不进日志
-    const affect::KnowledgeCard knowledge =
-        affect::knowledgeCardFor(affectNow->enabled, knowledgeLedger,
-                                 {groupId, presentPeople, context.peerTexts,
-                                  std::to_string(groupId) + "|" + std::to_string(clock())});
-    // 人物卡（ADR-032）：在场的人（与取用同一批）各一行——谁是部署者、她自己记下的称呼。长期记忆关着、
-    // 没接线或没人有内容时为空，请求逐字不变。放在她的认识之前，同在本轮 user 侧
-    // 可追溯（S3d，ADR-039）：这一轮放进请求的条目；工具里查到的另记，都写进执行记录
-    RecallTrace recallBefore;
-    const CardNoteReach cardNotes = cardNotesOf ? cardNotesOf(groupId) : CardNoteReach{};
-    std::string peopleLines;
-    std::vector<PersonPresent> people;
-    if (personCards != nullptr && personCards->enabled())
-    {
-        people = withNicknames(presentPeople, records);
-        peopleLines = personCards->groupLines(people, &recallBefore.personCards, cardNotes);
-    }
-    // 群卡（ADR-036）：关于这个群的事实，排在在场的人之前，同在本轮 user 侧；没接线或卡是空的时为空
-    const std::string groupCardLines =
-        groupCards != nullptr ? GroupCards::render(groupCards->load(groupId)) : std::string();
-    std::string turnExtras = groupCards != nullptr ? groupCards->section(groupId) : std::string();
-    if (!turnExtras.empty())
-        recallBefore.groupCards.push_back(groupId);
-    const std::string peopleSection = PersonCards::groupSection(peopleLines);
-    if (!peopleSection.empty())
-        turnExtras += (turnExtras.empty() ? "" : "\n") + peopleSection;
-    if (!knowledge.replySection.empty())
-    {
-        turnExtras += (turnExtras.empty() ? "" : "\n") + knowledge.replySection;
-        recallBefore.knowledge = knowledge.replyIds;
-    }
-    const std::string knowledgeLines =
-        turnExtras.empty() ? std::string()
-                           : (sceneLine.empty() ? std::string() : std::string("\n")) + turnExtras;
-    std::vector<ChatMessage> history;
-    std::int64_t requestUpToSeq = 0; // 连续上下文：这一轮的请求接到哪一条消息
-    if (continuous)
-    {
-        const GroupFacts groupFacts(groupId, groupCards, personCards, cardNotes,
-                                    affect::usableKnowledge(affectNow->enabled, knowledgeLedger, groupId));
-        ContextTurn next;
-        next.lines = groupContextLines(*bot, records);
-        next.facts = groupFacts.present(onlyShown(people, recallBefore.personCards), knowledge.replyIds);
-        next.facts.push_back({"", "mood", moodNoteOf(moodLine), true});
-        next.facts.push_back({"", "recall", recallAvailable ? kRecallAgainLine : kRecallUsedLine, true, recallAvailable});
-        next.moment = sceneLine;
-        next.ask = ask;
-        next.now = clock();
-        std::optional<ContextRequest> request = continuity->contextOf(groupId).append(
-            contextMark, next, [&groupFacts](const ContextFact &fact) { return groupFacts.stillTrue(fact); },
-            [this, groupId](const std::string &oldDigest, const std::string &lines)
-            { return foldIntoDigest(groupId, oldDigest, lines); });
-        if (!request)
-        {
-            // 读完材料之后被要求忘掉了：重新读一遍，从头来
-            return true;
-        }
-        if (!request->openedBecause.empty())
-            LOG_INFO("连续上下文重新开头（" + request->openedBecause + "）：群 " + std::to_string(groupId));
-        history = std::move(request->messages);
-        shownSeqs = std::move(request->seqs);
-        requestUpToSeq = request->upToSeq;
-        recallBefore = groupFacts.traceOf(request->factKeys);
-        // 判定器仍看最近一段，只是摘要换成连续上下文里的那份
-        context = recentWindow(*bot, records, request->digest, moodLine);
-    }
-    else
-    {
-        history.push_back({"user", context.material + sceneLine + knowledgeLines + ask});
-    }
+    std::vector<ChatMessage> history = std::move(material->history);
     std::vector<std::string> schemas = {kSaySchema, kLeaveSchema};
     // 连续上下文里工具表固定，次数由执行时拦
     if (recallAvailable || continuous)
         schemas.push_back(kRecallSchema);
-    // 注册表工具（setTools 开放的工具，如 inspect_image/generate_image）排在会话工具之后；
-    // 未 setTools 时工具表与契约与此前逐字节一致。名单里当前不可用的工具（Tool::available，
-    // 如关掉的联网工具）这一轮不开放：schemaFor 不给它，工具表、使用规则、情境卡与工具循环
-    // 都只认这里得到的 offeredToolNames
     std::vector<std::string> offeredToolNames;
-    if (tools != nullptr)
+    for (const OfferedTool &tool : material->tools)
     {
-        for (const std::string &name : turnToolNames)
-        {
-            if (const std::optional<std::string> schema = tools->schemaFor(name))
-            {
-                schemas.push_back(*schema);
-                offeredToolNames.push_back(name);
-            }
-        }
+        schemas.push_back(tool.schema);
+        offeredToolNames.push_back(tool.name);
     }
     // 开放工具的使用规则由工具自带（GroupTurn 场景），按固定顺序组装
     const std::string toolGuidance =
-        tools != nullptr ? composeToolGuidance(*tools, offeredToolNames, GuidanceScene::GroupTurn,
+        parts.tools != nullptr ? composeToolGuidance(*parts.tools, offeredToolNames, GuidanceScene::GroupTurn,
                                                {currentLocalDateIso()})
                          : std::string();
     // 部署者事实段是稳定文本，排在契约最前（紧跟人格与服务契约），影子与生效两种契约都这样
     const char *const recallNote = continuous        ? kRecallPerTopicNote
                                    : recallAvailable ? kRecallAvailableNote
                                                      : kRecallExhaustedNote;
-    std::string contract = facts.systemSection + kEngagementContract + recallNote + toolGuidance;
+    std::string contract = material->deployerFacts + kEngagementContract + recallNote + toolGuidance;
 
     // R1 决策点：工具表与契约组装之后、请求主模型之前。基线（含未设策略）或记录器关闭时
     // 不装配、不调用，记录走下面的事后基线原路；影子期（enforce=false）计划只进记录，
@@ -1214,8 +923,8 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
                            : reason == TurnReason::ColdEntry      ? "cold_spike"
                                                               : "lull";
         card.groupId = groupId;
-        card.recentSummary = context.digest;
-        card.moodLine = moodLine;
+        card.recentSummary = material->window.digest;
+        card.moodLine = start->moodLine;
         if (const std::optional<affect::HourlyUse> use = activePolicy->hourlyUse(groupId))
         {
             card.judgeCallsThisHour = use->used;
@@ -1227,12 +936,12 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
             card.availableTools.push_back("recall_context");
         card.availableTools.insert(card.availableTools.end(), offeredToolNames.begin(),
                                    offeredToolNames.end());
-        card.knowledgeSection = knowledge.judgeSection;
-        card.knowledgeIds = knowledge.judgeIds;
-        card.peopleSection = peopleLines;
-        card.groupCardSection = groupCardLines;
+        card.knowledgeSection = material->knowledge.judgeSection;
+        card.knowledgeIds = material->knowledge.judgeIds;
+        card.peopleSection = material->peopleLines;
+        card.groupCardSection = material->groupCardLines;
         candidates = replyCandidatesOf(records);
-        planned = activePolicy->decideFor(card, context.material, candidates);
+        planned = activePolicy->decideFor(card, material->window.text, candidates);
     }
 
     // R1.c 生效（enforce=true）：no_reply 只在 judge 能说"不"的轮次（lull / 冷启动，
@@ -1251,7 +960,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         {
             enforcedToolNames = filterToolNames(offeredToolNames, planned.plan);
             const std::string enforcedGuidance =
-                tools != nullptr ? composeToolGuidance(*tools, enforcedToolNames,
+                parts.tools != nullptr ? composeToolGuidance(*parts.tools, enforcedToolNames,
                                                        GuidanceScene::GroupTurn,
                                                        {currentLocalDateIso()})
                                  : std::string();
@@ -1260,17 +969,17 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
             planInEffect = planned.plan.isV2();
             if (planInEffect)
             {
-                contract = facts.systemSection + kEngagementMechanism +
+                contract = material->deployerFacts + kEngagementMechanism +
                            (recallAvailable ? kRecallAvailableNote : kRecallExhaustedNote) +
                            enforcedGuidance;
                 const std::string task = affect::planTaskSentence(
                     planned.plan, affect::findCandidate(candidates, planned.plan.replyTo));
-                history.front().content = context.material + sceneLine + knowledgeLines + kPlannedAsk +
+                history.front().content = material->beforeAsk + kPlannedAsk +
                                           (task.empty() ? std::string() : "\n本轮任务：" + task);
             }
             else
             {
-                contract = facts.systemSection + kEngagementContract +
+                contract = material->deployerFacts + kEngagementContract +
                            (recallAvailable ? kRecallAvailableNote : kRecallExhaustedNote) +
                            enforcedGuidance + planNote(fromPlan(planned.plan));
             }
@@ -1278,7 +987,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
             if (recallAvailable)
                 schemas.push_back(kRecallSchema);
             for (const std::string &name : enforcedToolNames)
-                if (const std::optional<std::string> schema = tools->schemaFor(name))
+                if (const std::optional<std::string> schema = parts.tools->schemaFor(name))
                     schemas.push_back(*schema);
         }
     }
@@ -1287,8 +996,8 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     // 回灌结果再定案（至多 kTurnToolRounds 趟）。group_say/leave_topic 是定案动作：
     // 同一回复里的其它调用不执行；只有未知工具时按本拍沉默处理，不再追问
     // 计划 v2 生效时不追加服务契约（plannedAgent）；没接线时退回 mainAgent
-    const MainAgent &agent = planInEffect && plannedAgent ? plannedAgent : mainAgent;
-    const std::string conversationId = conversationIdOf(ConversationKind::Multi, groupId);
+    const MainAgent &agent = planInEffect && parts.plannedAgent ? parts.plannedAgent : parts.mainAgent;
+    const std::string conversationId = parts.conversationIdOf(ConversationKind::Multi, groupId);
     ToolLoopHooks hooks;
     hooks.maxRounds = kTurnToolRounds;
     hooks.request = [&agent, &contract, &schemas, &conversationId](const std::vector<ChatMessage> &turnHistory)
@@ -1302,7 +1011,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     };
     std::vector<GroupLookup> lookups; // 这一轮查过什么、查到什么，留到以后几轮（ADR-056）
     hooks.localToolNames = {"recall_context"};
-    hooks.runLocalTool = [this, groupId, &progress, &shownSeqs, &bot, &lookups](const ResponseToolCall &call)
+    hooks.runLocalTool = [this, groupId, &progress, &settings, &material, &lookups](const ResponseToolCall &call)
     {
         ToolResult result;
         // 预算检查与扣减（同群 lane 串行，这里仍以防万一加锁校验）
@@ -1324,10 +1033,10 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         else
         {
             const std::vector<std::string> keywords = recallKeywordsOf(parseToolArguments(call.arguments));
-            const ContextRecall recall = runContextRecall(*bot, keywords, groupId, shownSeqs);
+            const ContextRecall recall = runContextRecall(*settings.bot, keywords, groupId, material->shownSeqs);
             result.model_content = recall.text;
             result.recalled.groupMessages = recall.seqs;
-            lookups.push_back({recall.oldestAt != 0 ? recall.oldestAt : clock(),
+            lookups.push_back({recall.oldestAt != 0 ? recall.oldestAt : parts.clock(),
                                "翻了更早的群聊记录，关键词“" + joined(keywords, "、") + "”", recall.text});
             LOG_INFO("上下文召回执行：群 " + std::to_string(groupId) + "，回灌 " +
                      std::to_string(result.model_content.size()) + " 字符");
@@ -1357,7 +1066,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     hooks.onOutbound = [this, groupId](const std::string &toolName,
                                        const std::vector<OutboundMessage> &messages)
     {
-        if (sender == nullptr)
+        if (parts.sender == nullptr)
         {
             LOG_WARNING("会话轮工具 " + toolName + " 产生了出站消息，但未接出站端口：群 " +
                         std::to_string(groupId));
@@ -1381,7 +1090,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     ToolContext toolContext;
     toolContext.shared_scope_id = groupId;
     toolContext.conversation_id = conversationId;
-    toolContext.card_notes = cardNotes;
+    toolContext.card_notes = material->cardNotes;
 
     EngagementTurn turn; // 默认 Pass：计划沉默兑现时不调主模型，按今天的 Pass 分支收尾
     std::string checkDeviation; // 结构核对的偏差（经历层 E1），并入执行记录的 deviation_reason
@@ -1392,15 +1101,15 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     }
     else
     {
-        ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas, conversationId), tools, toolContext,
+        ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas, conversationId), parts.tools, toolContext,
                                           hooks);
         // 先于下面各种收尾：她最后没说话、离场、模型后来出错，查到的都是真的。只有停机时不留
         if (continuous && loop.stop != ToolLoopStop::ToolCancelled && loop.stop != ToolLoopStop::Cancelled)
         {
-            const std::int64_t lookedUpAt = clock();
+            const std::int64_t lookedUpAt = parts.clock();
             for (const ToolLookup &lookup : loop.lookups)
                 lookups.push_back({lookedUpAt, lookup.what, lookup.result});
-            continuity->contextOf(groupId).addNotes(contextMark, requestUpToSeq, groupLookupNotes(lookups),
+            parts.continuity->contextOf(groupId).addNotes(settings.contextMark, material->requestUpToSeq, groupLookupNotes(lookups),
                                                     lookedUpAt);
         }
         recallTools.merge(loop.recalled);
@@ -1443,7 +1152,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
                 std::vector<ChatMessage> retryHistory = history;
                 appendRetryNote(retryHistory, affect::retryNote(first, turn.text));
                 ToolLoopResult again =
-                    runToolLoop(retryHistory, agent(contract, retryHistory, schemas, conversationId), tools,
+                    runToolLoop(retryHistory, agent(contract, retryHistory, schemas, conversationId), parts.tools,
                                 toolContext, hooks);
                 recallTools.merge(again.recalled);
                 if (again.stop == ToolLoopStop::ToolCancelled)
@@ -1490,15 +1199,15 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
                 ? affect::makePolicyDecision(decisionSource, groupId, 0, std::string(), planned,
                                              *activePolicy, card)
                 : affect::makeBaselineDecision(decisionSource, groupId, 0, std::string(), action);
-        decisionId = decisionRecorder->recordDecision(std::move(decision));
+        decisionId = parts.decisionRecorder->recordDecision(std::move(decision));
     }
     // 当场察觉（经历层 E2，ADR-028）：本轮计划 v2 写了她对上一句之后大家反应的读法，就记成上一句
     // 那次决策的反馈（source=in_the_moment）。不加调用，只归档判定器已写下的派生文字；影子期同样记
     if (!decisionId.empty() && policyDecides)
     {
         if (std::optional<affect::FeedbackRecord> feedback =
-                affect::inTheMomentFeedback(previousSpeechDecision, decisionId, planned.plan))
-            decisionRecorder->recordFeedback(std::move(*feedback));
+                affect::inTheMomentFeedback(start->previousSpeechDecision, decisionId, planned.plan))
+            parts.decisionRecorder->recordFeedback(std::move(*feedback));
     }
     if (!decisionId.empty() && deliverPending)
     {
@@ -1511,18 +1220,18 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     // 执行记录：queued 只代表已交给出站队列；协议端答复到达后由回执（R0.2）把它
     // 推进为 sent/failed/unknown 并回填真实 message_id。先落行、后投递。
     std::string executionId;
-    if (!decisionId.empty() && decisionRecorder != nullptr)
+    if (!decisionId.empty() && parts.decisionRecorder != nullptr)
     {
         const bool hasText = !utils::trim(turn.text).empty();
         executionId = affect::DecisionRecorder::newExecutionId();
         affect::ExecutionRecord execution;
         execution.executionId = executionId;
         execution.decisionId = decisionId;
-        execution.status = deliverPending && sender != nullptr ? "queued" : "skipped";
+        execution.status = deliverPending && parts.sender != nullptr ? "queued" : "skipped";
         execution.actualText = hasText ? turn.text : std::string();
         // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
         if (!plannedSilence)
-            execution.recallJson = recallJson(recallBefore, recallTools);
+            execution.recallJson = recallJson(material->recalled, recallTools);
         // 影子期：计划只记录、未约束她，实际动作与计划之差留给导出分析；
         // 生效期：她（L2）与计划不符时记下她实际做了什么
         if (policyDecides && !enforce)
@@ -1532,7 +1241,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         if (!checkDeviation.empty())
             execution.deviationReason +=
                 (execution.deviationReason.empty() ? "" : ";") + checkDeviation;
-        decisionRecorder->recordExecution(std::move(execution));
+        parts.decisionRecorder->recordExecution(std::move(execution));
     }
 
     if (deliverPending)
@@ -1543,7 +1252,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         const std::string spoken = utils::trim(turn.text);
         // 用语音说（send_voice）：交给与对话路径同一个 send_voice 工具合成与送达——合成失败时
         // 它给的出站就是原话文字。工具此刻不可用（语音被关、服务不可达）时按文字发出
-        Tool *voiceTool = (turn.voice && tools != nullptr) ? tools->find(KleinSendVoiceToolName)
+        Tool *voiceTool = (turn.voice && parts.tools != nullptr) ? parts.tools->find(KleinSendVoiceToolName)
                                                            : nullptr;
         if (voiceTool != nullptr && voiceTool->available())
         {
@@ -1561,9 +1270,9 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
 
     // 情绪基调更新（worker 调用在锁外；每 N 个发言轮一次，失败保留旧基调）——
     // 真机反馈 2026-09-18：情绪过于稳定/调节太快，需要跨轮的情绪连续性
-    if (moodDue && worker)
+    if (moodDue && parts.worker)
     {
-        const std::string mood = utils::trim(worker(
+        const std::string mood = utils::trim(parts.worker(
             "你是情绪观察员。根据助手的最新群聊发言，用不超过 16 个字概括她此刻的情绪基调"
             "（例：有点困但来劲／被夸了有点不好意思／认真干活中）。只输出这一句，不要解释。",
             "她最新的发言：" + latestSpeech, conversationId));
@@ -1573,7 +1282,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
             moodIt->second.state == EngagementState::Active &&
             moodIt->second.id == progress.sessionId &&
             // 这期间被要求忘掉了：这一句是照着旧内容说的，不留
-            (continuity == nullptr || continuity->contextOf(groupId).mark() == contextMark))
+            (parts.continuity == nullptr || parts.continuity->contextOf(groupId).mark() == settings.contextMark))
             moodIt->second.moodLine = mood;
     }
     return false;
@@ -1596,7 +1305,7 @@ std::optional<EngagementSession> EngagementService::sessionOf(std::uint64_t grou
 
 affect::PresenceView EngagementService::presenceOf(std::uint64_t groupId) const
 {
-    const std::int64_t now = clock();
+    const std::int64_t now = parts.clock();
     std::lock_guard<std::mutex> lock(mutex);
     auto it = presences.find(groupId);
     if (it == presences.end())
@@ -1621,8 +1330,8 @@ void EngagementService::createSessionLocked(std::uint64_t groupId, const std::st
         sessions.erase(it);
     }
     EngagementSession session;
-    if (continuity != nullptr)
-        session.contextMark = continuity->contextOf(groupId).mark();
+    if (parts.continuity != nullptr)
+        session.contextMark = parts.continuity->contextOf(groupId).mark();
     session.id = ++lastSessionId;
     session.queued = queued;
     session.running = running;
@@ -1655,29 +1364,29 @@ void EngagementService::endSessionLocked(EngagementSession &session, std::int64_
 void EngagementService::deliverMessage(std::uint64_t groupId, const OutboundMessage &message,
                                        const std::string &correlationId)
 {
-    if (sender == nullptr)
+    if (parts.sender == nullptr)
         return;
     OutboundDelivery delivery;
     delivery.target = GroupMessageTarget{std::to_string(groupId)};
     delivery.message = message;
     delivery.correlation_id = correlationId;
-    sender->deliver(std::move(delivery));
+    parts.sender->deliver(std::move(delivery));
 }
 
 void EngagementService::emitOutbound(std::uint64_t groupId, const OutboundMessage &message,
                                      const std::string &correlationId)
 {
     // 先入库后投递：回执可能很快回来，自消息行必须先在（R0.2）
-    if (outboundRecorder)
-        outboundRecorder(groupId, message, correlationId);
+    if (parts.outboundRecorder)
+        parts.outboundRecorder(groupId, message, correlationId);
     deliverMessage(groupId, message, correlationId);
 }
 
 bool EngagementService::replyToSelf(const GroupMessageRecord &record) const
 {
-    if (record.replyToMessageId.empty() || store == nullptr)
+    if (record.replyToMessageId.empty() || parts.store == nullptr)
         return false;
-    for (const GroupMessageRecord &candidate : store->snapshot(record.groupId))
+    for (const GroupMessageRecord &candidate : parts.store->snapshot(record.groupId))
     {
         if (candidate.isSelf && !candidate.messageId.empty() &&
             candidate.messageId == record.replyToMessageId)

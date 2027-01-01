@@ -2,16 +2,58 @@
 #define GROUP_TURN_H
 
 /*
- * 她主动接话的一轮在各步之间交接的东西。什么时候看一眼、会话现在怎样，归 EngagementService。
- * 每一步的结果做成一个值交给下一步，交出去之后不再改。
+ * 她主动接话的一轮怎么做：准备材料 → 先问判定器 → 请求主模型、跑工具 → 记录、发出去、更新情绪。
+ * 什么时候看一眼、会话现在怎样，归 EngagementService：它领走一轮、把结果写回会话，中间的都在这里。
+ *
+ * 这里不持锁，也不拿会话本身。中途非得回头碰会话的几处经 TurnSession。每一步的结果做成一个值交给下一步，
+ * 交出去之后不再改。
+ *
+ * 材料：
+ *   - 每一行经 Perception/GroupLineFormat（唯一的行格式化点），画出回复的是谁的哪句。
+ *   - 事实卡（经历层 E0，ADR-026）：affect.enabled 为真且接了部署者事实时，契约最前是部署者事实段
+ *     （进 system），现场事实（日期、星期、时刻）作为一行放在材料之后（本轮 user 侧）。
+ *   - 单独拼和连续上下文（ADR-056）两种写法在 prepare 里分开，出来是同一种东西。
+ * 先定、再说、后核（经历层 E1，ADR-027）：affect.enforce 为真且判定器给出计划 v2 时，契约只留机制
+ *（怎么说、怎么沉默、怎么离场），不追加服务契约，提问语换成中性的“以上是群聊现场。”加本轮任务句；
+ * 她要说出口的那句经 affect::checkReply 结构核对，不合格重说一次。影子期、回退基线、affect 关着时
+ * 请求与没有判定器时逐字相同。
+ * 动作三选一：group_say（说话）/ 不调用工具（沉默）/ leave_topic（离场，可带最后一句）。不调工具、直接
+ * 写出的文字按沉默处理，不发出（L3 护栏，判定见 Perception/EngagementTurn）。定案前可以走几趟工具
+ *（Application/ToolLoop，与一对一对话共用同一实现），工具产出的图当场投递并入群缓冲。
  */
+#include "../Affect/AffectOptions.h"
+#include "../Affect/DecisionPolicy.h"
+#include "../Affect/KnowledgeRecall.h"
 #include "../Affect/SituationCard.h"
+#include "../Application/ToolLoop.h"
+#include "../Port/BotIdentity.h"
+#include "../Port/CardNoteReach.h"
+#include "../Port/ChatRequest.h"
+#include "../Port/ChatResponse.h"
+#include "../Port/Conversation.h"
+#include "../Port/MessageSenderPort.h"
+#include "../Port/RecallTrace.h"
+#include "../utils/Live.h"
 #include "EngagementTurn.h"
 #include "GroupContextStore.h"
+#include "GroupContinuity.h"
 
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
+
+namespace affect
+{
+class DecisionRecorder;
+class DeployerFacts;
+class KnowledgeLedger;
+}
+class ToolRegistry;
+class PersonCards;
+class GroupCards;
+struct PersonPresent;
 
 // 一轮为什么开始。越靠后越要紧：同时有几个原因时取最后面的，有人叫她排最前
 enum class TurnReason
@@ -21,6 +63,56 @@ enum class TurnReason
     NameEntry,      // 提名字开的会话，第一轮
     ColdEntry,      // 群里忽然热闹开的会话，第一轮
     Address,        // 会话里有人叫她的名字或回复了她
+};
+
+// 一轮要用到的各样东西，由组合根经 EngagementService 接上（各项的含义见那里的 set…）
+struct GroupTurnParts
+{
+    using MainAgent = std::function<ChatResponse(const std::string &systemNote,
+                                                 const std::vector<ChatMessage> &history,
+                                                 const std::vector<std::string> &toolSchemas,
+                                                 const std::string &conversationId)>;
+    using Worker = std::function<std::string(const std::string &systemPrompt,
+                                             const std::string &userPrompt,
+                                             const std::string &conversationId)>;
+    using OutboundRecorder = std::function<void(std::uint64_t groupId,
+                                                const OutboundMessage &message,
+                                                const std::string &correlationId)>;
+    using CardNotesOf = std::function<CardNoteReach(std::uint64_t groupId)>;
+
+    const Live<BotIdentity> &bot;
+    GroupContextStore *store;
+    const Live<AffectOptions> &affectOptions;
+    MessageSenderPort *sender;
+    std::function<std::int64_t()> clock;
+    GroupContinuity *continuity;
+
+    MainAgent mainAgent{};
+    MainAgent plannedAgent{};
+    Worker worker{};
+    ConversationIdOf conversationIdOf = noConversationId;
+    OutboundRecorder outboundRecorder{};
+    affect::DecisionRecorder *decisionRecorder = nullptr;
+    affect::DecisionPolicy *policy = nullptr;
+    const affect::DeployerFacts *deployerFacts = nullptr;
+    affect::KnowledgeLedger *knowledgeLedger = nullptr;
+    PersonCards *personCards = nullptr;
+    CardNotesOf cardNotesOf{};
+    GroupCards *groupCards = nullptr;
+    const ToolRegistry *tools = nullptr;
+    std::vector<std::string> toolNames{}; // 会话轮可用的注册表工具，已去掉未注册的和管理员的
+};
+
+// 一轮里不变的配置，开头取一次：中途改了配置，下一轮才用新的
+struct TurnSettings
+{
+    Live<AffectOptions>::Snapshot affect;
+    Live<BotIdentity>::Snapshot bot;
+    affect::DecisionPolicy *policy = nullptr;
+    bool recording = false;     // 记录器开着
+    bool policyDecides = false; // 这一轮先问策略。没设策略、是基线、没开记录时都不问
+    bool continuous = false;    // 接着连续上下文写，不单独拼
+    ContinuousContext::Mark contextMark = 0; // 先于一切材料取：之后被要求忘掉，这份材料就作废
 };
 
 // 领走的这一轮：开始那一刻会话的样子
@@ -38,11 +130,79 @@ struct TurnStart
     affect::SituationCard stats;        // 只填了会话统计
 };
 
+// 群聊原文那一段
+struct TurnWindow
+{
+    std::string text;
+    std::string digest;
+    std::int64_t compressedUpToSeq = 0;
+    bool digestUpdated = false;
+    std::vector<std::int64_t> shownSeqs; // 出现过的消息（召回排除用）
+    // 出现过的群友消息（不含她自己），与 text 里同一份（超长的已截断）：说话方式按现场信号取用的统计对象
+    //（ADR-044）。压缩失败退化为尾巴原文时 shownSeqs 与它都为空，这一轮不带说话方式
+    std::vector<std::string> peerTexts;
+};
+
+// 这一轮开放的一个注册表工具
+struct OfferedTool
+{
+    std::string name;
+    std::string schema;
+};
+
+struct TurnMaterial
+{
+    TurnWindow window;                // 判定器看的那一段
+    std::vector<ChatMessage> history; // 照常提问的请求
+    std::string beforeAsk;            // 单独拼时提问语之前的全部；计划生效时换一句提问，要从这里接
+    std::vector<std::int64_t> shownSeqs; // 她在请求里看得到原文的消息
+    std::int64_t requestUpToSeq = 0;     // 连续上下文：请求接到哪一条消息
+    std::string deployerFacts;           // 进 system，排在契约最前
+    std::string peopleLines;
+    std::string groupCardLines;
+    affect::KnowledgeCard knowledge;
+    CardNoteReach cardNotes;
+    RecallTrace recalled; // 放进请求的条目（可追溯，ADR-039）
+    std::vector<OfferedTool> tools;
+};
+
 // 写回会话之后还要在锁外做的
 struct TurnEffects
 {
     bool speak = false;     // 把她这一轮的话发出去
     std::string moodSpeech; // 非空 = 照这一句更新情绪基调
+};
+
+class GroupTurn
+{
+public:
+    // parts 须比本对象活得久；启动期接完线之后不再变
+    explicit GroupTurn(const GroupTurnParts &parts) : parts(parts) {}
+
+    TurnSettings settingsFor(std::uint64_t groupId) const;
+    // 群缓冲里现在能用的消息：接了连续上下文时，去掉被要求忘掉之前的
+    std::vector<GroupMessageRecord> recordsOf(std::uint64_t groupId) const;
+    // 可能调杂务模型压缩旧消息
+    TurnWindow readWindow(const TurnSettings &settings, const TurnStart &start) const;
+    // 空 = 读完材料之后被要求忘掉了，要从头来
+    std::optional<TurnMaterial> prepare(const TurnSettings &settings, const TurnStart &start,
+                                        TurnWindow window) const;
+
+private:
+    // 原文窗口（超长保头截断）+ 预算内直灌；超预算把最旧一段并进滚动摘要，只留原文尾巴
+    TurnWindow packedWindow(const BotIdentity &bot, const TurnStart &start) const;
+    // 连续上下文用的：最近 30 条，只用来定谁在场、统计说话方式、给判定器看，不进摘要
+    TurnWindow recentWindow(const BotIdentity &bot, const std::vector<GroupMessageRecord> &records,
+                            const std::string &digest, const std::string &moodLine) const;
+    std::string foldIntoDigest(std::uint64_t groupId, const std::string &digest, const std::string &lines) const;
+    // 群卡、在场的人、认识拼成一段；放进去的条目记在 material.recalled
+    std::string cardsSection(std::uint64_t groupId, TurnMaterial &material) const;
+    // 接着连续上下文写这一轮；返回假 = 要从头来
+    bool continueContext(const TurnSettings &settings, const TurnStart &start,
+                         const std::vector<PersonPresent> &people, const std::string &sceneLine,
+                         const std::string &ask, TurnMaterial &material) const;
+    std::vector<OfferedTool> offeredTools() const;
+    const GroupTurnParts &parts;
 };
 
 #endif // GROUP_TURN_H
