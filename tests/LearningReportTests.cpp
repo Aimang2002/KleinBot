@@ -380,6 +380,12 @@ TEST_F(LearningReportTest, EachPracticeSaysWhenItWasLearnedAndWhetherItWasTaught
     EXPECT_EQ(practice(own).text, "当有人分享好消息时，我先接一句。");
     EXPECT_FALSE(practice(own).taught);
     EXPECT_TRUE(practice(taught).taught);
+
+    // 教的改了一次又撤回那次改动：还是教的
+    change(taught, "modify", "teaching", "当话题冷下来时，我换个话题。");
+    ASSERT_TRUE(ledger.undoRun(lastRun).ok);
+    EXPECT_EQ(report.changesOf(taught).value().at(0).origin, "rollback");
+    EXPECT_TRUE(practice(taught).taught);
 }
 
 TEST_F(LearningReportTest, TheHistoryOfOnePracticeKeepsEveryChange)
@@ -422,5 +428,5 @@ TEST_F(LearningReportTest, RecentResponsesAreFoundByTime)
     SqliteStatement plan(db, "EXPLAIN QUERY PLAN SELECT recall_json FROM affect_executions"
                              " WHERE created_at>=1 AND status='sent';");
     ASSERT_TRUE(plan.next());
-    EXPECT_NE(plan.text(3).find("idx_affect_executions_time"), std::string::npos) << plan.text(3);
+    EXPECT_NE(plan.text(3).find("idx_affect_executions_time (created_at>"), std::string::npos) << plan.text(3);
 }
