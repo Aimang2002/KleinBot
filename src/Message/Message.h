@@ -124,11 +124,7 @@ private:
 	Intent classify(const InboundMessage &data);
 
 	// 一轮走到哪了，中途出异常时据此善后
-	struct TurnProgress
-	{
-		bool settled = false;    // 已经发出过东西，或者本来就没有要发的：不再补出错提示
-		std::string executionId; // 这一轮的执行记录，还没落行时改它没有作用
-	};
+	struct TurnProgress;
 	// 命令或对话，出错就抛
 	void respond(const InboundMessage &current_data, const std::string &burstNote, TurnProgress &progress);
 

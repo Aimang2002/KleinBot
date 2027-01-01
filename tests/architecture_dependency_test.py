@@ -131,11 +131,10 @@ _DECISION = "决策层的计划、约束与记录直接用在编排里"
 _LEFTOVER = "路由层直接包含一项具体功能的头文件"
 KNOWN_CORE_FEATURE_INCLUDES = {
     ("Message/Message.cpp", "Affect/BaselinePolicy.h"): _AT_REPLY,
-    ("Message/Message.cpp", "Affect/DecisionRecord.h"): _AT_REPLY,
-    ("Message/Message.cpp", "Affect/DecisionRecorder.h"): _AT_REPLY,
     ("Message/Message.cpp", "Affect/FactsCard.h"): _AT_REPLY,
     ("Message/Message.cpp", "Affect/KnowledgeRecall.h"): _AT_REPLY,
     ("Message/Message.cpp", "Affect/PlanTask.h"): _AT_REPLY,
+    ("Message/Message.cpp", "Affect/TurnRecord.h"): _AT_REPLY,
     ("Message/IncomingWords.cpp", "Asset/ImageAssetStore.h"): _IMAGES,
     ("Message/IncomingWords.cpp", "Asset/ImagePlaceholder.h"): _IMAGES,
     ("Message/Message.cpp", "Memory/GroupCard.h"): _AT_REPLY,
@@ -159,9 +158,6 @@ KNOWN_CORE_FEATURE_INCLUDES = {
     ("ChatService/ChatService.cpp", "Memory/MemoryService.h"): _MEMORY,
     ("Application/AtReplySituation.h", "Affect/SituationCard.h"): _DECISION,
     ("Application/ReplyConstraints.h", "Affect/BehaviorPlan.h"): _DECISION,
-    ("Application/ShadowDecision.h", "Affect/DecisionPolicy.h"): _DECISION,
-    ("Application/ShadowDecision.h", "Affect/DecisionRecord.h"): _DECISION,
-    ("Application/ShadowDecision.h", "Affect/DecisionRecorder.h"): _DECISION,
     ("Application/ToolPolicyFilter.h", "Affect/BehaviorPlan.h"): _DECISION,
     ("UserSession/UserSessionService.cpp", "Asset/ImageAssetStore.h"): _IMAGES,
     ("UserSession/UserSessionService.cpp", "Memory/MemoryService.h"): _MEMORY,

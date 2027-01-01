@@ -6,16 +6,14 @@
 #include "../Perception/PerceptionChannel.h"
 #include "../Perception/GroupContextService.h"
 #include "../Affect/BaselinePolicy.h"
-#include "../Affect/DecisionRecord.h"
-#include "../Affect/DecisionRecorder.h"
 #include "../Affect/FactsCard.h"
 #include "../Affect/KnowledgeRecall.h"
 #include "../Affect/PlanTask.h"
+#include "../Affect/TurnRecord.h"
 #include "../Perception/GroupLineFormat.h"
 #include "../Port/UsageLabels.h"
 #include "../Application/AtReplySituation.h"
 #include "../Application/ReplyConstraints.h"
-#include "../Application/ShadowDecision.h"
 #include "../ChatService/ReplyStatusText.h"
 #include "../utils/LocalDate.h"
 #include "../Log/LogText.h"
@@ -79,6 +77,12 @@ std::string dayText(std::time_t then, std::time_t now)
 
 const char *const kOwnConversationCommandInGroup = "这条命令动的是你和我的私聊，在群里不执行。私聊我再发一次就行。";
 } // namespace
+
+struct Message::TurnProgress
+{
+	bool settled = false; // 已经发出过东西，或者本来就没有要发的：不再补出错提示
+	std::optional<affect::TurnRecord> record; // 走到要记录的地方才有
+};
 
 Message::Message(UserSessionService &userSession, ChatService &chatService,
                  MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
@@ -275,10 +279,8 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 	if (finished || progress.settled)
 		return;
 
-	// 执行记录先落行、后投递，行已经在的话停在 queued，会被当成她说过这句：改记成没送到
-	if (this->decisionRecorder != nullptr && !progress.executionId.empty())
-		guard.run("改记执行记录", [&]
-			{ this->decisionRecorder->onReceipt({progress.executionId, "failed", {}, 0, "投递前出异常"}); });
+	if (progress.record)
+		guard.run("改记执行记录", [&] { progress.record->failedBeforeSending(); });
 	guard.run("回出错提示", [&] { sendError(current_data, failureText(ReplyFailure::ModelServiceError)); });
 }
 
@@ -373,16 +375,12 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 	if (current_data.message_type == "group")
 		situationNote += GroupContextService::groupConversationContract();
 
-	// M1 影子记录：@/私聊回复路径与主动接话共用同一决策合同；
-	// recorder 关闭时完全 no-op，不改变下面的实际请求。
-	// R1 影子期（群聊 @ + 非基线策略 + enforce=false）：决策改在投递之后由策略产出，
-	// 这里不写基线决策；请求、回复与投递与基线逐字相同（Application/ShadowDecision.h）
-	std::string decisionId;
-	// 记录开关问记录器（读 affect.enabled 活值，关着时不打开决策库）
-	const bool recording = this->decisionRecorder != nullptr && this->decisionRecorder->enabled();
+	affect::TurnRecord &record = progress.record.emplace(this->decisionRecorder,
+		affect::TurnPlace{isGroup ? "at_reply" : "private_reply", isGroup ? current_data.group_id : 0,
+			current_data.user_id, triggerMessageId});
 	affect::DecisionPolicy *const activePolicy = this->decisionPolicy != nullptr
 		? &this->decisionPolicy->resolve(*affectNow) : nullptr;
-	const bool policyDecides = recording && isGroup &&
+	const bool policyDecides = record.recording() && isGroup &&
 		!affect::isBaselinePolicy(activePolicy);
 	const bool enforcePlan = affectNow->enforce;
 	const bool shadowPolicy = policyDecides && !enforcePlan;
@@ -463,29 +461,21 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 			affect::findCandidate(atCandidates, decision.plan.replyTo));
 		if (planInEffect && !task.empty())
 			constraints.taskNote = "本轮任务：" + task;
-		decisionId = this->decisionRecorder->recordDecision(affect::makePolicyDecision(
-			"at_reply", current_data.group_id, current_data.user_id, triggerMessageId,
-			decision, *activePolicy, card));
+		record.decidedByPolicy(decision, *activePolicy, card, true);
 	}
-	else if (recording && !shadowPolicy)
-	{
-		affect::DecisionRecord decision = affect::makeBaselineDecision(
-			current_data.message_type == "group" ? "at_reply" : "private_reply",
-			current_data.message_type == "group" ? current_data.group_id : 0,
-			current_data.user_id, triggerMessageId, "reply");
-		decisionId = this->decisionRecorder->recordDecision(std::move(decision));
-	}
+	else if (shadowPolicy)
+		record.willDecideAfterSending(); // 影子期不让对方等判定器
+	else
+		record.decidedAsBaseline("reply");
 	// 她有拒绝的权利（2026-11-22 部署者定规）：被 @ 时判定器可以选 no_reply。生效期就不请求表达模型、
 	// 不发任何东西，执行记录 skipped（这条 @ 不写进她与对方的私聊会话；群缓冲里照样有）。想不想答由她
 	//（判定器 + 她学到的认识）定，内置提示里没有“你可以不回答”这类话；回想时这也是一次经历
 	if (enforcedPolicy && plannedAction == "no_reply")
 	{
 		progress.settled = true;
-		affect::ExecutionRecord declined;
-		declined.executionId = affect::DecisionRecorder::newExecutionId();
-		declined.decisionId = decisionId;
-		declined.status = "skipped";
-		this->decisionRecorder->recordExecution(declined);
+		affect::TurnOutcome declined;
+		declined.action = plannedAction;
+		record.aboutToSend(declined);
 		LOG_INFO("被 @ 时她决定不回应（群 " + std::to_string(current_data.group_id) + "）");
 		return;
 	}
@@ -513,37 +503,17 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 	if (continuousTurn)
 		continuousAtReply(*affectNow).keepLookups(question, *continuousTurn, chatReply, conversationKindOf);
 
-	// 执行记录先落行、后投递（R0.2）：协议端答复经回执把 queued 推进为
-	// sent/failed/unknown 并回填真实 message_id，行必须先存在。
-	// 影子期由 recordShadowAroundDelivery 在投递前落这一行（引用预分配的 decision_id）
-	std::string executionId;
-	affect::ExecutionRecord execution;
-	if (!decisionId.empty() || shadowPolicy)
-	{
-		executionId = affect::DecisionRecorder::newExecutionId();
-		execution.executionId = executionId;
-		progress.executionId = executionId;
-		execution.decisionId = decisionId;
-		execution.status = (!textWillSend && chatReply.outbound_messages.empty())
-			? "skipped" : "queued";
-		execution.actualText = llm_text;
-		// 可追溯（S3d，ADR-039）：回复前放进请求的（含自动召回）与她在工具里查到的
-		RecallTrace given = recallBefore;
-		given.merge(chatReply.recalled);
-		execution.recallJson = recallJson(given, chatReply.toolRecalled);
-		// 生效期：她没有开口（[不回应] 或空回复）即与 reply 计划不符
-		const char *const actualAction =
-			(textWillSend || !chatReply.outbound_messages.empty()) ? "reply" : "no_reply";
-		if (!programError.empty())
-			execution.deviationReason = affect::kProgramErrorMark;
-		else if (enforcedPolicy && plannedAction != actualAction)
-			execution.deviationReason = std::string("model_override:") + actualAction;
-		if (!chatReply.checkDeviation.empty())
-			execution.deviationReason +=
-				(execution.deviationReason.empty() ? "" : ";") + chatReply.checkDeviation;
-		if (!shadowPolicy)
-			this->decisionRecorder->recordExecution(execution);
-	}
+	const bool sending = textWillSend || !chatReply.outbound_messages.empty();
+	affect::TurnOutcome outcome;
+	outcome.action = sending ? "reply" : "no_reply";
+	outcome.sending = sending;
+	outcome.text = llm_text;
+	outcome.programError = !programError.empty();
+	outcome.checkDeviation = chatReply.checkDeviation;
+	outcome.given = recallBefore;
+	outcome.given.merge(chatReply.recalled);
+	outcome.lookedUp = chatReply.toolRecalled;
+	const std::string executionId = record.aboutToSend(outcome);
 	// 回执关联键：一轮只给一条出站——有文本回复给文本（主回复），否则给第一条
 	// 出站消息。有记录器时 = execution_id；否则仅群聊需要（自消息 message_id 回填）
 	std::string correlationPending = !executionId.empty()
@@ -554,8 +524,7 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 	{
 		// 她这一轮确实开口了（文字或工具出站）：报给跟进那边记一句应答（ADR-024），
 		// 一轮只报一次，分条发送不重复计
-		if (isGroup && this->groupContext != nullptr &&
-			(textWillSend || !chatReply.outbound_messages.empty()))
+		if (isGroup && this->groupContext != nullptr && sending)
 			this->groupContext->onAtAnswered(current_data.group_id);
 		// 没留历史的一轮，她真的说出口了才送去提取长期记忆（[不回应]、出错、没给内容、核对没过的都不送）
 		if (!scope.historyOf && programError.empty())
@@ -610,9 +579,8 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 	if (shadowPolicy)
 	{
 		// 投递之后还要等判定器：那时再出异常，这一轮该发的已经发完
-		recordShadowAroundDelivery(*this->decisionRecorder, *activePolicy, atCard(),
-			judgeMaterial, triggerMessageId, std::move(execution),
-			[&] { deliver(); progress.settled = true; }, atCandidates);
+		record.sendThenDecide(*activePolicy, atCard(), judgeMaterial, atCandidates,
+			[&] { deliver(); progress.settled = true; });
 	}
 	else
 	{

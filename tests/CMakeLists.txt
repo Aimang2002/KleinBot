@@ -105,6 +105,7 @@ add_executable(kleinbot_tests
     ToolGuidanceTests.cpp
     ToolLoopTests.cpp
     ToolPolicyFilterTests.cpp
+    TurnRecordTests.cpp
     TransportConfigTests.cpp
     TransportRetryTests.cpp
     TypingIndicatorTests.cpp

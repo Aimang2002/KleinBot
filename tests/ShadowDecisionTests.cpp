@@ -2,8 +2,8 @@
 
 #include "Affect/DecisionStore.h"
 #include "Affect/JudgePolicy.h"
+#include "Affect/ShadowDecision.h"
 #include "Application/AtReplySituation.h"
-#include "Application/ShadowDecision.h"
 #include "utils/UniqueId.h"
 
 #include <cstdint>
