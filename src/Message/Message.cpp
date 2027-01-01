@@ -85,8 +85,8 @@ void appendSection(std::string &tailNote, const std::string &section)
 		tailNote += (tailNote.empty() ? "" : "\n") + section;
 }
 
-// 私聊里看对方最近几句话来定带不带说话方式（ADR-044）。和群里一轮看的条数（kTurnMaterialMessages）同一个量级：
-// 那边的两个门槛是按二三十句量出来的；少于七句时，用过一次就算“用得很密”，等于永远不带。
+// 私聊里看对方最近几句话来定带不带说话方式（ADR-044）。和群里一轮看的条数（kTurnMaterialMessages）一样多，
+// 两边用的是同样的门槛；少于七句时，用过一次就算“用得很密”，等于永远不带。
 // 不按请求里的历史窗口取：隔一个小时再聊，窗口里只剩眼前这一句
 constexpr std::size_t kPrivateWordsSeen = 30;
 
