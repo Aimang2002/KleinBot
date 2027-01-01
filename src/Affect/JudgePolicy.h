@@ -21,8 +21,9 @@ namespace affect
 // 输出只按 JSON 解析，不做任何前缀/关键词判断；一切失败回退 Baseline（v1 基线计划，她照今天
 // 的方式回复）并填 fallbackReason：worker 未接入 judge_unavailable、预算满 judge_budget、
 // 该来源/触发不经 judge judge_unsupported_trigger、空串 judge_empty、解析/校验失败
-// judge_invalid:<原因>（含不是 v2、occasion 为空）、动作越界 judge_action_not_allowed。
-// 成功时 fallbackReason 可能带提示（逗号分隔）：allowed_tools_empty、reply_to_unknown
+// judge_invalid:<原因>（动作读不出、不是 v2、occasion 为空）、动作越界 judge_action_not_allowed。
+// 成功时 fallbackReason 可能带提示（逗号分隔）：次要字段写坏了、换成默认值的 <字段>_defaulted；
+// 写了用不上或写坏的工具名 allowed_tools_ignored；allowed_tools_empty、reply_to_unknown
 //（reply_to 不在可回应的消息里，已置空）、{occasion,reaction,why}_{quotes_material,long_number}
 //（那一段照抄了原文或写了号码，已清空，计划照常生效；检查见 utils/StoredText.h）。
 // 动作空间按触发类型划定（allowedActions，唯一定义处）：被 @ 可以 reply 或 no_reply（她有拒绝的权利，

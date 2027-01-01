@@ -355,7 +355,7 @@ TEST(JudgePolicyTest, NoReplyForcesToolPolicyNone)
 }
 
 // 经历层 E1：judge 只收 v2。v1 输出（含 speech_act/tone/max_codepoints）回退基线；
-// 没写版本按 v2 读；说话类动作缺做法或长度、缺场合都不收
+// 没写版本按 v2 读；缺场合不收
 TEST(JudgePolicyTest, OnlyPlanV2IsAccepted)
 {
     const SituationCard card = cardFor("engagement_turn", "lull");
@@ -375,10 +375,7 @@ TEST(JudgePolicyTest, OnlyPlanV2IsAccepted)
     EXPECT_EQ(plan.toolPolicy, "inherit");
 
     for (const std::string bad :
-         {R"({"schema_version":2,"action":"group_say","length":"one","occasion":"x"})",
-          R"({"schema_version":2,"action":"group_say","move":"banter","length":"one","occasion":"x"})",
-          R"({"schema_version":2,"action":"group_say","move":"follow","length":"long","occasion":"x"})",
-          R"({"schema_version":2,"action":"group_say","move":"follow","length":"one"})",
+         {R"({"schema_version":2,"action":"group_say","move":"follow","length":"one"})",
           R"({"schema_version":2,"action":"group_say","move":"follow","length":"one","occasion":"  "})"})
     {
         worker.reply = bad;
@@ -386,6 +383,119 @@ TEST(JudgePolicyTest, OnlyPlanV2IsAccepted)
         EXPECT_EQ(reason.rfind("judge_invalid:", 0), 0U) << bad << " → " << reason;
         EXPECT_FALSE(plan.isV2()) << bad;
     }
+}
+
+// #36：动作已经读出来了，次要字段写坏只换成默认值并留记号，判定器定下的动作照常生效
+TEST(JudgePolicyTest, BadMinorFieldsKeepTheDecidedAction)
+{
+    struct Case
+    {
+        std::string fields;
+        std::string hints;
+    };
+    const SituationCard card = cardFor("engagement_turn", "lull");
+    std::string error;
+    for (const Case &quiet : std::vector<Case>{
+             {R"("move":null)", "move_defaulted"},
+             {R"("move":"none")", "move_defaulted"},
+             {R"("length":3)", "length_defaulted"},
+             {R"("reaction_to_last":null)", "reaction_to_last_defaulted"},
+             {R"("why":["没什么可说"])", "why_defaulted"},
+             {R"("reply_to":{"id":"1"})", "reply_to_defaulted"},
+             {R"("move":null,"length":null,"why":null)", "move_defaulted,length_defaulted,why_defaulted"}})
+    {
+        const std::optional<BehaviorPlan> plan = JudgePolicy::parse(
+            R"({"schema_version":2,"action":"no_reply","occasion":"群里在斗图",)" + quiet.fields + "}", card, error);
+        ASSERT_TRUE(plan.has_value()) << quiet.fields << " → " << error;
+        EXPECT_EQ(plan->action, "no_reply") << quiet.fields;
+        EXPECT_EQ(error, quiet.hints) << quiet.fields;
+        EXPECT_TRUE(plan->move.empty() && plan->length.empty() && plan->why.empty()) << quiet.fields;
+        std::string stored;
+        EXPECT_TRUE(BehaviorPlan::fromJson(plan->toJson(), stored).has_value()) << "存得下、读得回：" << stored;
+    }
+
+    // 不说话时本来就可以不写做法与长度，没写不算毛病
+    ASSERT_TRUE(JudgePolicy::parse(R"({"action":"no_reply","occasion":"群里在斗图"})", card, error).has_value());
+    EXPECT_EQ(error, "");
+}
+
+// 说话类动作必须有做法与长度：取最不挑场合的做法、最宽的长度档，不替判定器多加限制
+TEST(JudgePolicyTest, SpeakingPlansFallBackToNeutralMoveAndLength)
+{
+    std::string error;
+    for (const std::string fields : {R"("move":null,"length":null)", R"("move":"banter","length":"long")",
+                                     R"("move":"","length":"")", R"("why":"有话可接")"})
+    {
+        const std::string rest = R"(,"occasion":"有人在夸一个声音",)" + fields + "}";
+        const std::optional<BehaviorPlan> said =
+            JudgePolicy::parse(R"({"action":"group_say")" + rest, cardFor("engagement_turn", "lull"), error);
+        ASSERT_TRUE(said.has_value()) << fields << " → " << error;
+        EXPECT_EQ(error, "move_defaulted,length_defaulted") << fields;
+        EXPECT_EQ(said->move, "follow");
+        EXPECT_EQ(said->length, "few");
+
+        const std::optional<BehaviorPlan> replied =
+            JudgePolicy::parse(R"({"action":"reply")" + rest, cardFor("at_reply", "at"), error);
+        ASSERT_TRUE(replied.has_value()) << fields << " → " << error;
+        EXPECT_EQ(replied->move, "answer");
+        EXPECT_EQ(replied->length, "few");
+    }
+}
+
+TEST(JudgePolicyTest, BadToolFieldsKeepTheDecidedAction)
+{
+    struct Case
+    {
+        std::string fields;
+        std::string hints;
+        std::string policy;
+        std::vector<std::string> tools;
+    };
+    std::string error;
+    for (const Case &item : std::vector<Case>{
+             {R"("tool_policy":"inherit","allowed_tools":["inspect_image"])", "allowed_tools_ignored", "inherit", {}},
+             {R"("tool_policy":"none","allowed_tools":["inspect_image"])", "allowed_tools_ignored", "none", {}},
+             {R"("allowed_tools":["inspect_image"])", "allowed_tools_ignored", "inherit", {}},
+             {R"("tool_policy":null,"allowed_tools":null)", "tool_policy_defaulted,allowed_tools_ignored", "inherit", {}},
+             {R"("tool_policy":"all","allowed_tools":[])", "tool_policy_defaulted", "inherit", {}},
+             // 要收窄却没写清能用哪些：照收窄办，不能反而放开
+             {R"("tool_policy":"allow_list","allowed_tools":"inspect_image")",
+              "allowed_tools_ignored,allowed_tools_empty", "none", {}},
+             {R"("tool_policy":"allow_list","allowed_tools":["inspect_image",7,"","inspect_image"])",
+              "allowed_tools_ignored", "allow_list", {"inspect_image"}}})
+    {
+        const std::optional<BehaviorPlan> plan = JudgePolicy::parse(
+            R"({"action":"group_say","move":"follow","length":"one","occasion":"有人在夸一个声音",)" + item.fields + "}",
+            cardFor("engagement_turn", "lull"), error);
+        ASSERT_TRUE(plan.has_value()) << item.fields << " → " << error;
+        EXPECT_EQ(error, item.hints) << item.fields;
+        EXPECT_EQ(plan->toolPolicy, item.policy) << item.fields;
+        EXPECT_EQ(plan->allowedTools, item.tools) << item.fields;
+        EXPECT_EQ(plan->move, "follow") << item.fields;
+    }
+}
+
+// 动作读不出或不合法时照旧退回给她本人，次要字段的记号不混进原因；从库里读回时照样严格
+TEST(JudgePolicyTest, BadActionStillFallsBackAndStoredPlansStayStrict)
+{
+    const SituationCard card = cardFor("engagement_turn", "lull");
+    for (const std::string action : {R"(null)", R"("dance")", R"(["no_reply"])"})
+    {
+        FakeWorker worker{R"({"action":)" + action + R"(,"move":null,"why":null,"occasion":"群里在斗图"})"};
+        JudgePolicy policy(worker.seam(), "m");
+        std::string reason;
+        const BehaviorPlan plan = decideWith(policy, card, "m", reason);
+        EXPECT_EQ(reason.rfind("judge_invalid:", 0), 0U) << reason;
+        EXPECT_EQ(reason.find("_defaulted"), std::string::npos) << reason;
+        EXPECT_EQ(plan.toJson(), BaselinePolicy::planFor(card).toJson()) << "交给她本人，不是沉默";
+    }
+
+    std::string error;
+    EXPECT_FALSE(BehaviorPlan::fromJson(
+                     nlohmann::json::parse(
+                         R"({"schema_version":2,"action":"no_reply","move":null,"occasion":"群里在斗图","tool_policy":"none"})"),
+                     error)
+                     .has_value());
 }
 
 // 派生文字归一：换行折成空格、去首尾空白、超长截到 120 码点；reply_to 的数字写成字符串，

@@ -95,6 +95,11 @@ std::vector<std::string> codepointsOf(const std::string &text)
     return units;
 }
 
+void addHint(std::string &hints, const std::string &hint)
+{
+    hints += (hints.empty() ? "" : ",") + hint;
+}
+
 // 派生文字字段的归一：换行与制表折成空格、去首尾空白、超长截到上限（存储护栏）
 void normalizeNote(nlohmann::json &value, const char *key)
 {
@@ -132,9 +137,99 @@ std::vector<std::string> originalsOf(const std::string &material, const std::vec
     return originals;
 }
 
-void addHint(std::string &hints, const std::string &hint)
+// 下面几个函数收拾判定器写坏的次要字段：换成默认值，在 hints 里留记号。动作已经读出来时，
+// 不该为了这些字段把整份计划作废（#36）。只在判定结果这一侧做；存下的计划读回时（fromJson）照样严格
+
+// 做法与长度是封闭取值。fallback 为空 = 这个动作用不上它，可以不写
+void defaultUnknownChoice(nlohmann::json &value, const char *key, bool (*isKnown)(const std::string &),
+                          const std::string &fallback, std::string &hints)
 {
-    hints += (hints.empty() ? "" : ",") + hint;
+    const std::string written = value.contains(key) && value[key].is_string() ? value[key].get<std::string>() : "";
+    if (isKnown(written))
+        return;
+    const bool leftOut = !value.contains(key) || value[key] == "";
+    if (!leftOut || !fallback.empty())
+        addHint(hints, std::string(key) + "_defaulted");
+    value[key] = fallback;
+}
+
+void clearNonText(nlohmann::json &value, const char *key, std::string &hints)
+{
+    if (!value.contains(key) || value[key].is_string())
+        return;
+    value[key] = "";
+    addHint(hints, std::string(key) + "_defaulted");
+}
+
+// 数字写成字符串，空串当 null，别的写法当没指明
+void normalizeReplyTo(nlohmann::json &value, std::string &hints)
+{
+    if (!value.contains("reply_to") || value["reply_to"].is_null())
+        return;
+    nlohmann::json &replyTo = value["reply_to"];
+    if (replyTo.is_number_integer())
+        replyTo = replyTo.dump();
+    const std::string id = replyTo.is_string() ? utils::trim(replyTo.get<std::string>()) : "";
+    if (!replyTo.is_string() || id.size() > BehaviorPlan::kMaxReplyToBytes)
+        addHint(hints, "reply_to_defaulted");
+    const bool usable = !id.empty() && id.size() <= BehaviorPlan::kMaxReplyToBytes;
+    replyTo = usable ? nlohmann::json(id) : nlohmann::json(nullptr);
+}
+
+// 写对了的工具名，去重、保持先后
+std::vector<std::string> toolNamesIn(const nlohmann::json &written)
+{
+    std::vector<std::string> names;
+    if (!written.is_array())
+        return names;
+    for (const nlohmann::json &item : written)
+    {
+        const std::string name = item.is_string() ? item.get<std::string>() : "";
+        if (!name.empty() && !contains(names, name))
+            names.push_back(name);
+    }
+    return names;
+}
+
+// 只有 allow_list 用得上 allowed_tools。要收窄却没写对工具名时留下空名单，之后按“一个都不给”处理
+void normalizeTools(nlohmann::json &value, const std::string &action, std::string &hints)
+{
+    if (action == "no_reply")
+    {
+        value["tool_policy"] = "none";
+        value["allowed_tools"] = nlohmann::json::array();
+        return;
+    }
+    if (!value.contains("tool_policy"))
+        value["tool_policy"] = "inherit";
+    nlohmann::json &policy = value["tool_policy"];
+    if (!policy.is_string() || !isKnownToolPolicy(policy.get<std::string>()))
+    {
+        policy = "inherit";
+        addHint(hints, "tool_policy_defaulted");
+    }
+    if (!value.contains("allowed_tools"))
+        return;
+    nlohmann::json kept = nlohmann::json::array();
+    if (policy == "allow_list")
+        kept = toolNamesIn(value["allowed_tools"]);
+    if (kept != value["allowed_tools"])
+        addHint(hints, "allowed_tools_ignored");
+    value["allowed_tools"] = std::move(kept);
+}
+
+// 判定器没写清做法时取最不挑场合的一种；长度取最宽的一档，不替它多加限制
+void normalizeMinorFields(nlohmann::json &value, const std::string &action, std::string &hints)
+{
+    const bool speaking = isSpeakingAction(action);
+    defaultUnknownChoice(value, "move", isKnownMove, !speaking ? "" : action == "reply" ? "answer" : "follow", hints);
+    defaultUnknownChoice(value, "length", isKnownLength, speaking ? "few" : "", hints);
+    normalizeReplyTo(value, hints);
+    for (const char *key : {"reaction_to_last", "why"})
+        clearNonText(value, key, hints);
+    for (const char *key : {"occasion", "reaction_to_last", "why"})
+        normalizeNote(value, key);
+    normalizeTools(value, action, hints);
 }
 } // namespace
 
@@ -255,25 +350,11 @@ std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const Sit
         error = "judge_invalid:schema_version 必须是 2";
         return std::nullopt;
     }
-    // 结构化字段归一：no_reply 不带工具；reply_to 的数字写成字符串、空串当 null；
-    // 派生文字折行、去空白、截到上限
-    if (value.contains("action") && value["action"] == "no_reply")
-    {
-        value["tool_policy"] = "none";
-        value["allowed_tools"] = nlohmann::json::array();
-    }
-    if (value.contains("reply_to"))
-    {
-        nlohmann::json &replyTo = value["reply_to"];
-        if (replyTo.is_number_integer())
-            replyTo = replyTo.dump();
-        else if (replyTo.is_string() && utils::trim(replyTo.get<std::string>()).empty())
-            replyTo = nullptr;
-        else if (replyTo.is_string())
-            replyTo = utils::trim(replyTo.get<std::string>());
-    }
-    for (const char *key : {"occasion", "reaction_to_last", "why"})
-        normalizeNote(value, key);
+    // 动作读不出时归一也没有用，由下面的 fromJson 报出原因
+    const std::string action =
+        value.contains("action") && value["action"].is_string() ? value["action"].get<std::string>() : "";
+    std::string hints; // 计划能用时才交出去，免得和作废的原因混在一起
+    normalizeMinorFields(value, action, hints);
     // occasion 必填：judge 给空（或缺）不收。存储层允许它为空，只因为下面的入库检查可能把它清掉
     if (!value.contains("occasion") ||
         (value["occasion"].is_string() && value["occasion"].get<std::string>().empty()))
@@ -304,13 +385,13 @@ std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const Sit
         if (plan->allowedTools.empty())
         {
             plan->toolPolicy = "none";
-            addHint(error, "allowed_tools_empty");
+            addHint(hints, "allowed_tools_empty");
         }
     }
     if (plan->replyTo && findCandidate(candidates, plan->replyTo) == nullptr)
     {
         plan->replyTo.reset();
-        addHint(error, "reply_to_unknown");
+        addHint(hints, "reply_to_unknown");
     }
     // 这三段都要入库：不能长期保存的只清掉那一段并提示，计划照常生效——常见名词、歌名也可能碰巧
     // 与原文相同，不因此把她退回基线
@@ -323,8 +404,9 @@ std::optional<BehaviorPlan> JudgePolicy::parse(const std::string &raw, const Sit
         if (problem.empty())
             continue;
         text->clear();
-        addHint(error, name + problem);
+        addHint(hints, name + problem);
     }
+    error = hints;
     return plan;
 }
 
