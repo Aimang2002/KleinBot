@@ -20,6 +20,7 @@
 #include "utils/ForgetGate.h"
 
 #include "GroupCardFixture.h"
+#include "GroupReflectionFixture.h"
 #include "LegacyKnowledgeSeed.h"
 
 #include <algorithm>
@@ -86,7 +87,7 @@ struct Harness
     bool workerAvailable = true;
     std::string answeredBy; // 实际回答的模型（按顺序换模型，ADR-037）；空 = 就是首选
     std::function<void()> duringCall; // 模型调用期间做什么（测试“正在回想”用；空 = 立即返回）
-    affect::ReflectionService service{store,
+    GroupReflectionService service{store,
                                       recorder,
                                       ledger,
                                       &groups,

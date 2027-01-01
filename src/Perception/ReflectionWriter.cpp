@@ -1,6 +1,7 @@
 #include "ReflectionWriter.h"
 
 #include "GroupLineFormat.h"
+#include "ReflectionScene.h"
 #include "../Affect/DecisionRecorder.h"
 #include "../Affect/DecisionStore.h"
 #include "../Affect/KnowledgeGuard.h"
@@ -115,11 +116,11 @@ ReflectionWriter::ReflectionWriter(const DecisionStore &store, DecisionRecorder 
 {
 }
 
-ReflectionOutput ReflectionWriter::write(std::uint64_t groupId, const std::string &raw,
-                                         const ReflectionMaterial &material, ReflectionReport &report)
+ReflectionOutput ReflectionWriter::write(const ReflectionScene &scene, const ReflectionPlace &place,
+                                         const std::string &raw, const ReflectionMaterial &material, ReflectionReport &report)
 {
     report.runId = utils::uniqueId("reflect");
-    const std::string head = "回想：群 " + std::to_string(groupId) + " ";
+    const std::string head = "回想：" + placeLabel(place) + " ";
     std::string error;
     std::optional<ReflectionOutput> output = parseReflection(raw, error);
     if (!output)
@@ -131,12 +132,12 @@ ReflectionOutput ReflectionWriter::write(std::uint64_t groupId, const std::strin
     ReflectionOutput unwritten;
     unwritten.readings = writeReadings(output->readings, material, head, report);
     dropExtraStyleAdds(output->changes, head, report);
-    if (!writeKnowledge(groupId, output->checks, output->changes, material, head, report))
+    if (!writeKnowledge(scene.knowledgeGroup(place.id), output->checks, output->changes, material, head, report))
     {
         unwritten.checks = output->checks;
         unwritten.changes = output->changes;
     }
-    unwritten.groupCard = writeGroupCard(groupId, output->groupCard, material, head, report);
+    unwritten.groupCard = writeCard(scene.cards(), place.id, output->groupCard, material, head, report);
     return unwritten;
 }
 
@@ -206,7 +207,7 @@ std::vector<KnowledgeChange> ReflectionWriter::checkChanges(const std::vector<Re
     return changes;
 }
 
-bool ReflectionWriter::writeKnowledge(std::uint64_t groupId, const std::vector<ReflectionCheck> &checks,
+bool ReflectionWriter::writeKnowledge(std::uint64_t knowledgeGroup, const std::vector<ReflectionCheck> &checks,
                                       const std::vector<KnowledgeChange> &authored,
                                       const ReflectionMaterial &material, const std::string &head,
                                       ReflectionReport &report)
@@ -228,7 +229,7 @@ bool ReflectionWriter::writeKnowledge(std::uint64_t groupId, const std::vector<R
 
     KnowledgeRunContext context;
     context.origin = "reflection";
-    context.groupId = groupId;
+    context.groupId = knowledgeGroup;
     context.presentUsers = material.presentUsers;
     context.material = material.sceneTexts;
     context.utterances = material.utterances;
@@ -245,19 +246,19 @@ bool ReflectionWriter::writeKnowledge(std::uint64_t groupId, const std::vector<R
     return result.ok;
 }
 
-// 群卡（ADR-036）：关于这个群的事实。没接群卡或长期记忆关着：模型给了也不写、不算挡掉
-std::vector<ReflectionGroupFact> ReflectionWriter::writeGroupCard(std::uint64_t groupId,
-                                                                  const std::vector<ReflectionGroupFact> &facts,
-                                                                  const ReflectionMaterial &material,
-                                                                  const std::string &head, ReflectionReport &report)
+// 群卡（ADR-036）：关于这个群的事实。没有卡片（这种场合没有，或没接）、长期记忆关着：模型给了也不写、不算挡掉
+std::vector<ReflectionGroupFact> ReflectionWriter::writeCard(GroupCards *cards, std::uint64_t cardId,
+                                                             const std::vector<ReflectionGroupFact> &facts,
+                                                             const ReflectionMaterial &material,
+                                                             const std::string &head, ReflectionReport &report)
 {
     std::vector<ReflectionGroupFact> unwritten;
-    if (groupCards == nullptr || !groupCards->enabled())
+    if (cards == nullptr || !cards->enabled())
         return unwritten;
     for (const ReflectionGroupFact &fact : facts)
     {
         std::string reason;
-        switch (writeCardItem(groupId, fact, material, reason))
+        switch (writeCardItem(*cards, cardId, fact, material, reason))
         {
         case CardWrite::Written:
             ++report.cardWritten;
@@ -277,7 +278,8 @@ std::vector<ReflectionGroupFact> ReflectionWriter::writeGroupCard(std::uint64_t 
 
 // 形状护栏在 GroupCards::write，这里多挡证据不够的说话形态、照抄与点名。
 // 不通过的整项不写，已有的值不动（不替它删词改写）
-ReflectionWriter::CardWrite ReflectionWriter::writeCardItem(std::uint64_t groupId, const ReflectionGroupFact &fact,
+ReflectionWriter::CardWrite ReflectionWriter::writeCardItem(GroupCards &cards, std::uint64_t cardId,
+                                                            const ReflectionGroupFact &fact,
                                                             const ReflectionMaterial &material, std::string &reason)
 {
     if (isSpeechShapeAttribute(fact.attribute) && !speechShapeHeard(fact.value, material.utterances, reason))
@@ -293,7 +295,7 @@ ReflectionWriter::CardWrite ReflectionWriter::writeCardItem(std::uint64_t groupI
         reason = "写了在场的人";
         return CardWrite::Rejected;
     }
-    const GroupCards::WriteResult written = groupCards->write(groupId, fact.attribute, fact.value);
+    const GroupCards::WriteResult written = cards.write(cardId, fact.attribute, fact.value);
     if (written.ok)
         return CardWrite::Written;
     reason = written.error;

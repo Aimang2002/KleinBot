@@ -2,12 +2,13 @@
 #define REFLECTION_WRITER_H
 
 /*
- * 回想的结果怎么落：模型的回答 → 读法记成反馈、检验与认识的增改进账本、关于这个群的事实进群卡。
+ * 回想的结果怎么落：模型的回答 → 读法记成反馈、检验与认识的增改进账本、关于这个场合的事实进它的卡片（群 = 群卡）。
  * 三件事各自独立，一件没写成不影响别的；实时回想与补学习积压走同一条路。
  *
  * 只负责写：什么时候写、写的时候有没有被忘掉、没写成的怎么存，归 ReflectionService 管。
  */
 #include "ReflectionMaterial.h"
+#include "ReflectionPlace.h"
 
 #include <cstdint>
 #include <optional>
@@ -21,6 +22,7 @@ namespace affect
 class DecisionRecorder;
 class DecisionStore;
 class KnowledgeLedger;
+class ReflectionScene;
 
 // 一次回想的结果（日志与工具回复用；没有正文）
 struct ReflectionReport
@@ -53,13 +55,10 @@ class ReflectionWriter
 public:
     ReflectionWriter(const DecisionStore &store, DecisionRecorder &recorder, KnowledgeLedger &ledger);
 
-    // 可空 = 没有群卡，模型给了也不写、不算挡掉；cards 须比本对象活得久
-    void setGroupCards(GroupCards *cards) { groupCards = cards; }
-
-    // raw 是模型的回答，或上次没写进去的那部分。计数写进 report；
+    // scene 是 place 那种场合。raw 是模型的回答，或上次没写进去的那部分。计数写进 report；
     // 返回没写进库的那部分（空 = 都写成了；被护栏挡掉的不算）
-    ReflectionOutput write(std::uint64_t groupId, const std::string &raw, const ReflectionMaterial &material,
-                           ReflectionReport &report);
+    ReflectionOutput write(const ReflectionScene &scene, const ReflectionPlace &place, const std::string &raw,
+                           const ReflectionMaterial &material, ReflectionReport &report);
 
 private:
     enum class CardWrite
@@ -73,23 +72,23 @@ private:
                                                  const ReflectionMaterial &material, const std::string &head,
                                                  ReflectionReport &report);
     // 检验与增改在账本的同一个事务里，要么都成、要么都没成：返回成了没有
-    bool writeKnowledge(std::uint64_t groupId, const std::vector<ReflectionCheck> &checks,
+    // knowledgeGroup 见 ReflectionScene
+    bool writeKnowledge(std::uint64_t knowledgeGroup, const std::vector<ReflectionCheck> &checks,
                         const std::vector<KnowledgeChange> &authored, const ReflectionMaterial &material,
                         const std::string &head, ReflectionReport &report);
     std::vector<KnowledgeChange> checkChanges(const std::vector<ReflectionCheck> &checks,
                                               const ReflectionMaterial &material, const std::string &head,
                                               ReflectionReport &report) const;
-    std::vector<ReflectionGroupFact> writeGroupCard(std::uint64_t groupId,
-                                                    const std::vector<ReflectionGroupFact> &facts,
-                                                    const ReflectionMaterial &material, const std::string &head,
-                                                    ReflectionReport &report);
-    CardWrite writeCardItem(std::uint64_t groupId, const ReflectionGroupFact &fact,
+    std::vector<ReflectionGroupFact> writeCard(GroupCards *cards, std::uint64_t cardId,
+                                               const std::vector<ReflectionGroupFact> &facts,
+                                               const ReflectionMaterial &material, const std::string &head,
+                                               ReflectionReport &report);
+    CardWrite writeCardItem(GroupCards &cards, std::uint64_t cardId, const ReflectionGroupFact &fact,
                             const ReflectionMaterial &material, std::string &reason);
 
     const DecisionStore &store;
     DecisionRecorder &recorder;
     KnowledgeLedger &ledger;
-    GroupCards *groupCards = nullptr;
 };
 } // namespace affect
 

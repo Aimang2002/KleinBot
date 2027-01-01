@@ -415,8 +415,9 @@ flowchart TB
 | `ModelUsageStore`（模型用量） | `main` 栈对象，紧接在 `Dock` 之前 | `Dock` 经端口持指针，面板线程持指针（读），`pollingThread` 持引用（清理明细），`ModelUsageAction` 持指针（读） | 晚于 `Dock`、面板线程与定时线程 |
 | `MemoryService` | `main` 栈对象 | ChatService、USS、Recall tool 使用 | 消息线程完成后再 shutdown |
 | `PersonCards`（人物卡，ADR-032） | `main` 栈对象，紧随 `MemoryService` | `Message`、`EngagementService` 持指针，`UpdatePersonCardAction` 持引用 | 先于工具注册表构造、后于它析构 |
-| `GroupCards`（群卡，ADR-036） | `main` 栈对象，紧随 `PersonCards` | `Message`、`EngagementService`、`ReflectionService` 持指针；写群卡工具与 `ForgetGuidanceAction` 的删除回调是捕获它引用的 lambda | 先于工具注册表构造、后于它析构 |
+| `GroupCards`（群卡，ADR-036） | `main` 栈对象，紧随 `PersonCards` | `Message`、`EngagementService`、`GroupReflectionScene` 持指针；写群卡工具与 `ForgetGuidanceAction` 的删除回调是捕获它引用的 lambda | 先于工具注册表构造、后于它析构 |
 | `KnowledgeLedger`（认识账本，ADR-028） | `main` 栈对象，先于工具注册表构造 | 账本三工具与 `ReflectionService` 持引用，`Message`、`EngagementService` 持指针（取用） | 晚于所有使用者析构 |
+| `GroupReflectionScene`（群的经历从哪来） | `main` 栈对象，紧挨在 `ReflectionService` 之前 | `ReflectionService` 持指针 | 晚于 `ReflectionService` 析构 |
 | `ReflectionService`（回想，ADR-030） | `main` 栈对象，构造在决策库、记录器、账本、群内容库之后 | `pollingThread` 调 `pump`，`ReflectAction` 与 `ConsolidateAction` 经 `bind` 持指针 | 先于它依赖的对象析构；线程在 `resourceCleanup` 里先于 `pollingThread` 收（§4.3） |
 | `ToolRegistry` | `main` 栈对象 | ChatService 持只读引用 | ChatService 存活期间不可析构 |
 | `Action` 实例 | `main` 栈对象 | Command 与 ActionTool 持引用 | Command、Tool 和 Message 析构前不可析构 |
@@ -843,7 +844,7 @@ notice/request 事件不进入 `Message::classify`：`InboundHandler` 按 `post_
 - **事实卡**（ADR-026）：部署者写的事实是稳定文本，进 system；日期、时刻每分钟都变，放在 user 侧末尾。
 - **取用**（ADR-029）：每轮从账本挑几条认识，教导优先，按强度截断、按编号输出，强度变化不会改动留下的文字。说话方式（ADR-044）另看现场有没有人在用，不按固定比例带。
 - **群卡、在场的人、她的认识**三段顺序固定，都在 user 侧，绝不进 system；判定器拿到同样三段（ADR-032、ADR-036）。
-- **回想**（ADR-030、ADR-033、ADR-040）：她隔一阵把最近的开口、沉默、离场想一遍，写下读法，检验当时用着的认识，增改认识与群卡。怎么写由她定，代码只核对编号、长度、照抄、长数字、昵称与多人证据；部署者的教导改不了。它有自己的工作线程，不占定时线程与群聊的执行。
+- **回想**（ADR-030、ADR-033、ADR-040）：她隔一阵把最近的开口、沉默、离场想一遍，一次看一个场合（现在只有群），写下读法，检验当时用着的认识，增改认识与群卡。怎么写由她定，代码只核对编号、长度、照抄、长数字、昵称与多人证据；部署者的教导改不了。它有自己的工作线程，不占定时线程与群聊的执行。
 - **整理**（ADR-041）：只由部署者在私聊里触发，先出方案、看过再执行，最近一次可以撤回。
 
 **连续上下文（ADR-056，默认关）。** 打开后会话轮不再每轮重拼材料，而是在上一轮的请求后面接一段，前缀缓存才接得上；写过的资料每轮核对，有一条不成立就重开。`affect.enforce` 生效的轮次仍走原来的拼法。

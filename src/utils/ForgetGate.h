@@ -16,7 +16,9 @@
 #include <mutex>
 #include <utility>
 
-class ForgetGate
+// Owner 要能比较先后；属主就是一个号码时用下面的 ForgetGate
+template <typename Owner>
+class ForgetGateOf
 {
 public:
     using Mark = std::uint64_t;
@@ -29,7 +31,7 @@ public:
 
     // mark 之后 owner 没被忘掉才执行 write；返回执行了没有
     template <typename Write>
-    bool writeUnlessForgotten(std::uint64_t owner, Mark mark, Write &&write)
+    bool writeUnlessForgotten(const Owner &owner, Mark mark, Write &&write)
     {
         std::lock_guard<std::mutex> lock(mutex);
         const auto last = lastForget.find(owner);
@@ -41,7 +43,7 @@ public:
 
     // 作废 owner 此前的全部 mark，再执行 clear；返回 clear 的结果。clear 没删成时作废照样算数
     template <typename Clear>
-    auto forget(std::uint64_t owner, Clear &&clear)
+    auto forget(const Owner &owner, Clear &&clear)
     {
         std::lock_guard<std::mutex> lock(mutex);
         lastForget[owner] = ++forgets;
@@ -51,7 +53,9 @@ public:
 private:
     mutable std::mutex mutex;
     std::uint64_t forgets = 0;                          // 至今忘掉过几次
-    std::map<std::uint64_t, std::uint64_t> lastForget; // 属主 → 最近一次忘掉是第几次
+    std::map<Owner, std::uint64_t> lastForget; // 属主 → 最近一次忘掉是第几次
 };
+
+using ForgetGate = ForgetGateOf<std::uint64_t>;
 
 #endif // FORGET_GATE_H

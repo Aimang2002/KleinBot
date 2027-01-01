@@ -25,11 +25,9 @@
 #include <string>
 #include <vector>
 
-class GroupContextStore;
-
 namespace affect
 {
-class DecisionStore;
+class ReflectionScene;
 struct ConsolidationInput;
 
 // 出方案或执行方案的结果（ADR-041；日志、工具回复与测试用，没有正文）
@@ -75,7 +73,8 @@ public:
     // 方案放这么久没执行就作废：账本可能早就变了
     static constexpr std::int64_t kProposalTtlSeconds = 24 * 3600;
 
-    Consolidator(const DecisionStore &store, KnowledgeLedger &ledger, const GroupContextStore *groups,
+    // scenes 里的场合须比本对象活得久
+    Consolidator(KnowledgeLedger &ledger, std::vector<const ReflectionScene *> scenes,
                  const Live<AffectOptions> &affectOptions, LearningTargetResolver resolver,
                  std::function<std::int64_t()> clock);
 
@@ -111,11 +110,10 @@ private:
     // 执行成了：数出写成了几条、放下了几条
     void countApplied(const std::vector<KnowledgeChange> &changes, const KnowledgeRunResult &result,
                       ConsolidationReport &report) const;
-    std::vector<std::string> bufferNicknames() const; // 各个有过决策的群的缓冲里出现过的昵称（挡正文写人）
+    std::vector<std::string> sceneNicknames() const; // 各处还留着的聊天记录里出现过的昵称（挡正文写人）
 
-    const DecisionStore &store;
     KnowledgeLedger &ledger;
-    const GroupContextStore *const groups;
+    const std::vector<const ReflectionScene *> scenes;
     const Live<AffectOptions> &affectOptions;
     const LearningTargetResolver resolver;
     const std::function<std::int64_t()> clock;

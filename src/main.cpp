@@ -53,6 +53,7 @@
 #include "Reminder/ReminderService.h"
 #include "Perception/PerceptionChannel.h"
 #include "Perception/GroupContextStore.h"
+#include "Perception/GroupReflectionScene.h"
 #include "Perception/ReflectionService.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/EngagementService.h"
@@ -955,15 +956,18 @@ int main(int argc, char **argv)
 	// 每个模型各等 120 秒；每次回想开头按当前配置解析一次。人格与事实与判定器同一来源。
 	// 构造在决策库、记录器、账本、群内容库之后，先于它们析构；线程在 pollingThread 之前起、
 	// resourceCleanup 里先于 pollingThread 收
+	affect::GroupReflectionScene groupReflectionScene(decisionStore, groupContextStore.get());
+	groupReflectionScene.setGroupCards(&groupCards);
 	affect::ReflectionService reflectionService(
-		decisionStore, decisionRecorder, knowledgeLedger, groupContextStore.get(), liveSettings.affect,
+		decisionStore, decisionRecorder, knowledgeLedger, {&groupReflectionScene}, liveSettings.affect,
 		liveSettings.bot,
-		[&liveSettings, &chatService, &backgroundModels](std::uint64_t groupId) -> affect::ReflectionService::Target
+		[&liveSettings, &chatService, &backgroundModels](
+			const std::optional<affect::ReflectionPlace> &place) -> affect::ReflectionService::Target
 		{
 			EndpointChain chain = backgroundModels();
 			std::string primary = chain.empty() ? liveSettings.chat.get()->defaultModel : chain.front().modelLabel;
 			return {[&chatService, chain = std::move(chain),
-					 conversationId = conversationIdOf(ConversationKind::Multi, groupId)](
+					 conversationId = place ? conversationIdOf(place->kind, place->id) : std::string()](
 						const std::string &systemPrompt, const std::string &userPrompt, const std::string &purpose)
 					{
 						const ChatService::OnceAnswer answer = chatService.buildOnceInOrder(
@@ -975,13 +979,12 @@ int main(int argc, char **argv)
 		});
 	reflectionService.setSoulSource([&deployerSoul]() { return deployerSoul.read(); });
 	reflectionService.setFactsSource([&deployerFacts]() { return deployerFacts.read(); });
-	reflectionService.setGroupCards(&groupCards);
 	reflectionService.setBacklog(&learningBacklog);
 	reflectAction.bind(&reflectionService);
 	consolidateAction.bind(&reflectionService);
 	forgetGuidanceAction.setGroupEraser([&reflectionService, &groupContinuity](std::uint64_t groupId)
 		{
-			const affect::GroupForgetResult result = reflectionService.forgetGroup(groupId);
+			const affect::GroupForgetResult result = reflectionService.forget({ConversationKind::Multi, groupId});
 			if (groupContinuity != nullptr)
 				groupContinuity->forgetGroup(groupId);
 			return result;

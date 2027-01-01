@@ -1,8 +1,8 @@
 #include "Consolidator.h"
 
 #include "GroupContextStore.h"
+#include "ReflectionScene.h"
 #include "../Affect/Consolidation.h"
-#include "../Affect/DecisionStore.h"
 #include "../Affect/KnowledgeGuard.h"
 #include "../Affect/Reflection.h"
 #include "../Log/Log.h"
@@ -93,20 +93,20 @@ private:
 };
 } // namespace
 
-Consolidator::Consolidator(const DecisionStore &store, KnowledgeLedger &ledger, const GroupContextStore *groups,
+Consolidator::Consolidator(KnowledgeLedger &ledger, std::vector<const ReflectionScene *> scenes,
                            const Live<AffectOptions> &affectOptions, LearningTargetResolver resolver,
                            std::function<std::int64_t()> clock)
-    : store(store), ledger(ledger), groups(groups), affectOptions(affectOptions), resolver(std::move(resolver)),
+    : ledger(ledger), scenes(std::move(scenes)), affectOptions(affectOptions), resolver(std::move(resolver)),
       clock(std::move(clock))
 {
 }
 
-std::vector<std::string> Consolidator::bufferNicknames() const
+std::vector<std::string> Consolidator::sceneNicknames() const
 {
     std::set<std::string> nicknames;
-    if (groups != nullptr)
-        for (const std::uint64_t groupId : store.decisionGroups())
-            for (const GroupMessageRecord &record : groups->snapshot(groupId))
+    for (const ReflectionScene *scene : scenes)
+        for (const std::uint64_t id : scene->places())
+            for (const GroupMessageRecord &record : scene->lines(id))
                 if (!record.isSelf && !record.nickname.empty())
                     nicknames.insert(record.nickname);
     return std::vector<std::string>(nicknames.begin(), nicknames.end());
@@ -157,7 +157,7 @@ std::optional<Consolidator::Proposal> Consolidator::draft(const std::string &sou
         report.skipped = "没有可整理的条目";
         return std::nullopt;
     }
-    const LearningTarget target = resolver ? resolver(0) : LearningTarget{};
+    const LearningTarget target = resolver ? resolver(std::nullopt) : LearningTarget{};
     report.modelLabel = target.modelLabel;
     if (!target.worker)
     {
@@ -185,7 +185,7 @@ std::optional<Consolidator::Proposal> Consolidator::draft(const std::string &sou
         return std::nullopt;
     }
 
-    ProposalBuilder builder(input.entries, bufferNicknames());
+    ProposalBuilder builder(input.entries, sceneNicknames());
     for (const ConsolidationMerge &merge : output->merges)
         builder.add(merge);
     for (const ConsolidationRetire &retire : output->retires)
@@ -279,7 +279,7 @@ ConsolidationReport Consolidator::apply(std::int64_t messageId)
     context.origin = "consolidation";
     context.runId = report.runId;
     context.note = {{"by", "consolidation"}, {"model", approved->modelLabel}, {"message_id", messageId}};
-    context.presentNicknames = bufferNicknames();
+    context.presentNicknames = sceneNicknames();
     const KnowledgeRunResult result = ledger.apply(approved->changes, context);
     if (!result.ok)
     {

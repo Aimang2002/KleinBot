@@ -12,6 +12,7 @@
 #include "utils/LocalDate.h"
 
 #include "GroupCardFixture.h"
+#include "GroupReflectionFixture.h"
 
 #include <algorithm>
 #include <chrono>
@@ -119,7 +120,7 @@ struct Process
     GroupContextStore groups;
     LearningBacklog backlog;
     GroupCardFixture cards;
-    affect::ReflectionService service;
+    GroupReflectionService service;
 };
 
 struct LearningHarness

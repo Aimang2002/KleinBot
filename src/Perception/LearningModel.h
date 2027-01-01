@@ -5,8 +5,10 @@
  * 后台学习怎么调模型：回想与整理共用。调用目标由组合根按当前配置解析（ADR-037），这里只管调一次、
  * 记下谁答的与用了多久；没成不抛异常，text 是空的。
  */
-#include <cstdint>
+#include "ReflectionPlace.h"
+
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace affect
@@ -30,8 +32,8 @@ struct LearningTarget
 };
 
 // 每次调用前取一次：按当前配置（memory.model → chat.default_model → models.worker、注册表）
-// 解析调用目标。groupId 是这次处理的群，只用来给用量统计标明会话；整理不挂群，是 0
-using LearningTargetResolver = std::function<LearningTarget(std::uint64_t groupId)>;
+// 解析调用目标。place 是这次处理的场合，只用来给用量统计标明会话；整理不属于哪一处，是空的
+using LearningTargetResolver = std::function<LearningTarget(const std::optional<ReflectionPlace> &place)>;
 
 struct LearningCall
 {
