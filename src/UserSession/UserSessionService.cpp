@@ -270,6 +270,21 @@ std::optional<time_t> UserSessionService::lastMessageTime(uint64_t user_id, cons
     return this->store.lastTimestamp(user_id, origin);
 }
 
+std::optional<time_t> UserSessionService::contextStartTime(uint64_t user_id)
+{
+    std::lock_guard<std::mutex> locker(this->mutex_message);
+    this->ensureUserExistsUnlock(user_id);
+    const Person &person = this->user_messages->find(user_id)->second;
+    const std::vector<TimestampedMessage> &history = person.user_chatHistory;
+    if (person.history_unread || history.empty())
+        return std::nullopt;
+    // 时间不保证递增，不能只看第一条
+    return std::min_element(history.begin(), history.end(),
+                            [](const TimestampedMessage &a, const TimestampedMessage &b)
+                            { return a.timestamp < b.timestamp; })
+        ->timestamp;
+}
+
 std::optional<ChatCallBundle> UserSessionService::buildChatRequest(const RequestSources &sources,
                                                                    bool trimWindow,
                                                                    bool serviceContract)

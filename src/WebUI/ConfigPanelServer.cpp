@@ -1,5 +1,6 @@
 #include "ConfigPanelServer.h"
 #include "ModelCatalog.h"
+#include "../Action/ChatUsage.h"
 #include "../Bootstrap/ConfigRules.h"
 #include "../Configuration/ConfigLoader.h"
 #include "../Configuration/ConfigWriter.h"
@@ -12,7 +13,6 @@
 #include "../Network/TransportConfig.h"
 #include "../Perception/GroupListService.h"
 #include "../Persistence/ModelUsageStore.h"
-#include "../Port/UsageLabels.h"
 #include "../UserSession/DefaultPersona.h"
 #include "../Version/VersionInfo.h"
 #include "../utils/Encoding.h"
@@ -442,23 +442,18 @@ std::optional<int> usageDaysOf(const httplib::Request &request)
     return days;
 }
 
-// daysAgo 天前的日期，0 是今天。从今天正午往回数，夏令时那天差一小时也不会数错日期
-std::string dateBefore(std::time_t now, int daysAgo)
-{
-    constexpr std::time_t kDaySeconds = 24 * 3600;
-    const std::time_t noon = localDayStart(now) + kDaySeconds / 2;
-    return localDateIsoOf(noon - daysAgo * kDaySeconds);
-}
-
 json usageTokens(const ModelUsageTotal &total)
 {
     return {{"input_tokens", total.input_tokens}, {"cached_input_tokens", total.cached_input_tokens}};
 }
 
-std::map<std::string, ModelUsageTotal> usageByDate(const std::vector<ModelUsageTotal> &totals)
+// 没读出来的当作没有记录，日志里有原因
+std::map<std::string, ModelUsageTotal> usageByDate(const std::optional<std::vector<ModelUsageTotal>> &totals)
 {
     std::map<std::string, ModelUsageTotal> byDate;
-    for (const ModelUsageTotal &total : totals)
+    if (!totals)
+        return byDate;
+    for (const ModelUsageTotal &total : *totals)
         byDate[total.name] = total;
     return byDate;
 }
@@ -673,21 +668,20 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
             return;
         }
         const std::time_t now = std::time(nullptr);
-        const std::string firstDate = dateBefore(now, *days - 1);
-        const std::string lastDate = dateBefore(now, 0);
-        auto privateChat = usageByDate(usage->totalsByDate(firstDate, lastDate, privateChatUsageLabels()));
-        auto groupChat = usageByDate(usage->totalsByDate(firstDate, lastDate, groupChatUsageLabels()));
+        const RecentChatUsage recent = recentChatUsage(*usage, now, *days);
+        auto privateChat = usageByDate(recent.privateChat);
+        auto groupChat = usageByDate(recent.groupChat);
 
         json daily = json::array();
         for (int daysAgo = *days - 1; daysAgo >= 0; --daysAgo)
         {
             // 没有记录的日子在这里取到的是全 0 的一份，页面不用自己找缺了哪天
-            const std::string date = dateBefore(now, daysAgo);
+            const std::string date = localDateBefore(now, daysAgo);
             daily.push_back({{"date", date},
                              {"private", usageTokens(privateChat[date])},
                              {"group", usageTokens(groupChat[date])}});
         }
-        const json body = {{"first_date", firstDate}, {"last_date", lastDate}, {"days", daily}};
+        const json body = {{"first_date", recent.firstDate}, {"last_date", recent.lastDate}, {"days", daily}};
         response.set_content(body.dump(), "application/json");
     });
 

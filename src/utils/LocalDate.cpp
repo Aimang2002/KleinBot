@@ -48,6 +48,14 @@ std::string localDateIsoOf(std::time_t value)
     return formatIsoDate(localTimeOf(value));
 }
 
+std::string localDateBefore(std::time_t now, int daysAgo)
+{
+    // 从正午往回数，夏令时那天差一小时也不会数错日期
+    constexpr std::time_t kDaySeconds = 24 * 3600;
+    const std::time_t noon = localDayStart(now) + kDaySeconds / 2;
+    return localDateIsoOf(noon - daysAgo * kDaySeconds);
+}
+
 std::string currentLocalDateIso()
 {
     const std::time_t now = std::chrono::system_clock::to_time_t(

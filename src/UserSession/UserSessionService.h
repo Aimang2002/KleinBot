@@ -107,6 +107,9 @@ public:
     std::string getContextDigest(uint64_t user_id);
     // 这个人在某个会话里最近一行是什么时候说的；没有这样的行、或没给会话标识时为空
     std::optional<time_t> lastMessageTime(uint64_t user_id, const std::string &origin);
+    // 现在这段上下文里最早那句话的时间，重置之后从新的第一句算。
+    // 一句都没有、或启动时之前的对话没读出来（不知道从哪开始）时为空
+    std::optional<time_t> contextStartTime(uint64_t user_id);
 
 private:
     std::mutex mutex_message;

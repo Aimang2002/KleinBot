@@ -110,15 +110,15 @@ void ModelUsageStore::report(const ModelUsage &usage)
     });
 }
 
-std::vector<ModelUsageTotal> ModelUsageStore::totalsByDate(const std::string &firstDate,
-                                                           const std::string &lastDate,
-                                                           const std::vector<std::string> &labels)
+std::optional<std::vector<ModelUsageTotal>> ModelUsageStore::totalsByDate(const std::string &firstDate,
+                                                                          const std::string &lastDate,
+                                                                          const std::vector<std::string> &labels)
 {
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
-        return {};
+        return std::nullopt;
     std::vector<ModelUsageTotal> totals;
-    readWhole("按天读模型用量", [&]
+    const bool read = readWhole("按天读模型用量", [&]
     {
         SqliteStatement rows(db, totalsByDateSql(labels.size()));
         rows.bind(firstDate, lastDate);
@@ -126,25 +126,30 @@ std::vector<ModelUsageTotal> ModelUsageStore::totalsByDate(const std::string &fi
             rows.bind(label);
         totals = readTotals(rows);
     });
+    if (!read)
+        return std::nullopt;
     return totals;
 }
 
-std::vector<ModelUsageTotal> ModelUsageStore::conversationTotals(const std::string &conversationId,
-                                                                 std::int64_t from, std::int64_t until)
+std::optional<std::vector<ModelUsageTotal>> ModelUsageStore::conversationTotals(const std::string &conversationId,
+                                                                                std::int64_t from,
+                                                                                std::int64_t until)
 {
     // 标识为空的是“不属于哪个会话”的调用，不能被当成一个会话查出来
     if (conversationId.empty())
-        return {};
+        return std::vector<ModelUsageTotal>{};
     std::lock_guard<std::mutex> lock(dbMutex);
     if (db == nullptr)
-        return {};
+        return std::nullopt;
     std::vector<ModelUsageTotal> totals;
-    readWhole("按会话读模型用量", [&]
+    const bool read = readWhole("按会话读模型用量", [&]
     {
         SqliteStatement rows(db, kConversationTotals);
         rows.bind(conversationId, from, until);
         totals = readTotals(rows);
     });
+    if (!read)
+        return std::nullopt;
     return totals;
 }
 

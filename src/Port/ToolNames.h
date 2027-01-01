@@ -28,6 +28,8 @@ inline constexpr const char *KleinReadPersonCardToolName = "read_person_card";
 // 写群卡（ADR-036）：只在群里提供
 inline constexpr const char *KleinUpdateGroupCardToolName = "update_group_card";
 inline constexpr const char *KleinAdminControlToolName = "admin_control";
+// 查模型用量：只在管理员私聊里提供
+inline constexpr const char *KleinQueryModelUsageToolName = "query_model_usage";
 
 // 离场（ADR-024）：两条群发言路径共用的同一个动作——话题会话轮的定案动词与被 @ 回复时的
 // 群聊工具同名同义。参数 step_back=true 表示被请走、暂时退开（之后一段时间不主动接话）

@@ -14,6 +14,9 @@ std::string currentLocalDateIso();
 // 某时刻的本地日期（YYYY-MM-DD）：对照分组按它算（ADR-042）
 std::string localDateIsoOf(std::time_t value);
 
+// now 那天往前数 daysAgo 天的本地日期（YYYY-MM-DD），0 就是那一天
+std::string localDateBefore(std::time_t now, int daysAgo);
+
 // 运行机器的本地小时（0–23）：决策层情境卡的时段字段
 int currentLocalHour();
 

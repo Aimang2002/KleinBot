@@ -66,6 +66,7 @@ add_executable(kleinbot_tests
     NonTextLabelsTests.cpp
     ModelReadinessTests.cpp
     ModelRegistryTests.cpp
+    ModelUsageActionTests.cpp
     ModelUsageTests.cpp
     MultimodalRoutingTests.cpp
     NetworkAuthTests.cpp

@@ -4,6 +4,7 @@
 
 using json = nlohmann::json;
 
+#include "Action/ModelUsageAction.h"
 #include "Bootstrap/ConfigReloader.h"
 #include "Bootstrap/ConfigRules.h"
 #include "Bootstrap/ConfigSnapshotStore.h"
@@ -14,8 +15,10 @@ using json = nlohmann::json;
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupListService.h"
 #include "Protocol/OneBot/OneBotJoinedGroups.h"
+#include "Persistence/ConversationStore.h"
 #include "Persistence/ModelUsageStore.h"
 #include "UserSession/DefaultPersona.h"
+#include "UserSession/UserSessionService.h"
 #include "WebUI/ConfigPanelServer.h"
 #include "Version/VersionInfo.h"
 #include "utils/LocalDate.h"
@@ -37,6 +40,8 @@ using json = nlohmann::json;
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #include <stdlib.h>
@@ -1918,6 +1923,48 @@ TEST_F(PanelUsageTest, EveryDayInRangeHasARowInOrder)
     ASSERT_EQ(result->status, 200);
     EXPECT_EQ(json::parse(result->body)["days"],
               json::array({day(2, 0, 0, 7, 7), day(1, 0, 0, 0, 0), day(0, 100, 40, 0, 0)}));
+}
+
+// 她在私聊里报的合计（query_model_usage）与这一页的数是同一个
+TEST_F(PanelUsageTest, TheToolReportsTheSameTotalsAsThePage)
+{
+    const std::vector<std::string> labels{"私聊回复", "私聊回复后续", "群聊回复", "话题会话", "话题会话后续", "判定器"};
+    for (int daysAgo = 0; daysAgo <= 31; ++daysAgo)
+    {
+        now = today - daysAgo * kDay;
+        for (std::size_t index = 0; index < labels.size(); ++index)
+            record(labels[index], 1000 + 37 * daysAgo + static_cast<int>(index), 300 + 11 * daysAgo);
+    }
+
+    ConversationStore conversations((dir / "conversation.db").string());
+    UserSessionService session(*registry, conversations, live->bot, live->chat, *persona);
+    ModelUsageAction action(session, usage.get(), [this] { return today; });
+    const std::vector<std::pair<int, std::string>> ranges{{1, "today"}, {7, "last_7_days"}, {30, "last_30_days"}};
+    for (const auto &[days, range] : ranges)
+    {
+        const auto page = get("/api/usage?days=" + std::to_string(days));
+        ASSERT_TRUE(page);
+        ASSERT_EQ(page->status, 200);
+        const std::string told = action.execute({{"range", range}}, {}).content;
+        const std::vector<std::pair<std::string, std::string>> parts{{"private", "私聊合计"}, {"group", "群聊合计"}};
+        for (const auto &[key, name] : parts)
+        {
+            std::int64_t input = 0;
+            std::int64_t cached = 0;
+            const json body = json::parse(page->body);
+            for (const json &oneDay : body["days"])
+            {
+                input += oneDay[key]["input_tokens"].get<std::int64_t>();
+                cached += oneDay[key]["cached_input_tokens"].get<std::int64_t>();
+            }
+            const std::size_t at = told.find(name);
+            ASSERT_NE(at, std::string::npos) << told;
+            const std::string line = told.substr(at, told.find('\n', at) - at);
+            EXPECT_NE(line.find("输入 " + std::to_string(input) + " token，其中命中缓存 " + std::to_string(cached) + " token"),
+                      std::string::npos)
+                << range << "：" << line;
+        }
+    }
 }
 
 TEST_F(PanelUsageTest, RequiresTheSameTokenAsOtherEndpoints)

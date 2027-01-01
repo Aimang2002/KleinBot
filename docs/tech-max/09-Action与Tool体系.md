@@ -16,7 +16,7 @@ flowchart TB
         DT[直接 Tool<br/>GetTime/图片三件套/召回]
     end
     subgraph 业务层
-        A1[Action<br/>get_current_model / admin / search / fetch / 提醒×3 / 账本×3 / reflect_now / tidy_guidance / update_person_card]
+        A1[Action<br/>get_current_model / admin / search / fetch / 提醒×3 / 账本×3 / reflect_now / tidy_guidance / update_person_card / query_model_usage]
     end
     CMD --> C1 --> A1
     LLM --> AT --> A1
@@ -77,9 +77,9 @@ inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.e
 
 `ToolContext{user_id, user_message_id, user_text}`：调用期数据走参数而非构造注入——工具实例是全用户共享的。
 
-**适用场合（ADR-024，2026-11-16）**：`ToolContext.h` 定义 `enum class ToolVenue` 与 `venueOf`（`shared_scope_id` 非 0 即群聊，与 ADR-019 同一判据）；`Tool` 新增虚函数 `offeredIn(ToolVenue)`（默认真，与 `available()` 正交：`available` 看配置开关，场合看这次对话发生在哪），`ToolRegistry::namesIn(venue)` 给出当前可用且适用于该场合的名字。`ChatService::reply` 按 `venueOf(sharedScopeId, user_id, managerId)` 取工具表，`ChatService::toolNames()` 改为 `toolNamesIn(ToolVenue)`。`leave_topic` 覆写为只在群聊开放；`update_group_card`（ADR-036，§6.18）同样只在群聊开放。经历层 E2（ADR-028）起场合有三种：`ToolVenue { Private, Group, ManagerPrivate }`，群聊之外、对方是 `bot.manager_id` 时 `venueOf` 给 `ManagerPrivate`；`Action` 新增虚函数 `managerPrivateOnly()`（默认假），`ActionTool::offeredIn` 对它为真的 Action 只在 `ManagerPrivate` 开放（认识账本三工具、`reflect_now` 与 `tidy_guidance`，§6.15、§6.16）。
+**适用场合（ADR-024，2026-11-16）**：`ToolContext.h` 定义 `enum class ToolVenue` 与 `venueOf`（`shared_scope_id` 非 0 即群聊，与 ADR-019 同一判据）；`Tool` 新增虚函数 `offeredIn(ToolVenue)`（默认真，与 `available()` 正交：`available` 看配置开关，场合看这次对话发生在哪），`ToolRegistry::namesIn(venue)` 给出当前可用且适用于该场合的名字。`ChatService::reply` 按 `venueOf(sharedScopeId, user_id, managerId)` 取工具表，`ChatService::toolNames()` 改为 `toolNamesIn(ToolVenue)`。`leave_topic` 覆写为只在群聊开放；`update_group_card`（ADR-036，§6.18）同样只在群聊开放。经历层 E2（ADR-028）起场合有三种：`ToolVenue { Private, Group, ManagerPrivate }`，群聊之外、对方是 `bot.manager_id` 时 `venueOf` 给 `ManagerPrivate`；`Action` 新增虚函数 `managerPrivateOnly()`（默认假），`ActionTool::offeredIn` 对它为真的 Action 只在 `ManagerPrivate` 开放（认识账本三工具、`reflect_now`、`tidy_guidance` 与 `query_model_usage`，§6.15、§6.16、§6.20）。
 
-**工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`tidy_guidance`、`update_person_card`、`update_group_card` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
+**工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`tidy_guidance`、`update_person_card`、`update_group_card`、`query_model_usage` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
 
 **查到的留不留（ADR-056）**：`Tool::lookedUp(args)` 返回一句“这次查的是什么”（如“上网搜了‘X’”），默认空串 = 不留。给了的，工具循环把这句话和回灌的结果放进 `ToolLoopResult::lookups`，群聊的连续上下文打开时，话题会话轮与群里被 @ 的回复把它留到以后几轮；私聊不用。被 @ 的那一轮只要有一个结果的 `ToolResult::personal` 为真，或召回到不是群里说的话，就一样都不留。只有 `inspect_image`、`klein_web_search`、`klein_web_fetch` 给。结果里可能有别人不能知道的，就不要给。
 
@@ -271,6 +271,19 @@ ToolResult{
 - 返回：“这张卡片上你记下的：”，之后每条一行：称呼写 `[在哪记的] 对方希望你叫：…`，备注写 `第几条. [在哪记的] 备注`。第几条是它在卡上的原编号，也就是 `update_person_card` 的 `index`。什么都没有时回“这张卡片上没有你记下的内容。”。看到了就把这个人记进 `ToolResult::recalled.personCards`（ADR-039）。`terminal=false`。
 - 没有使用规则：要不要看由她定。
 
+### 6.20 ModelUsageAction `query_model_usage`（#62）
+
+`src/Action/ModelUsageAction.h/.cpp`，名字常量 `KleinQueryModelUsageToolName`。部署者在自己的私聊里问用了多少 token、缓存命中率多少时用。参数只有可选的 `range` ∈ `today` / `last_7_days` / `last_30_days`，都含今天，不填 = `today`；别的值回“错误：range 只能是……”。
+
+- 开放：只在管理员私聊（`managerPrivateOnly`），`requires_admin` 也为真。组合根没给统计库时 `available()` 为假；给了但库打不开时仍然开放，结果里说读不出来。没有使用规则。
+- 看得到什么由代码定：当前会话取 `ActionContext::conversation_id`，参数里没有会话标识和号码，多写的不看。
+- 当前这段私聊：从 `UserSessionService::contextStartTime`（[卷12 §7](12-用户会话与上下文.md#7-其余方法一览)）到现在，`range` 不影响它。起点早于明细的保留期（`ModelUsageStore::kCallKeepSeconds`）时只算保留期内的，并在结果里写明。起点不知道时说没法统计。
+- 全部会话：`range` 内私聊、群聊各自的合计，由 `src/Action/ChatUsage` 的 `recentChatUsage` 算，面板的“缓存命中率”页也用它，所以两边的数一致。
+- 只算 `Port/UsageLabels.h` 里对话的标签，不算后台工作，结果末尾写明这一点。
+- 每部分给请求次数、输入 token、其中命中缓存的、输出 token、命中率（命中 / 输入）。没有记录写“没有记录”，没读出来写“读不出来”；有请求但没有输入量（调用失败、供应商没给用量）时命中率写“没有记录”，不写 0%。
+- 用量在每次模型请求结束时才记：决定调用它的那次请求已经算在内，之后写回答的那次还没有。
+- `terminal=false`，由她用自己的话转述。
+
 ## 7. 工具 Schema 汇总表（发给模型的能力清单）
 
 | 工具名 | 参数要点 | terminal 默认 | 权限 |
@@ -295,6 +308,7 @@ ToolResult{
 | reflect_now | group | false | 同上（ADR-030）；回想服务已接线 |
 | tidy_guidance | step | 只有 show 出方案时为 true | 同上（ADR-041）；回想服务已接线 |
 | update_person_card | slot + value + user + index（会话拆分打开时加 others_may_know） | false | 所有人；长期记忆开着时开放，会话轮也开放（ADR-032） |
+| query_model_usage | range:enum | false | 仅管理员；只在管理员私聊开放、接上统计库时（#62） |
 | read_person_card | user | false | 所有人；会话拆分打开时才有、只在群聊开放、长期记忆开着时；只看得到在场的人，不是说话人的只给别人能知道的（ADR-050、ADR-052） |
 | update_group_card | attribute + value | false | 所有人；只在群聊开放、长期记忆开着时，会话轮也开放（ADR-036） |
 
@@ -326,6 +340,8 @@ ToolResult{
 | `src/Action/ReflectAction.h/.cpp` | `reflect_now`：手动回想（ADR-030） |
 | `src/Action/ConsolidateAction.h/.cpp` | `tidy_guidance`：手动整理（ADR-041） |
 | `src/Action/PersonCardAction.h/.cpp` | `update_person_card`：写人物卡（ADR-032） |
+| `src/Action/ModelUsageAction.h/.cpp` | `query_model_usage`：在管理员私聊里查模型用量（#62） |
+| `src/Action/ChatUsage.h/.cpp` | 最近几天私聊、群聊每天的用量，工具与面板共用 |
 | `src/Tool/ReadPersonCardTool.h` | `read_person_card`：看一个人的卡片，不是说话人的只给别人能知道的（ADR-050、ADR-052） |
 | `src/Tool/UpdateGroupCardTool.h` | `update_group_card`：写群卡（只在群聊开放，ADR-036） |
 | `src/Port/UsageGuidance.h` | GuidanceScene / GuidanceContext |

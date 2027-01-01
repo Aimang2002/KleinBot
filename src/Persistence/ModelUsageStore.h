@@ -6,7 +6,8 @@
  * - model_usage：按“本地日期、模型名、用途标签”一行，把次数与用量加进去，一直保留；
  * - model_calls：一次调用一行，带会话标识与时刻，只保留 kCallKeepSeconds。
  * 只存数字与几个名字，不存任何请求或回复内容。标签与会话标识由调用方给，这里不解释、不拆。
- * 统计是旁路：库打不开、写不了、读不出都只记日志，不影响模型调用；读不出时返回空。
+ * 统计是旁路：库打不开、写不了、读不出都只记日志，不影响模型调用。
+ * 没读出来（含库没打开）返回 nullopt，没有记录返回空列表，两样分得开。
  */
 #include "../Port/ModelUsageReporter.h"
 #include "SqliteConnection.h"
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <sqlite3.h>
 #include <string>
 #include <vector>
@@ -48,13 +50,14 @@ public:
 
     // 这些标签每天的合计，标签整串相等才算；为什么选它们由调用方定。
     // 首尾两天都算在内，日期写成 YYYY-MM-DD。按日期从早到晚，没有记录的日子不在里面
-    std::vector<ModelUsageTotal> totalsByDate(const std::string &firstDate, const std::string &lastDate,
-                                              const std::vector<std::string> &labels);
+    std::optional<std::vector<ModelUsageTotal>> totalsByDate(const std::string &firstDate,
+                                                             const std::string &lastDate,
+                                                             const std::vector<std::string> &labels);
 
     // 一个会话在 [from, until) 里按标签的合计。只能一次问一个会话、一段时间，返回里也不带会话标识：
-    // 谁能问哪个会话由调用方用代码定死，这里不给“全部会话”的查法。标识为空时一律返回空
-    std::vector<ModelUsageTotal> conversationTotals(const std::string &conversationId, std::int64_t from,
-                                                    std::int64_t until);
+    // 谁能问哪个会话由调用方用代码定死，这里不给“全部会话”的查法。标识为空时一律没有记录
+    std::optional<std::vector<ModelUsageTotal>> conversationTotals(const std::string &conversationId,
+                                                                   std::int64_t from, std::int64_t until);
 
     // 删掉过了保留期的按次明细，返回条数。按天累加的那张表不动
     std::size_t pruneCalls();
