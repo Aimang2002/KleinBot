@@ -187,26 +187,25 @@ std::string replyQuoteOf(const std::string &text)
     return "「" + quote + (longer ? "…" : "") + "」";
 }
 
-bool hasWordsBesideLabels(const std::string &text)
+std::string wordsBesideLabels(const std::string &text)
 {
+    std::string words;
     std::size_t pos = 0;
     while (pos < text.size())
     {
-        const char byte = text[pos];
-        if (byte == ' ' || byte == '\n' || byte == '\r' || byte == '\t')
-        {
-            ++pos;
-            continue;
-        }
-        const std::size_t end = byte == '[' ? labelEnd(text, pos) : std::string::npos;
-        if (end == std::string::npos)
-            return true;
-        const std::string label = text.substr(pos, end - pos);
-        if (labelWord(label) == nullptr && !startsWith(label, "[@"))
-            return true;
-        pos = end;
+        const std::size_t end = text[pos] == '[' ? labelEnd(text, pos) : std::string::npos;
+        const std::string label = end == std::string::npos ? std::string() : text.substr(pos, end - pos);
+        if (!label.empty() && (labelWord(label) != nullptr || startsWith(label, "[@")))
+            pos = end;
+        else
+            words += text[pos++];
     }
-    return false;
+    return words;
+}
+
+bool hasWordsBesideLabels(const std::string &text)
+{
+    return wordsBesideLabels(text).find_first_not_of(" \n\r\t") != std::string::npos;
 }
 
 GroupReplyIndex::GroupReplyIndex(const std::vector<GroupMessageRecord> &records)

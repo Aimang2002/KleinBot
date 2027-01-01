@@ -6,6 +6,12 @@
 
 namespace
 {
+// 没有文字时替对方写的几种说明，都以这几句开头
+const char *const kBareMention = "（对方只是@了你，没有附带任何文字）";
+const char *const kMentionWithout = "（对方@了你，没有文字，附带了：";
+const char *const kNothingReadable = "（对方发来一条消息，里面没有能读出来的内容）";
+const char *const kSentWithout = "（对方没有发文字，发来的是：";
+
 // 有图但没取到时的标签；没有图、或已经取到（有占位符）时为空
 std::string missingImageLabel(const InboundMessage &message, const std::string &imagePlaceholder)
 {
@@ -18,10 +24,8 @@ std::string missingImageLabel(const InboundMessage &message, const std::string &
 std::string describeWithoutWords(const InboundMessage &message, const std::vector<std::string> &labels)
 {
     if (message.message_type == "group") // 群里只有 @ 到她的消息会走到这里
-        return labels.empty() ? "（对方只是@了你，没有附带任何文字）"
-                              : "（对方@了你，没有文字，附带了：" + joinLabels(labels) + "）";
-    return labels.empty() ? "（对方发来一条消息，里面没有能读出来的内容）"
-                          : "（对方没有发文字，发来的是：" + joinLabels(labels) + "）";
+        return labels.empty() ? kBareMention : kMentionWithout + joinLabels(labels) + "）";
+    return labels.empty() ? kNothingReadable : kSentWithout + joinLabels(labels) + "）";
 }
 } // namespace
 

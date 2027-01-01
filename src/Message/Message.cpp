@@ -77,6 +77,13 @@ std::string dayText(std::time_t then, std::time_t now)
 	return days == 1 ? "昨天" : std::to_string(days) + " 天前";
 }
 
+// 尾注里的几段各占一行起，空的不占
+void appendSection(std::string &tailNote, const std::string &section)
+{
+	if (!section.empty())
+		tailNote += (tailNote.empty() ? "" : "\n") + section;
+}
+
 const char *const kOwnConversationCommandInGroup = "这条命令动的是你和我的私聊，在群里不执行。私聊我再发一次就行。";
 } // namespace
 
@@ -278,13 +285,8 @@ ReplyMaterial Message::separateMaterial(const InboundMessage &data, const Affect
 		{data.group_id, material.presentPeople});
 
 	std::string &tailNote = material.tailNote;
-	const auto append = [&tailNote](const std::string &section)
-	{
-		if (!section.empty())
-			tailNote += (tailNote.empty() ? "" : "\n") + section;
-	};
-	append(burstNote);
-	append(sceneNote);
+	appendSection(tailNote, burstNote);
+	appendSection(tailNote, sceneNote);
 	// 人物卡（ADR-032）：@ 她的人当场建卡；在场的人（触发句发送者 + 群背景里入选的群友）各一行，
 	// 接在现场事实之后、她的认识之前（本轮 user 侧，绝不进 system）；判定器看同一份
 	// 群卡（ADR-036）：关于这个群的事实，排在在场的人之前（本轮 user 侧，绝不进 system）；判定器看同一份
@@ -292,7 +294,7 @@ ReplyMaterial Message::separateMaterial(const InboundMessage &data, const Affect
 	{
 		material.groupCardLines = GroupCards::render(this->groupCards->load(data.group_id));
 		const std::string section = this->groupCards->section(data.group_id);
-		append(section);
+		appendSection(tailNote, section);
 		if (!section.empty())
 			material.given.groupCards.push_back(data.group_id);
 	}
@@ -307,12 +309,12 @@ ReplyMaterial Message::separateMaterial(const InboundMessage &data, const Affect
 				people.push_back({id, nickname});
 		material.peopleLines = this->personCards->groupLines(people, &material.given.personCards,
 			scopeFor(data, {}).cardNotes);
-		append(PersonCards::groupSection(material.peopleLines));
+		appendSection(tailNote, PersonCards::groupSection(material.peopleLines));
 	}
 	// 她看不到私聊的内容，但知道有没有私聊过：要不要去翻由她自己想（ADR-050）
 	if (splitConversations)
-		append(privateChatFact(data));
-	append(material.knowledge.replySection);
+		appendSection(tailNote, privateChatFact(data));
+	appendSection(tailNote, material.knowledge.replySection);
 	if (!material.knowledge.replySection.empty())
 		material.given.knowledge = material.knowledge.replyIds;
 	return material;

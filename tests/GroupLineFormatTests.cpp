@@ -154,6 +154,15 @@ TEST(GroupLineFormatTest, WordsBesideLabelsAreRecognized)
         EXPECT_TRUE(hasWordsBesideLabels(text)) << text;
 }
 
+TEST(GroupLineFormatTest, WordsBesideLabelsKeepEverythingElseAsTyped)
+{
+    const std::string image = formatImagePlaceholder("gimg_abc123", "inbound");
+    EXPECT_EQ(wordsBesideLabels("看这个（\n" + image + " [文件 总结（二）[1].docx]"), "看这个（\n ");
+    EXPECT_EQ(wordsBesideLabels("[笑哭] 好 [图片"), "[笑哭] 好 [图片") << "不认识的、没写完的都算文字";
+    EXPECT_EQ(wordsBesideLabels("[[图片]]"), "[]");
+    EXPECT_EQ(wordsBesideLabels(""), "");
+}
+
 // 被回复的消息不在索引里（已过期、更早）：如实说是一条更早的消息
 TEST(GroupLineFormatTest, MissingTargetSaysEarlierMessage)
 {
