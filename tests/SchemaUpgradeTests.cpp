@@ -16,6 +16,7 @@
 #include "FakeJoinedGroups.h"
 #include "TestTempPath.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -186,13 +187,18 @@ const std::vector<std::string> kSchemaBeforeVersions = {
     "table|user_persona|CREATE TABLE user_persona ( user_id INTEGER PRIMARY KEY, prompt TEXT NOT NULL)",
 };
 
-// 现在的程序该有的表与索引：上面那份，去掉 group_list 第 2 步删掉的 affinity（连同它的主键索引）
+// 现在的程序该有的表与索引：上面那份，去掉 group_list 第 2 步删掉的 affinity（连同它的主键索引），
+// 加上 decision 第 2 步建的按时间查执行记录的索引
 std::vector<std::string> currentSchema()
 {
     std::vector<std::string> schema;
     for (const std::string &row : kSchemaBeforeVersions)
         if (row.find("|affinity|") == std::string::npos && row.find("|sqlite_autoindex_affinity_") == std::string::npos)
             schema.push_back(row);
+    const auto next = std::find_if(schema.begin(), schema.end(), [](const std::string &row)
+                                   { return row.find("|idx_affect_feedback_decision|") != std::string::npos; });
+    schema.insert(next, "index|idx_affect_executions_time|"
+                        "CREATE INDEX idx_affect_executions_time ON affect_executions(created_at)");
     return schema;
 }
 
@@ -333,7 +339,7 @@ std::vector<std::string> everyComponentUpToDate()
 {
     std::vector<std::string> versions;
     for (const std::string &component : kComponents)
-        versions.push_back(component + (component == "group_list" ? "|2" : "|1"));
+        versions.push_back(component + (component == "group_list" || component == "decision" ? "|2" : "|1"));
     return versions;
 }
 

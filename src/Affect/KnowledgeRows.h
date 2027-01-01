@@ -4,6 +4,7 @@
 /*
  * 认识账本两张表的读写：一行怎么读、怎么找、怎么写下一个新版本，以及从历史里数出作者与检验次数。
  * 只给账本自己的实现用（KnowledgeLedger、KnowledgeChanges）：都要在账本锁里调，写的还要在事务里。
+ * 例外是 authorFrom 与 tallyChecks：它们不碰库，学习页的统计（LearningReport）也用，两边才数得一样。
  */
 #include "KnowledgeLedger.h"
 

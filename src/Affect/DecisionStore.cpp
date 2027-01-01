@@ -120,6 +120,12 @@ void createTables(sqlite3 *db)
     // 可追溯（S3d，ADR-039）：之前建的执行表没有 recall_json，补上这一列（旧行是 '{}'）
     addColumnIfMissing(db, "affect_executions", "recall_json", "TEXT NOT NULL DEFAULT '{}'");
 }
+
+// 执行表一直在长，学习页只看最近几天的（LearningReport）
+void indexExecutionsByTime(sqlite3 *db)
+{
+    executeSql(db, "CREATE INDEX IF NOT EXISTS idx_affect_executions_time ON affect_executions(created_at);");
+}
 } // namespace
 
 bool DecisionStore::open()
@@ -131,7 +137,7 @@ bool DecisionStore::open()
         return false; // 打开失败过：降级为不记录，不反复重试、不反复打日志
     openAttempted = true;
 
-    db = openStore(path, "decision", {createTables}, "决策不会被记录");
+    db = openStore(path, "decision", {createTables, indexExecutionsByTime}, "决策不会被记录");
     return db != nullptr;
 }
 
