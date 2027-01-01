@@ -1023,9 +1023,9 @@ int main(int argc, char **argv)
 		constexpr std::uint64_t kGroupLaneFlag = 0x8000'0000'0000'0000ULL;
 		engagementService.setSubmitTurn([&messageWorkers, &engagementService](
 											std::uint64_t groupId)
-			{ messageWorkers.submit(groupId | kGroupLaneFlag,
+			{ return messageWorkers.submit(groupId | kGroupLaneFlag,
 				[&engagementService, groupId]()
-				{ engagementService.runTurn(groupId); }); });
+				{ engagementService.runTurn(groupId); }) == TaskSubmitResult::Accepted; });
 	}
 	LOG_INFO("消息执行器线程：初始 " +
 		std::to_string(settings.messageExecution.initialWorkerThreads) +

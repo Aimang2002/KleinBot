@@ -83,7 +83,7 @@ struct ContinuousWorld : CardWorld
         engagement.setPersonCards(&cards);
         engagement.setGroupCards(&groupCards.cards);
         engagement.setCardNotesOf([](std::uint64_t) { return cardNotesForOthers(onebot::conversationKindOf, kHere); });
-        engagement.setSubmitTurn([](std::uint64_t) {});
+        engagement.setSubmitTurn([](std::uint64_t) { return true; });
         engagement.setWorker(worker);
         engagement.setMainAgent([this](const std::string &system, const std::vector<ChatMessage> &messages,
                                        const std::vector<std::string> &tools, const std::string &)

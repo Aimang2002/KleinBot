@@ -95,8 +95,19 @@ enum class EngagementState
     Ended,  // 结束：保留 2h 供续接判断，之后清扫
 };
 
+// 一轮为什么开始。越靠后越要紧：同时有几个原因时取最后面的，有人叫她排最前
+enum class TurnReason
+{
+    Lull,           // 攒够了新消息、静下来了
+    FollowUpWindow, // 她开口后有人接话
+    NameEntry,      // 提名字开的会话，第一轮
+    ColdEntry,      // 群里忽然热闹开的会话，第一轮
+    Address,        // 会话里有人叫她的名字或回复了她
+};
+
 struct EngagementSession
 {
+    std::uint64_t id = 0; // 每开一段加一：认“还是不是同一段”。开始时刻认不出同一秒里关了又开的
     EngagementState state = EngagementState::Active;
     std::uint64_t groupId = 0;
     std::string topicLine;           // 话题一句话（激活时=触发句，可被轮次刷新）
@@ -117,11 +128,19 @@ struct EngagementSession
     int turnsSinceMood = 0;                // 距上次情绪基调更新的发言轮数
     std::string digest;              // 已压缩部分的滚动摘要
     std::int64_t compressedUpToSeq = 0; // 摘要覆盖到哪一条（GroupMessageRecord::seq，之后为原文窗口）
-    bool addressPending = false;     // 被点名/被回复，待回应（优先触发）
-    bool followUpPending = false;    // 追问窗口轮待执行（只为给决策卡标 follow_up_window）
-    bool entryPending = false;       // 提名字激活后的入场轮待执行（@ 激活无入场轮）
-    bool coldPending = false;        // 冷启动入场轮待执行（热度尖峰自决）
-    bool coldInitiated = false;      // 本会话由冷启动开启（结束冷却更久）
+    // 轮次的三个状态。一轮开始时就把 wanted 领走：想的时候又有人叫是新的一件事，
+    // 不会被这一轮的收尾清掉（#20）
+    std::optional<TurnReason> wanted; // 还没开始的那一轮是为什么
+    bool queued = false;              // 已经交出去、还没开始
+    bool running = false;             // 正在想
+    // wanted 是 Address 时最近叫她的那句。她这时离场，就拿它重新开一段
+    struct Call
+    {
+        std::string text;
+        std::string messageId;
+        ContinuousContext::Mark contextMark = 0;
+    };
+    std::optional<Call> lastCall;
     // 当场察觉（经历层 E2，ADR-028）：她在本会话里最近一次开口的会话轮决策 id（记录器开着才有）。
     // 下一轮判定写下 reaction_to_last 时，那条读法记成这次决策的反馈（source=in_the_moment）；
     // 她经 @ 路径开口后清空——之后的反应是对那句 @ 回复的，不归这次决策
@@ -147,8 +166,9 @@ public:
                                              const std::string &userPrompt,
                                              const std::string &conversationId)>;
     // 任务提交 seam（组合根适配 KeyedTaskScheduler::submit，按群占 lane；
-    // 同群串行、不阻塞 worker/polling 线程；测试注入同步执行器）
-    using Submit = std::function<void(std::uint64_t groupId)>;
+    // 同群串行、不阻塞 worker/polling 线程；测试注入同步执行器）。返回收没收下：
+    // 队列满了没收下的，pump 会再交。只在会话锁外调用
+    using Submit = std::function<bool(std::uint64_t groupId)>;
     // 群人数查询 seam（组合根适配 GroupListService 镜像；冷启动阈值的人数
     // 地板/先验用；查不到返回 0）。测试注入常量
     using MemberProvider = std::function<long(std::uint64_t groupId)>;
@@ -266,14 +286,43 @@ private:
     };
 
     // triggerMessageId 只写进日志，触发句的正文不进日志
+    // 正在跑的一轮。析构时收尾：不论从哪个出口离开，包括抛异常，都不会一直停在“正在想”
+    struct TurnInProgress
+    {
+        TurnInProgress(EngagementService &service, std::uint64_t groupId) : service(service), groupId(groupId) {}
+        ~TurnInProgress() { service.finishTurn(*this); }
+        TurnInProgress(const TurnInProgress &) = delete;
+        TurnInProgress &operator=(const TurnInProgress &) = delete;
+
+        EngagementService &service;
+        const std::uint64_t groupId;
+        std::uint64_t sessionId = 0;
+        std::optional<TurnReason> reason; // 空 = 还没领到
+        bool settled = false;             // 走到了写回会话那一步；没走到就是没成
+    };
+
+    // 记下想要一轮；返回要不要交出去（已经有一轮在等就不用，合在一起）
+    static bool wantTurnLocked(EngagementSession &session, TurnReason reason);
+    // 把 queued 的那一轮交出去，锁外调用；没收下就清掉 queued，等 pump 再交
+    void submitQueuedTurn(std::uint64_t groupId);
+    // 这一轮开始：领走原因。没有要做的返回假。材料作废重来时再调一次，把这期间新来的原因并进去
+    static bool claimTurnLocked(EngagementSession &session, TurnInProgress &turn);
+    void finishTurn(const TurnInProgress &turn);
+    // 跑一遍；返回真 = 读完材料之后被要求忘掉了，要从头来
+    bool runTurnOnce(TurnInProgress &progress);
+    // 因为有人提到她的名字开一段会话；返回要不要交出去
+    bool openNamedSessionLocked(std::uint64_t groupId, const EngagementSession::Call &call, std::int64_t now);
+    // 连续上下文现在的忘记标记；没接时为 0
+    ContinuousContext::Mark contextMarkOf(std::uint64_t groupId) const;
     void createSessionLocked(std::uint64_t groupId, const std::string &topicLine,
                              const std::string &triggerMessageId, std::int64_t now,
                              const char *source);
     // reason 可能是她自己写的话；这时由 reasonForLog 给日志用的说法，空 = reason 是程序写的，照记
     void endSessionLocked(EngagementSession &session, std::int64_t now,
                           std::string reason, bool forced, const std::string &reasonForLog = {});
-    // 离场的唯一实现（锁内）：记离场、按 stepBack 进入退场期、结束存活的会话
-    void leaveLocked(std::uint64_t groupId, std::int64_t now, bool stepBack,
+    // 离场的唯一实现（锁内）：记离场、按 stepBack 进入退场期、结束存活的会话。
+    // 还有人叫着她、又不是被请走：那一句当作会话外提到她，按激活预算重新开一段。返回要不要交出去
+    bool leaveLocked(std::uint64_t groupId, std::int64_t now, bool stepBack,
                      const std::string &reason);
     affect::GroupPresence &presenceLocked(std::uint64_t groupId) { return presences[groupId]; }
     // correlationId：回执关联键（R0.2）；投递与自消息入库共用同一个，回执到达后
@@ -337,6 +386,7 @@ private:
     GroupContinuity *const continuity;
     mutable std::mutex mutex;
     std::map<std::uint64_t, EngagementSession> sessions;
+    std::uint64_t lastSessionId = 0;
     std::map<std::uint64_t, ColdState> colds;
     bool keepsColdState = true; // 冷启动状态写不写库；启动时没读成就不写。构造后不变
     // 激活预算记账

@@ -216,7 +216,7 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
                               options.continuous ? &continuity : nullptr);
     if (options.webTools)
         service.setTools(&tools, {KleinWebSearchToolName, KleinWebFetchToolName});
-    service.setSubmitTurn([](std::uint64_t) {});
+    service.setSubmitTurn([](std::uint64_t) { return true; });
     service.setOutboundRecorder([](std::uint64_t, const OutboundMessage &, const std::string &) {});
     service.setWorker([](const std::string &, const std::string &, const std::string &) { return std::string{}; });
     service.setDeployerFacts(&facts);

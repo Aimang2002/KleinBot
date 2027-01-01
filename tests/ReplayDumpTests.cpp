@@ -129,7 +129,7 @@ TEST(ReplayDumpTest, RequestIsWhatTheRealTurnAssemblyProduces)
     std::ofstream(directory.path() + "/facts.md") << "";
     const affect::DeployerFacts facts(directory.path() + "/facts.md");
     service.setDeployerFacts(&facts);
-    service.setSubmitTurn([](std::uint64_t) {});
+    service.setSubmitTurn([](std::uint64_t) { return true; });
     service.setOutboundRecorder([](std::uint64_t, const OutboundMessage &, const std::string &) {});
     service.setWorker([](const std::string &, const std::string &, const std::string &) { return std::string{}; });
     std::string contract;

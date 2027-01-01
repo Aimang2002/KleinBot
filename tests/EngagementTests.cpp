@@ -35,8 +35,11 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <sqlite3.h>
@@ -159,7 +162,9 @@ struct Harness
     Live<BotIdentity> identity; // 服务持活值（配置实时生效 L2.d）
     std::unique_ptr<EngagementService> service;
     std::int64_t now = 1'000'000;
-    std::vector<std::uint64_t> submittedTurns;
+    std::vector<std::uint64_t> submittedTurns; // 收下的提交
+    int refusedSubmits = 0;                    // 接下来几次提交当作队列满了，不收
+    std::function<void()> duringModelCall;     // 下一次主模型调用中间发生的事，只用一次
     std::vector<ChatResponse> turnResponses; // 依次弹出；空则默认 pass
     std::vector<std::string> agentContracts; // 主 Agent 每次请求的 system 注记
     std::vector<std::vector<ChatMessage>> agentHistories;
@@ -175,7 +180,17 @@ struct Harness
           service(std::make_unique<EngagementService>(
               identity, store.get(), affect, sender.get(), [this] { return now; }))
     {
-        service->setSubmitTurn([this](std::uint64_t group) { submittedTurns.push_back(group); });
+        service->setSubmitTurn(
+            [this](std::uint64_t group)
+            {
+                if (refusedSubmits > 0)
+                {
+                    --refusedSubmits;
+                    return false;
+                }
+                submittedTurns.push_back(group);
+                return true;
+            });
         // 与组合根一致：她的出站经 recorder 入群缓冲（GroupContextService::recordOutbound
         // 的最小等价物，只管入库；她这句算应答还是主动由会话轮自己记，ADR-024）
         service->setOutboundRecorder(
@@ -201,6 +216,8 @@ struct Harness
                 agentContracts.push_back(contract);
                 agentHistories.push_back(history);
                 agentSchemas.push_back(schemas);
+                if (const auto happening = std::exchange(duringModelCall, nullptr))
+                    happening();
                 if (turnResponses.empty())
                     return passResponse();
                 ChatResponse response = turnResponses.front();
@@ -222,6 +239,17 @@ struct Harness
         GroupMessageRecord value = record(group, 42, "小白", text, ts, mentionsBot);
         store->append(value);
         service->onGroupMessage(value, atMentioned);
+    }
+
+    // 像群 lane 那样把收下的提交逐个跑完，跑的时候新来的接在后面
+    void runQueued()
+    {
+        while (!submittedTurns.empty())
+        {
+            const std::uint64_t group = submittedTurns.front();
+            submittedTurns.erase(submittedTurns.begin());
+            service->runTurn(group);
+        }
     }
 
     // 指定发言人（在场账本按人数算份额）
@@ -267,7 +295,7 @@ TEST(EngagementSessionTest, AtActivationMergesIntoLiveSession)
     ASSERT_TRUE(session.has_value());
     EXPECT_EQ(session->state, EngagementState::Active);
     EXPECT_EQ(session->topicLine, "周末去哪玩");
-    EXPECT_FALSE(session->entryPending) << "@ 激活无入场轮";
+    EXPECT_NE(session->wanted, TurnReason::NameEntry) << "@ 激活无入场轮";
 
     // 会话存活期间的再次 @：并入会话（不重置轮次计数，防硬后盖被绕过）
     harness.now += 60;
@@ -490,6 +518,7 @@ TEST(EngagementSessionTest, LullTurnsHourlyCapStopsChattyFollowUps)
             harness.feed(8823, "消息" + std::to_string(round) + "-" + std::to_string(i), harness.now);
         harness.now += 90;
         harness.service->pump(harness.now);
+        harness.service->runTurn(8823);
     }
     EXPECT_EQ(harness.submittedTurns.size(), 8U);
     // 第 9 次：消息量够、节流已过，但撞每小时帽不再触发（回得太勤是最大观感杀手）
@@ -514,6 +543,7 @@ TEST(EngagementSessionTest, FollowUpWindowSkipsAtMessagesAndOpensAfterAtReply)
     harness.now += 5;
     harness.service->pump(harness.now);
     ASSERT_EQ(harness.submittedTurns.size(), 1U);
+    harness.service->runTurn(8823);
 
     // 接着有人 @ 她：归 @ 路径，追问窗口不再起轮
     harness.now += 5;
@@ -740,7 +770,7 @@ TEST(EngagementSessionTest, AddressPendingTriggersImmediateTurn)
     const std::size_t before = harness.submittedTurns.size();
     harness.feed(8823, "Klein 你觉得呢", harness.now + 5, true);
     ASSERT_EQ(harness.submittedTurns.size(), before + 1);
-    EXPECT_TRUE(harness.service->sessionOf(8823)->addressPending);
+    EXPECT_EQ(harness.service->sessionOf(8823)->wanted, TurnReason::Address);
 }
 
 TEST(EngagementSessionTest, AtMentionWhileActiveIsActivityNotAddress)
@@ -753,7 +783,7 @@ TEST(EngagementSessionTest, AtMentionWhileActiveIsActivityNotAddress)
     EXPECT_EQ(harness.submittedTurns.size(), before);
     auto session = harness.service->sessionOf(8823);
     ASSERT_TRUE(session.has_value());
-    EXPECT_FALSE(session->addressPending);
+    EXPECT_FALSE(session->wanted.has_value());
     EXPECT_EQ(session->lastActivityTs, harness.now + 5) << "@ 仍算会话活动";
     EXPECT_EQ(session->newMessagesSinceTurn, 1);
 }
@@ -809,7 +839,7 @@ TEST(EngagementSessionTest, NameMentionActivatesSessionAndSubmitsEntryTurn)
     auto session = harness.service->sessionOf(8823);
     ASSERT_TRUE(session.has_value());
     EXPECT_EQ(session->state, EngagementState::Active);
-    EXPECT_TRUE(session->entryPending) << "入场轮待执行";
+    EXPECT_EQ(session->wanted, TurnReason::NameEntry) << "入场轮待执行";
     EXPECT_EQ(session->topicLine, "克莱茵在吗");
     ASSERT_EQ(harness.submittedTurns.size(), 1U);
     EXPECT_EQ(harness.submittedTurns.front(), 8823U);
@@ -823,7 +853,7 @@ TEST(EngagementSessionTest, NameMentionActivatesSessionAndSubmitsEntryTurn)
     EXPECT_NE(ask.find("提到你的那句是：「克莱茵在吗」"), std::string::npos);
     ASSERT_EQ(harness.sender->texts.size(), 1U);
     EXPECT_EQ(harness.sender->texts.front(), "在的，怎么了");
-    EXPECT_FALSE(harness.service->sessionOf(8823)->entryPending) << "入场轮执行后标记清除";
+    EXPECT_NE(harness.service->sessionOf(8823)->wanted, TurnReason::NameEntry) << "入场轮执行后标记清除";
     EXPECT_TRUE(harness.workerSystems.empty());
 }
 
@@ -839,8 +869,8 @@ TEST(EngagementSessionTest, ActiveSessionMergesMentionsInsteadOfReactivation)
     EXPECT_EQ(harness.submittedTurns.size(), turnsBefore + 1);
     auto session = harness.service->sessionOf(8823);
     ASSERT_TRUE(session.has_value());
-    EXPECT_TRUE(session->addressPending);
-    EXPECT_FALSE(session->entryPending);
+    EXPECT_EQ(session->wanted, TurnReason::Address);
+    EXPECT_NE(session->wanted, TurnReason::NameEntry);
     EXPECT_EQ(session->startTs, startBefore);
 }
 
@@ -1328,7 +1358,7 @@ TEST(EngagementContextTest, MaterialDrawsWhoTheReplyIsTo)
     reply.replyToMessageId = "s-1";
     harness.store->append(reply);
     harness.service->onGroupMessage(reply, false); // 引用回复她：待回应
-    ASSERT_TRUE(harness.service->sessionOf(8823)->addressPending);
+    ASSERT_EQ(harness.service->sessionOf(8823)->wanted, TurnReason::Address);
     harness.turnResponses.push_back(sayResponse("嗯嗯"));
     harness.service->runTurn(8823);
 
@@ -1918,7 +1948,7 @@ TEST(EngagementIntegrationTest, ObserveFeedsEngagementAndNameMentionActivates)
                              return std::string();
                          });
     std::vector<std::uint64_t> turns;
-    engagement.setSubmitTurn([&](std::uint64_t group) { turns.push_back(group); });
+    engagement.setSubmitTurn([&](std::uint64_t group) { turns.push_back(group); return true; });
 
     // 群里聊出语境，有人提名字无 @：observe 喂 onGroupMessage → 直接开会话 +
     // 入场轮提交（叫没叫她由她本人在入场轮判断，不经杂务模型）
@@ -1929,14 +1959,14 @@ TEST(EngagementIntegrationTest, ObserveFeedsEngagementAndNameMentionActivates)
     ASSERT_EQ(turns.size(), 1U);
     ASSERT_TRUE(engagement.sessionOf(8823).has_value());
     EXPECT_EQ(engagement.sessionOf(8823)->state, EngagementState::Active);
-    EXPECT_TRUE(engagement.sessionOf(8823)->entryPending);
+    EXPECT_EQ(engagement.sessionOf(8823)->wanted, TurnReason::NameEntry);
     EXPECT_EQ(engagement.sessionOf(8823)->topicLine, "Klein 你深渊用的什么阵容");
     EXPECT_EQ(workerCalls, 0);
 
     // 会话存活期间再提名字：并入会话（点名触发轮次），不重新激活
     contextService.observe(inboundChat(8823, 40, "Klein 说得对", 1003));
-    EXPECT_EQ(turns.size(), 2U) << "第二次是点名轮次，不是重新激活";
-    EXPECT_TRUE(engagement.sessionOf(8823)->addressPending);
+    EXPECT_EQ(turns.size(), 1U) << "入场轮还没开始，合成一轮，按点名算，不是重新激活";
+    EXPECT_EQ(engagement.sessionOf(8823)->wanted, TurnReason::Address);
 
     // 非@群消息照常入库且喂活动（无新判定）
     contextService.observe(inboundChat(8824, 50, "别的群不监控", 1004));
@@ -1967,7 +1997,7 @@ TEST(EngagementIntegrationTest, AtMentionHardActivatesSession)
     EXPECT_FALSE(engagement.sessionOf(8823).has_value()) << "observe 不开会话";
     contextService.onAtActivated(8823, "@Klein 来聊聊");
     ASSERT_TRUE(engagement.sessionOf(8823).has_value());
-    EXPECT_FALSE(engagement.sessionOf(8823)->entryPending) << "@ 激活无入场轮";
+    EXPECT_NE(engagement.sessionOf(8823)->wanted, TurnReason::NameEntry) << "@ 激活无入场轮";
 }
 
 
@@ -2033,7 +2063,6 @@ TEST(EngagementColdTest, ArmedAfterTwoHoursThenSpikeTriggersColdEntry)
     harness.turnResponses.push_back(sayResponse("聊什么呢 我也看看"));
     flow.spike(12);
     ASSERT_TRUE(harness.service->sessionOf(77500).has_value()) << "武装期满+尖峰应触发";
-    EXPECT_TRUE(harness.service->sessionOf(77500)->coldInitiated);
     EXPECT_FALSE(harness.sender->texts.empty()) << "冷入场发言";
     EXPECT_NE(harness.agentHistories.back().front().content.find("没有任何人点名你"), std::string::npos)
         << "冷入场应使用人格自决 ask";
@@ -2118,6 +2147,260 @@ TEST(EngagementColdTest, QuietGroupIsNotEvaluatedAgain)
     EXPECT_TRUE(harness.submittedTurns.empty()) << "没有新消息就没有新的热度";
 }
 
+// ===== 叫她不会丢（#20）：一轮开始时就把原因领走，之后再叫是新的一件事 =====
+namespace
+{
+ChatResponse failedResponse()
+{
+    ChatResponse response;
+    response.code = 500;
+    return response;
+}
+
+// 已经有一段被 @ 开的会话，有人叫了她一声、那一轮还没跑
+struct CalledHarness : Harness
+{
+    CalledHarness()
+    {
+        service->onAtActivated(8823, "话题");
+        now += 5;
+        feed(8823, "Klein 第一句", now, true);
+    }
+
+    // 她想这一轮的时候又有人叫
+    void callWhileThinking(const std::string &text)
+    {
+        duringModelCall = [this, text]
+        {
+            now += 1;
+            feed(8823, text, now, true);
+        };
+    }
+};
+} // namespace
+
+TEST(EngagementCallTest, CallWhileSheIsThinkingGetsItsOwnTurn)
+{
+    CalledHarness harness;
+    harness.callWhileThinking("Klein 第二句");
+    harness.turnResponses = {sayResponse("回第一句"), sayResponse("回第二句")};
+    harness.runQueued();
+
+    ASSERT_EQ(harness.agentHistories.size(), 2U);
+    EXPECT_EQ(harness.agentHistories[0].back().content.find("第二句"), std::string::npos);
+    EXPECT_NE(harness.agentHistories[1].back().content.find("Klein 第二句"), std::string::npos);
+    EXPECT_EQ(harness.sender->texts, (std::vector<std::string>{"回第一句", "回第二句"}));
+}
+
+TEST(EngagementCallTest, CallsWaitingInTheQueueShareOneTurn)
+{
+    Harness harness;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.feed(8823, "克莱茵出来一下", harness.now + 1, true);
+    EXPECT_EQ(harness.submittedTurns.size(), 1U) << "还没开始，合成一轮";
+    harness.runQueued();
+
+    ASSERT_EQ(harness.agentHistories.size(), 1U);
+    const std::string &material = harness.agentHistories.front().back().content;
+    EXPECT_NE(material.find("Klein 在吗"), std::string::npos);
+    EXPECT_NE(material.find("克莱茵出来一下"), std::string::npos);
+}
+
+TEST(EngagementCallTest, FailedTurnIsNotRetriedAndTheNextCallStillCounts)
+{
+    CalledHarness harness;
+    harness.turnResponses = {failedResponse()};
+    harness.runQueued();
+    harness.service->pump(harness.now + 3);
+    EXPECT_TRUE(harness.submittedTurns.empty()) << "失败的那一轮算领走了，不重试";
+
+    harness.now += 10;
+    harness.feed(8823, "Klein 人呢", harness.now, true);
+    harness.runQueued();
+    EXPECT_EQ(harness.agentHistories.size(), 2U);
+}
+
+TEST(EngagementCallTest, ExceptionInTheModelCallDoesNotBlockLaterCalls)
+{
+    CalledHarness harness;
+    harness.duringModelCall = [] { throw std::runtime_error("模型出错"); };
+    EXPECT_THROW(harness.runQueued(), std::runtime_error);
+    EXPECT_FALSE(harness.service->sessionOf(8823)->running);
+
+    harness.now += 10;
+    harness.feed(8823, "Klein 人呢", harness.now, true);
+    harness.runQueued();
+    EXPECT_EQ(harness.agentHistories.size(), 2U);
+}
+
+// 提交在会话锁外：提交接口当场就能回头来问会话
+TEST(EngagementCallTest, SubmitsOutsideTheSessionLock)
+{
+    Harness harness;
+    int submits = 0;
+    harness.service->setSubmitTurn(
+        [&](std::uint64_t group)
+        {
+            EXPECT_TRUE(harness.service->sessionOf(group)->queued);
+            ++submits;
+            return true;
+        });
+    harness.service->onAtActivated(8823, "话题");
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.feed(8824, "Klein 在吗", harness.now, true);
+    EXPECT_EQ(submits, 2);
+}
+
+TEST(EngagementCallTest, FullQueueIsSubmittedAgainByTheNextPump)
+{
+    Harness harness;
+    harness.service->onAtActivated(8823, "话题");
+    harness.refusedSubmits = 2;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.service->pump(harness.now + 3);
+    ASSERT_TRUE(harness.submittedTurns.empty());
+    harness.service->pump(harness.now + 6);
+    ASSERT_EQ(harness.submittedTurns.size(), 1U) << "队列有空位了就补交";
+    harness.service->pump(harness.now + 9);
+    EXPECT_EQ(harness.submittedTurns.size(), 1U) << "交出去之后不重复交";
+    harness.runQueued();
+    EXPECT_EQ(harness.agentHistories.size(), 1U);
+}
+
+// 入场轮她决定不加入（沉默，或者按提问里说的用 leave_topic），可期间又有人叫：不收场，接着看那一句
+TEST(EngagementCallTest, EntryTurnDeclinedStaysForTheNewCall)
+{
+    for (const ChatResponse &declined : {passResponse(), leaveResponse("不是在叫我")})
+    {
+        CalledHarness harness;
+        harness.feed(8824, "昨天克莱茵那个梗", harness.now, true);
+        harness.submittedTurns = {8824};
+        harness.duringModelCall = [&harness] { harness.feed(8824, "Klein 问你呢", harness.now + 1, true); };
+        harness.turnResponses = {declined, sayResponse("在")};
+        harness.runQueued();
+
+        ASSERT_EQ(harness.agentHistories.size(), 2U);
+        EXPECT_NE(harness.agentHistories[1].back().content.find("有人叫了你的名字或回复了你"), std::string::npos);
+        EXPECT_EQ(harness.service->sessionOf(8824)->state, EngagementState::Active);
+        EXPECT_EQ(harness.sender->texts, std::vector<std::string>{"在"});
+    }
+}
+
+TEST(EngagementCallTest, LeavingWhileCalledOpensANewSessionForThatCall)
+{
+    CalledHarness harness;
+    harness.callWhileThinking("Klein 先别走");
+    harness.turnResponses = {leaveResponse("聊完了", "先撤了"), sayResponse("怎么啦")};
+    harness.runQueued();
+
+    ASSERT_EQ(harness.agentHistories.size(), 2U);
+    EXPECT_NE(harness.agentHistories[1].back().content.find("提到你的那句是：「Klein 先别走」"), std::string::npos);
+    EXPECT_EQ(harness.sender->texts, (std::vector<std::string>{"先撤了", "怎么啦"}));
+    EXPECT_EQ(harness.service->sessionOf(8823)->topicLine, "Klein 先别走");
+}
+
+// 离场后重新开一段，照样受提名字的次数限制：刚因提名字开过，最小间隔还没到
+TEST(EngagementCallTest, LeavingWhileCalledStillRespectsTheActivationBudget)
+{
+    Harness harness;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.runQueued();                                    // 入场轮沉默：收场
+    harness.service->onAtActivated(8823, "@Klein 来聊聊"); // 被 @ 又开了一段
+    harness.now += 10;
+    harness.feed(8823, "Klein 第一句", harness.now, true);
+    harness.duringModelCall = [&harness] { harness.feed(8823, "Klein 先别走", harness.now + 1, true); };
+    harness.turnResponses = {leaveResponse("聊完了")};
+    harness.runQueued();
+
+    EXPECT_EQ(harness.agentHistories.size(), 2U);
+    EXPECT_EQ(harness.service->sessionOf(8823)->state, EngagementState::Ended);
+}
+
+TEST(EngagementCallTest, CallWhileBeingSentAwayIsIgnored)
+{
+    CalledHarness harness;
+    harness.callWhileThinking("Klein 真走啊");
+    ChatResponse away = leaveResponse("被请走了");
+    away.tool_calls.front().arguments = R"({"reason":"被请走了","step_back":true})";
+    harness.turnResponses = {away};
+    harness.runQueued();
+    harness.service->pump(harness.now + 3);
+
+    EXPECT_EQ(harness.agentHistories.size(), 1U);
+    EXPECT_TRUE(harness.submittedTurns.empty());
+    EXPECT_EQ(harness.service->sessionOf(8823)->state, EngagementState::Ended);
+}
+
+TEST(EngagementCallTest, FailedEntryTurnClosesAsIfSheNeverCameIn)
+{
+    Harness harness;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.turnResponses = {failedResponse()};
+    harness.runQueued();
+    EXPECT_EQ(harness.service->sessionOf(8823)->state, EngagementState::Ended);
+
+    ColdFlow flow(harness);
+    flow.setMembers(200);
+    flow.warm(3, 4);
+    harness.turnResponses = {failedResponse()};
+    flow.spike(12);
+    EXPECT_TRUE(harness.turnResponses.empty()) << "冷入场轮跑过了";
+    EXPECT_EQ(harness.service->sessionOf(77500)->state, EngagementState::Ended);
+}
+
+TEST(EngagementCallTest, FailedEntryTurnStillLooksAtTheNewCall)
+{
+    Harness harness;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.duringModelCall = [&harness] { harness.feed(8823, "Klein 回我", harness.now + 1, true); };
+    harness.turnResponses = {failedResponse(), sayResponse("来了")};
+    harness.runQueued();
+    EXPECT_EQ(harness.sender->texts, std::vector<std::string>{"来了"});
+}
+
+TEST(EngagementCallTest, PumpStartsNothingWhileSheIsThinking)
+{
+    Harness harness;
+    harness.service->onAtActivated(8823, "话题");
+    harness.service->onAtAnswered(8823); // 她刚开过口：追问窗口开着
+    harness.feed(8823, "现场消息", harness.now);
+    harness.duringModelCall = [&harness] { harness.service->pump(harness.now + 10); };
+    harness.service->runTurn(8823);
+    EXPECT_TRUE(harness.submittedTurns.empty()) << "这几句正在看";
+}
+
+// 同一秒里离场又重新开了一段：旧的那一轮不能算到新的一段头上
+TEST(EngagementCallTest, TurnOfAReplacedSessionIsDroppedEvenInTheSameSecond)
+{
+    CalledHarness harness;
+    harness.now = harness.service->sessionOf(8823)->startTs;
+    harness.duringModelCall = [&harness]
+    {
+        harness.service->leaveTopic(8823, false, "聊完了");
+        harness.service->onAtActivated(8823, "新话题");
+    };
+    harness.turnResponses = {sayResponse("旧话题的回答")};
+    harness.runQueued();
+    EXPECT_TRUE(harness.sender->texts.empty());
+    EXPECT_EQ(harness.service->sessionOf(8823)->turnCount, 0);
+}
+
+// 排队的那一轮还没跑，会话就沉寂收场，又被 @ 开了新的一段：@ 由普通回复回答，这一轮没有要看的
+TEST(EngagementCallTest, QueuedTurnWhoseSessionIsGoneDoesNothing)
+{
+    CalledHarness harness;
+    harness.now += 11 * 60;
+    harness.service->pump(harness.now);
+    ASSERT_EQ(harness.service->sessionOf(8823)->state, EngagementState::Ended);
+    harness.service->onAtActivated(8823, "新话题");
+    harness.runQueued();
+    EXPECT_TRUE(harness.agentHistories.empty());
+
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.runQueued();
+    EXPECT_EQ(harness.agentHistories.size(), 1U) << "之后再叫照常";
+}
+
 TEST(EngagementColdTest, LearningStateSurvivesRestart)
 {
     TemporaryDirectory temporaryDirectory;
@@ -2153,7 +2436,7 @@ TEST(EngagementColdTest, LearningStateSurvivesRestart)
     EngagementService second(liveBot, store2.get(), affect, nullptr, [&now] { return now; });
     second.setMemberProvider([](std::uint64_t) { return 100L; });
     std::vector<std::uint64_t> submitted;
-    second.setSubmitTurn([&](std::uint64_t g) { submitted.push_back(g); });
+    second.setSubmitTurn([&](std::uint64_t g) { submitted.push_back(g); return true; });
 
     now += 30;
     for (int i = 0; i < 14; ++i)
@@ -2231,7 +2514,7 @@ TEST(EngagementDecisionRecordTest, NameMentionEntryPassStaysQuietAndRecordsNoRep
     auto session = harness.service->sessionOf(8823);
     ASSERT_TRUE(session.has_value());
     EXPECT_EQ(session->state, EngagementState::Ended) << "入场轮沉默 = 不加入，直接收场";
-    EXPECT_FALSE(session->entryPending);
+    EXPECT_NE(session->wanted, TurnReason::NameEntry);
     auto decisions = store.recentDecisions(10);
     ASSERT_EQ(decisions.size(), 1U);
     EXPECT_EQ(decisions.front().source, "engagement_turn");
@@ -2571,9 +2854,9 @@ TEST(EngagementDecisionPointTest, FollowUpWindowTurnKeepsRequestBody)
         harness.now += 5;
         harness.service->pump(harness.now);
         EXPECT_EQ(harness.submittedTurns.size(), 1U);
-        EXPECT_TRUE(harness.service->sessionOf(8823)->followUpPending);
+        EXPECT_EQ(harness.service->sessionOf(8823)->wanted, TurnReason::FollowUpWindow);
         harness.service->runTurn(8823);
-        EXPECT_FALSE(harness.service->sessionOf(8823)->followUpPending);
+        EXPECT_FALSE(harness.service->sessionOf(8823)->wanted.has_value());
 
         if (triggerKind != nullptr)
         {
@@ -2756,7 +3039,7 @@ TEST(EngagementEnforceTest, EnforcedNoReplyNeverAppliesToAddressedTurns)
     harness.feed(8823, "现场消息", harness.now);
     harness.now += 5;
     harness.feed(8823, "Klein 你觉得呢", harness.now, true);
-    ASSERT_TRUE(harness.service->sessionOf(8823)->addressPending);
+    ASSERT_EQ(harness.service->sessionOf(8823)->wanted, TurnReason::Address);
     harness.turnResponses.push_back(sayResponse("我觉得可以"));
     harness.service->runTurn(8823);
 

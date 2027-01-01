@@ -142,7 +142,7 @@ struct Scene
         CardNoteReach reach;
         reach.shownToOthers = [](const CardEntrySource &source) { return source.othersMayKnow != OthersMayKnow::No; };
         service.setCardNotesOf([reach](std::uint64_t) { return reach; });
-        service.setSubmitTurn([](std::uint64_t) {});
+        service.setSubmitTurn([](std::uint64_t) { return true; });
         service.setOutboundRecorder(
             [this](std::uint64_t group, const OutboundMessage &message, const std::string &)
             {
@@ -505,6 +505,70 @@ TEST(GroupContinuityTest, ATurnAlreadyRunningCannotBringForgottenContentBack)
     scene.onRequest = {};
     scene.say(kYu, "老余", "全新的一句");
     EXPECT_FALSE(has(scene.turn(), "旧话题"));
+}
+
+// 她想着的时候有人叫她、随后被要求忘掉，她又离场：为那一句重新开一段，但那一句不再出现
+TEST(GroupContinuityTest, ACallForgottenBeforeSheLeavesIsNotQuotedInTheNewSession)
+{
+    Scene scene;
+    scene.say(kQing, "阿青", "现场");
+    bool called = false;
+    scene.onRequest = [&scene, &called]
+    {
+        if (std::exchange(called, true))
+            return;
+        GroupMessageRecord call;
+        call.groupId = kGroup;
+        call.userId = kQing;
+        call.nickname = "阿青";
+        call.text = "小满记得我的秘密吗";
+        call.timestamp = scene.now;
+        call.mentionsBot = true;
+        scene.store.append(call);
+        scene.service.onGroupMessage(call, false);
+        scene.continuity.forgetGroup(kGroup);
+    };
+    scene.replies = {callOf("leave_topic", R"({"reason":"聊完了"})")};
+    scene.turn();
+    ASSERT_EQ(scene.service.sessionOf(kGroup)->wanted, TurnReason::NameEntry);
+    scene.say(kYu, "老余", "全新的一句");
+    EXPECT_FALSE(has(scene.turn(), "秘密"));
+}
+
+// 做摘要时被要求忘掉、整轮从头来，这期间又有人叫：一起看了，排着的那一轮不再重复
+TEST(GroupContinuityTest, ACallDuringTheRestartIsSeenOnce)
+{
+    ContextLimits limits;
+    limits.highWater = 300;
+    limits.lowWater = 50;
+    Scene scene(true, limits);
+    for (int index = 0; index < 30; ++index)
+        scene.say(kQing, "阿青", "旧话题里不长不短的一句话" + std::to_string(index));
+    bool forgotten = false;
+    scene.worker = [&](const std::string &)
+    {
+        if (!forgotten)
+        {
+            forgotten = true;
+            scene.continuity.forgetGroup(kGroup);
+            GroupMessageRecord call;
+            call.groupId = kGroup;
+            call.userId = kYu;
+            call.nickname = "老余";
+            call.text = "小满你说呢";
+            call.timestamp = scene.now;
+            call.mentionsBot = true;
+            scene.store.append(call);
+            scene.service.onGroupMessage(call, false);
+        }
+        return std::string("旧的摘要");
+    };
+    const SentRequest request = scene.turn();
+    ASSERT_TRUE(forgotten);
+    EXPECT_TRUE(has(request, "小满你说呢"));
+    EXPECT_TRUE(has(request, "有人叫了你的名字或回复了你"));
+    scene.service.runTurn(kGroup); // 排着的那一轮
+    EXPECT_EQ(scene.requests.size(), 1u);
 }
 
 TEST(GroupContinuityTest, ForgetGuidanceTellsWhoeverStillKeepsThatPerson)

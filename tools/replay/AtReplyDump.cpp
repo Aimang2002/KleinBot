@@ -425,7 +425,7 @@ json dumpWith(const json &scene, const std::string &workDir, bool splitConversat
         engagement.setCardNotesOf([](std::uint64_t group)
                                   { return cardNotesForOthers(onebot::conversationKindOf,
                                                               conversationIdOf(ConversationKind::Multi, group)); });
-        engagement.setSubmitTurn([](std::uint64_t) {});
+        engagement.setSubmitTurn([](std::uint64_t) { return true; });
         engagement.setWorker(noDigest);
         engagement.setMainAgent([&chat, manager = bot.managerId](const std::string &systemNote,
                                                                 const std::vector<ChatMessage> &history,

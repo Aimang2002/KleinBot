@@ -202,6 +202,12 @@ std::string joined(const std::vector<std::string> &words, const std::string &sep
     return text;
 }
 
+// 入场轮：会话是为这一轮开的，她不加入就收场
+bool isEntry(TurnReason reason)
+{
+    return reason == TurnReason::NameEntry || reason == TurnReason::ColdEntry;
+}
+
 // 重说的说明接在本轮最后一条 user 消息之后（同一条里），最后一条不是 user（工具轮之后）时另起一条
 void appendRetryNote(std::vector<ChatMessage> &history, const std::string &note)
 {
@@ -286,13 +292,11 @@ void EngagementService::onGroupMessage(const GroupMessageRecord &record, bool at
             !presenceLocked(record.groupId).withdrawn(now) &&
             allowNameActivationLocked(record.groupId, now))
         {
-            createSessionLocked(record.groupId, record.text, record.messageId, now, "提名字");
-            sessions[record.groupId].entryPending = true;
-            LOG_INFO("提名字激活会话：群 " + std::to_string(record.groupId) +
-                     "，提交入场轮");
-            // 与 pump 一致：锁外提交（submitTurn 只入队，不在本线程执行轮次）
+            const bool submit = openNamedSessionLocked(
+                record.groupId, {record.text, record.messageId, contextMarkOf(record.groupId)}, now);
             lock.unlock();
-            submitTurn(record.groupId);
+            if (submit)
+                submitQueuedTurn(record.groupId);
         }
         return;
     }
@@ -310,10 +314,11 @@ void EngagementService::onGroupMessage(const GroupMessageRecord &record, bool at
     if (!record.isSelf && !atMentioned &&
         (record.mentionsBot || replyToSelf(record)))
     {
-        const bool alreadyPending = session.addressPending;
-        session.addressPending = true;
-        if (!alreadyPending && submitTurn)
-            submitTurn(record.groupId);
+        session.lastCall = EngagementSession::Call{record.text, record.messageId, contextMarkOf(record.groupId)};
+        const bool submit = wantTurnLocked(session, TurnReason::Address);
+        lock.unlock();
+        if (submit)
+            submitQueuedTurn(record.groupId);
     }
 }
 
@@ -361,11 +366,16 @@ void EngagementService::onAtAnswered(std::uint64_t groupId)
 void EngagementService::leaveTopic(std::uint64_t groupId, bool stepBack, const std::string &reason)
 {
     const std::int64_t now = clock();
-    std::lock_guard<std::mutex> lock(mutex);
-    leaveLocked(groupId, now, stepBack, reason);
+    bool submit = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        submit = leaveLocked(groupId, now, stepBack, reason);
+    }
+    if (submit)
+        submitQueuedTurn(groupId);
 }
 
-void EngagementService::leaveLocked(std::uint64_t groupId, std::int64_t now, bool stepBack,
+bool EngagementService::leaveLocked(std::uint64_t groupId, std::int64_t now, bool stepBack,
                                     const std::string &reason)
 {
     if (stepBack)
@@ -375,9 +385,88 @@ void EngagementService::leaveLocked(std::uint64_t groupId, std::int64_t now, boo
     }
     auto it = sessions.find(groupId);
     if (it == sessions.end() || it->second.state != EngagementState::Active)
-        return;
+        return false;
+    EngagementSession &session = it->second;
+    const std::optional<EngagementSession::Call> unanswered =
+        session.wanted == TurnReason::Address ? session.lastCall : std::nullopt;
     const std::string why = !reason.empty() ? reason : (stepBack ? "被请退开" : "离场");
-    endSessionLocked(it->second, now, why, false, stepBack ? "被请退开" : "离场");
+    endSessionLocked(session, now, why, false, stepBack ? "被请退开" : "离场");
+    if (!unanswered || presenceLocked(groupId).withdrawn(now) || !allowNameActivationLocked(groupId, now))
+        return false;
+    return openNamedSessionLocked(groupId, *unanswered, now);
+}
+
+bool EngagementService::openNamedSessionLocked(std::uint64_t groupId, const EngagementSession::Call &call,
+                                               std::int64_t now)
+{
+    createSessionLocked(groupId, call.text, call.messageId, now, "提名字");
+    EngagementSession &session = sessions[groupId];
+    // 听到这句之后被要求忘掉了：标记对不上，开始时就不会再用它
+    session.contextMark = call.contextMark;
+    LOG_INFO("提名字激活会话：群 " + std::to_string(groupId) + "，提交入场轮");
+    return wantTurnLocked(session, TurnReason::NameEntry);
+}
+
+ContinuousContext::Mark EngagementService::contextMarkOf(std::uint64_t groupId) const
+{
+    return continuity != nullptr ? continuity->contextOf(groupId).mark() : 0;
+}
+
+bool EngagementService::wantTurnLocked(EngagementSession &session, TurnReason reason)
+{
+    session.wanted = std::max(session.wanted.value_or(reason), reason);
+    if (session.queued)
+        return false;
+    session.queued = true;
+    return true;
+}
+
+void EngagementService::submitQueuedTurn(std::uint64_t groupId)
+{
+    if (submitTurn && submitTurn(groupId))
+        return;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = sessions.find(groupId);
+    if (it != sessions.end())
+        it->second.queued = false;
+}
+
+bool EngagementService::claimTurnLocked(EngagementSession &session, TurnInProgress &turn)
+{
+    const bool startingOver = turn.reason.has_value();
+    if (startingOver && session.id != turn.sessionId)
+        return false;
+    const bool wasQueued = session.queued;
+    if (!startingOver)
+        session.queued = false;
+    if (session.state != EngagementState::Active)
+        return false;
+    // 排过队、原因却没了：会话在这期间换过，或者上一轮从头来时已经一起看了。
+    // 没排队直接跑的（测试、离线导出）按插话轮
+    if (!startingOver && wasQueued && !session.wanted)
+        return false;
+    turn.reason = std::max(turn.reason.value_or(TurnReason::Lull), session.wanted.value_or(TurnReason::Lull));
+    turn.sessionId = session.id;
+    session.wanted.reset();
+    session.lastCall.reset();
+    session.running = true;
+    return true;
+}
+
+void EngagementService::finishTurn(const TurnInProgress &turn)
+{
+    if (!turn.reason)
+        return;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = sessions.find(turn.groupId);
+    if (it == sessions.end())
+        return;
+    EngagementSession &session = it->second;
+    session.running = false;
+    // 入场轮没成：当作没进来过。这期间又有人叫她就留着，接着看那一句
+    const bool sameSession = session.id == turn.sessionId && session.state == EngagementState::Active;
+    if (!turn.settled && sameSession && isEntry(*turn.reason) && !session.wanted)
+        endSessionLocked(session, clock(), "入场轮没成", false);
 }
 
 void EngagementService::pump(std::int64_t now)
@@ -423,22 +512,36 @@ void EngagementService::pump(std::int64_t now)
             // 只有她自己请求的退场期内不提交。下面两条触发规则管的是“什么时候看一眼”（模型调用开销）
             const bool withdrawn = presenceLocked(session.groupId).withdrawn(now);
 
+            // 想要一轮却没交出去（上次队列满了）：再交一次
+            if (session.wanted && !session.queued)
+            {
+                session.queued = true;
+                dueTurns.push_back(session.groupId);
+                ++it;
+                continue;
+            }
+            // 有一轮在等，或者正在想：那一轮会看到这些消息，不另起
+            if (session.queued || session.running)
+            {
+                ++it;
+                continue;
+            }
+
             // 追问窗口：她开口后 120s 内，群友接了话（哪怕 1 条、不引用不点名）且归于
             // 安静，就给她一轮——她问"lulu是谁？"，别人答了，她得能看到。只是资源预算：
             // 每次开口至多 2 轮、不计 lull 每小时帽、不受跨轮节流；接不接由她在轮内决定。
-            // 已有待执行的点名/入场轮时不重复提交；本拍追问轮已提交则跳过 lull
+            // 本拍追问轮已提交则跳过 lull
             if (!withdrawn && session.lastSpeakTs > 0 &&
                 now - session.lastSpeakTs <= kFollowUpWindowSeconds &&
                 session.newMessagesSinceTurn >= 1 &&
                 now - session.lastActivityTs >= kLullSeconds &&
                 session.followUpTurnsUsed < kFollowUpTurnsPerSpeech &&
-                !session.lastMessageAtSelf &&
-                !session.addressPending && !session.entryPending && !session.coldPending)
+                !session.lastMessageAtSelf)
             {
                 session.newMessagesSinceTurn = 0;
                 session.followUpTurnsUsed += 1;
-                session.followUpPending = true;
-                dueTurns.push_back(session.groupId);
+                if (wantTurnLocked(session, TurnReason::FollowUpWindow))
+                    dueTurns.push_back(session.groupId);
                 LOG_INFO("追问窗口轮次：群 " + std::to_string(session.groupId) + "（本次开口后第 " +
                          std::to_string(session.followUpTurnsUsed) + " 轮）");
                 ++it;
@@ -454,7 +557,8 @@ void EngagementService::pump(std::int64_t now)
             {
                 session.newMessagesSinceTurn = 0;
                 session.recentTurnTs.add(now);
-                dueTurns.push_back(session.groupId);
+                if (wantTurnLocked(session, TurnReason::Lull))
+                    dueTurns.push_back(session.groupId);
             }
             ++it;
         }
@@ -475,22 +579,27 @@ void EngagementService::pump(std::int64_t now)
     if (submitTurn != nullptr)
     {
         for (std::uint64_t groupId : dueTurns)
-            submitTurn(groupId);
+            submitQueuedTurn(groupId);
         for (std::uint64_t groupId : coldTriggers)
         {
+            bool submit = false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto records = store != nullptr ? store->snapshot(groupId)
                                                       : std::vector<GroupMessageRecord>{};
                 if (records.empty())
                     continue;
+                // 放开锁的这一会儿，可能有人叫了她、已经开了一段
+                auto it = sessions.find(groupId);
+                if (it != sessions.end() && it->second.state == EngagementState::Active)
+                    continue;
                 createSessionLocked(groupId, records.back().text, records.back().messageId, now, "冷启动");
-                sessions[groupId].coldPending = true;
-                sessions[groupId].coldInitiated = true;
+                submit = wantTurnLocked(sessions[groupId], TurnReason::ColdEntry);
             }
             LOG_INFO("冷启动热度尖峰：群 " + std::to_string(groupId) +
                      "，提交自决入场轮");
-            submitTurn(groupId);
+            if (submit)
+                submitQueuedTurn(groupId);
         }
     }
 }
@@ -764,6 +873,15 @@ void EngagementService::runTurn(std::uint64_t groupId)
 {
     if (mainAgent == nullptr || store == nullptr)
         return;
+    TurnInProgress progress(*this, groupId);
+    bool startOver = true;
+    while (startOver)
+        startOver = runTurnOnce(progress);
+}
+
+bool EngagementService::runTurnOnce(TurnInProgress &progress)
+{
+    const std::uint64_t groupId = progress.groupId;
     // 一个会话轮取一次 affect 快照（锁外）：用哪种策略、决策点与执行记录的 enforce 都出自它；
     // 记录开关问记录器（读 affect.enabled 活值），同一轮里只问一次
     const Live<AffectOptions>::Snapshot affectNow = affectOptions.get();
@@ -778,42 +896,29 @@ void EngagementService::runTurn(std::uint64_t groupId)
     // 先于一切材料取：取了之后被要求忘掉，这份材料就作废
     const ContinuousContext::Mark contextMark = continuity != nullptr ? continuity->contextOf(groupId).mark() : 0;
 
-    enum class TurnKind
-    {
-        Entry,
-        ColdEntry,
-        FollowUp,       // lull 轮
-        FollowUpWindow, // 追问窗口轮（提问文本同 FollowUp，只为给决策卡标触发类型）
-        Address,
-    };
     std::vector<GroupMessageRecord> records;
     std::string digest;
     std::int64_t compressedUpToSeq = 0;
     bool recallAvailable = false;
     std::string moodLine;
     std::string topicLine; // 提名字入场轮：提到她的那句（激活时的触发句）
-    TurnKind kind = TurnKind::FollowUp;
-    std::int64_t startTs = 0;
+    TurnReason reason = TurnReason::Lull;
     std::string previousSpeechDecision; // 当场察觉：她上一句话的决策 id（锁内快照）
     affect::SituationCard card; // 会话统计在锁内快照，只有非基线策略才用
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto it = sessions.find(groupId);
-        if (it == sessions.end() || it->second.state != EngagementState::Active)
-            return;
+        if (it == sessions.end() || !claimTurnLocked(it->second, progress))
+            return false;
         EngagementSession &session = it->second;
+        reason = *progress.reason;
 
         // 锁内快照触发语境与硬后盖（模型调用在锁外，可能耗时数秒）
         if (session.messagesSeen >= kMaxSessionMessages)
         {
             endSessionLocked(session, clock(), "消息量达上限", true);
-            return;
+            return false;
         }
-        kind = session.addressPending  ? TurnKind::Address
-               : session.coldPending     ? TurnKind::ColdEntry
-               : session.entryPending    ? TurnKind::Entry
-               : session.followUpPending ? TurnKind::FollowUpWindow
-                                         : TurnKind::FollowUp;
         const std::int64_t snapshotNow = clock();
         card.turnCount = session.turnCount;
         card.consecutivePasses = session.consecutivePasses;
@@ -839,7 +944,6 @@ void EngagementService::runTurn(std::uint64_t groupId)
             session.topicLine.clear();
             session.digest.clear();
         }
-        startTs = session.startTs;
         previousSpeechDecision = session.lastSpeechDecisionId;
         digest = session.digest;
         compressedUpToSeq = session.compressedUpToSeq;
@@ -848,7 +952,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         topicLine = session.topicLine;
         records = recordsOf(groupId);
         if (records.empty())
-            return;
+            return false;
     }
 
     // 材料装配（可能调 worker 压缩，在锁外）
@@ -860,29 +964,29 @@ void EngagementService::runTurn(std::uint64_t groupId)
         std::lock_guard<std::mutex> lock(mutex);
         auto it = sessions.find(groupId);
         if (it != sessions.end() && it->second.state == EngagementState::Active &&
-            it->second.startTs == startTs)
+            it->second.id == progress.sessionId)
         {
             it->second.digest = context.digest;
             it->second.compressedUpToSeq = context.compressedUpToSeq;
         }
         else
         {
-            return; // 会话已被结束/替换
+            return false; // 会话已被结束/替换
         }
     }
     if (context.material.empty())
-        return;
+        return false;
 
     // 当前材料里出现过的消息（召回时排除）
     std::vector<std::int64_t> shownSeqs = context.shownSeqs;
 
     std::string ask = kFollowUpAsk;
-    if (kind == TurnKind::Entry)
+    if (reason == TurnReason::NameEntry)
         ask = std::string(kEntryAsk) +
               (continuous && topicLine.empty() ? std::string() : "\n提到你的那句是：「" + topicLine + "」");
-    else if (kind == TurnKind::ColdEntry)
+    else if (reason == TurnReason::ColdEntry)
         ask = kColdEntryAsk;
-    else if (kind == TurnKind::Address)
+    else if (reason == TurnReason::Address)
         ask = kAddressAsk;
     // 事实卡（经历层 E0，ADR-026）：affect 开着且组合根接了部署者事实时才有，否则请求与此前
     // 逐字相同。现场事实每分钟都变，作为一行放在材料（每行以换行结尾）之后、提问语之前——本轮
@@ -951,8 +1055,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         if (!request)
         {
             // 读完材料之后被要求忘掉了：重新读一遍，从头来
-            runTurn(groupId);
-            return;
+            return true;
         }
         if (!request->openedBecause.empty())
             LOG_INFO("连续上下文重新开头（" + request->openedBecause + "）：群 " + std::to_string(groupId));
@@ -1002,17 +1105,17 @@ void EngagementService::runTurn(std::uint64_t groupId)
     // 不装配、不调用，记录走下面的事后基线原路；影子期（enforce=false）计划只进记录，
     // 之后的请求、工具与动作与基线逐字相同
     const char *const decisionSource =
-        kind == TurnKind::ColdEntry ? "engagement_cold_entry" : "engagement_turn";
+        reason == TurnReason::ColdEntry ? "engagement_cold_entry" : "engagement_turn";
     const bool policyDecides = recording && !affect::isBaselinePolicy(activePolicy);
     affect::Decision planned;
     std::vector<affect::ReplyCandidate> candidates; // 计划 v2 的 reply_to 只能从这里选（内存）
     if (policyDecides)
     {
         card.source = decisionSource;
-        card.triggerKind = kind == TurnKind::Address          ? "address"
-                           : kind == TurnKind::Entry          ? "name_mention"
-                           : kind == TurnKind::FollowUpWindow ? "follow_up_window"
-                           : kind == TurnKind::ColdEntry      ? "cold_spike"
+        card.triggerKind = reason == TurnReason::Address          ? "address"
+                           : reason == TurnReason::NameEntry          ? "name_mention"
+                           : reason == TurnReason::FollowUpWindow ? "follow_up_window"
+                           : reason == TurnReason::ColdEntry      ? "cold_spike"
                                                               : "lull";
         card.groupId = groupId;
         card.recentSummary = context.digest;
@@ -1107,7 +1210,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
     };
     std::vector<GroupLookup> lookups; // 这一轮查过什么、查到什么，留到以后几轮（ADR-056）
     hooks.localToolNames = {"recall_context"};
-    hooks.runLocalTool = [this, groupId, startTs, &shownSeqs, &bot, &lookups](const ResponseToolCall &call)
+    hooks.runLocalTool = [this, groupId, &progress, &shownSeqs, &bot, &lookups](const ResponseToolCall &call)
     {
         ToolResult result;
         // 预算检查与扣减（同群 lane 串行，这里仍以防万一加锁校验）
@@ -1116,7 +1219,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
             std::lock_guard<std::mutex> lock(mutex);
             auto it = sessions.find(groupId);
             if (it != sessions.end() && it->second.state == EngagementState::Active &&
-                it->second.startTs == startTs && it->second.recallUsed < kRecallBudget)
+                it->second.id == progress.sessionId && it->second.recallUsed < kRecallBudget)
             {
                 it->second.recallUsed += 1;
                 allowed = true;
@@ -1210,7 +1313,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         }
         recallTools.merge(loop.recalled);
         if (loop.stop == ToolLoopStop::ToolCancelled)
-            return;
+            return false;
         if (loop.stop == ToolLoopStop::RoundLimit)
             LOG_WARNING("会话轮工具轮次达上限（" + std::to_string(kTurnToolRounds) +
                         " 趟）仍在请求工具，本拍按沉默处理：群 " + std::to_string(groupId));
@@ -1219,7 +1322,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         {
             LOG_WARNING("会话轮调用失败（code=" + std::to_string(response.code) + "）：群 " +
                         std::to_string(groupId));
-            return;
+            return false;
         }
 
         turn = parseEngagementTurn(response);
@@ -1252,7 +1355,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
                                 toolContext, hooks);
                 recallTools.merge(again.recalled);
                 if (again.stop == ToolLoopStop::ToolCancelled)
-                    return;
+                    return false;
                 const bool retried = again.stop != ToolLoopStop::RoundLimit &&
                                      !again.response.cancelled && again.response.code == 200;
                 const EngagementTurn second = retried ? parseEngagementTurn(again.response) : turn;
@@ -1278,23 +1381,23 @@ void EngagementService::runTurn(std::uint64_t groupId)
     // 发言延后到锁外、且在执行记录落库之后再投递（R0.2）：回执可能很快回来，
     // 行必须先存在；锁内只改会话状态
     bool deliverPending = false;
+    bool submitReopened = false; // 离场时还有人叫她，重新开的那一段要交出去
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto it = sessions.find(groupId);
         if (it == sessions.end() || it->second.state != EngagementState::Active ||
-            it->second.startTs != startTs)
-            return; // 模型调用期间会话已被结束或替换
+            it->second.id != progress.sessionId)
+            return false; // 模型调用期间会话已被结束或替换
         EngagementSession &session = it->second;
-        session.addressPending = false;
-        session.entryPending = false;
-        session.coldPending = false;
-        session.followUpPending = false;
+        progress.settled = true;
+        // 入场轮她决定不加入，可期间又有人叫：不收场，接着看那一句
+        const bool staysForCall = isEntry(reason) && session.wanted == TurnReason::Address;
         session.lastTurnTs = now;
         session.newMessagesSinceTurn = 0;
         // 这一轮她若开口，在账本里算应答还是主动（ADR-024）：被点名/引用回复、提名字入场
         // 是有人叫她；追问窗口、lull、冷启动都是她主动开口，占发言份额
         const affect::SpeechKind speechKind =
-            (kind == TurnKind::Address || kind == TurnKind::Entry) ? affect::SpeechKind::Answer
+            (reason == TurnReason::Address || reason == TurnReason::NameEntry) ? affect::SpeechKind::Answer
                                                                   : affect::SpeechKind::Unprompted;
 
         switch (turn.kind)
@@ -1338,17 +1441,19 @@ void EngagementService::runTurn(std::uint64_t groupId)
                 presenceLocked(groupId).noteSpeech(now, speechKind);
             }
             // 与 @ 回复路径的 leave_topic 工具同一实现（ADR-024）
-            leaveLocked(groupId, now, turn.stepBack, turn.reason.empty() ? "模型离场" : turn.reason);
+            if (turn.stepBack || !staysForCall)
+                submitReopened = leaveLocked(groupId, now, turn.stepBack,
+                                             turn.reason.empty() ? "模型离场" : turn.reason);
             break;
         case EngagementTurn::Kind::Pass:
         default:
-            if (kind == TurnKind::ColdEntry || kind == TurnKind::Entry)
+            if (isEntry(reason) && !staysForCall)
             {
                 // 入场轮沉默 = 她决定不加入，直接收场（不是 pass 计数）：冷启动是没人叫她，
                 // 提名字是她读完现场判断"不是在叫我/不想接"（2026-10-31，判定器去掉后
                 // 顺口提到也会开会话，沉默若不收场她会被后续轮次反复追问）
                 endSessionLocked(session, now,
-                                 kind == TurnKind::ColdEntry ? "冷启动自决：暂不介入"
+                                 reason == TurnReason::ColdEntry ? "冷启动自决：暂不介入"
                                                              : "提名字自决：不接",
                                  false);
                 break;
@@ -1360,6 +1465,8 @@ void EngagementService::runTurn(std::uint64_t groupId)
             break;
         }
     }
+    if (submitReopened)
+        submitQueuedTurn(groupId);
 
     // M1 影子记录：会话锁外写 SQLite，避免阻塞其它群的 pump/onGroupMessage。
     // 基线：只记录实际发生的动作（事后）；策略决策时记录它的计划。都不改变动作；
@@ -1390,7 +1497,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto it = sessions.find(groupId);
-        if (it != sessions.end() && it->second.startTs == startTs)
+        if (it != sessions.end() && it->second.id == progress.sessionId)
             it->second.lastSpeechDecisionId = decisionId;
     }
 
@@ -1457,11 +1564,12 @@ void EngagementService::runTurn(std::uint64_t groupId)
         auto moodIt = sessions.find(groupId);
         if (!mood.empty() && moodIt != sessions.end() &&
             moodIt->second.state == EngagementState::Active &&
-            moodIt->second.startTs == startTs &&
+            moodIt->second.id == progress.sessionId &&
             // 这期间被要求忘掉了：这一句是照着旧内容说的，不留
             (continuity == nullptr || continuity->contextOf(groupId).mark() == contextMark))
             moodIt->second.moodLine = mood;
     }
+    return false;
 }
 
 std::size_t EngagementService::estimateTokens(const std::string &text)
@@ -1493,9 +1601,14 @@ void EngagementService::createSessionLocked(std::uint64_t groupId, const std::st
                                             const std::string &triggerMessageId, std::int64_t now,
                                             const char *source)
 {
+    // 交出去的任务按群排队，不跟着会话走：换了一段，排着的、正在跑的还是那一个
+    bool queued = false;
+    bool running = false;
     auto it = sessions.find(groupId);
     if (it != sessions.end())
     {
+        queued = it->second.queued;
+        running = it->second.running;
         LOG_INFO("旧会话上下文让位：群 " + std::to_string(groupId) + "（上一话题的触发句 " +
                  log_text::charCount(it->second.topicLine) + "）");
         sessions.erase(it);
@@ -1503,6 +1616,9 @@ void EngagementService::createSessionLocked(std::uint64_t groupId, const std::st
     EngagementSession session;
     if (continuity != nullptr)
         session.contextMark = continuity->contextOf(groupId).mark();
+    session.id = ++lastSessionId;
+    session.queued = queued;
+    session.running = running;
     session.groupId = groupId;
     session.topicLine = topicLine;
     session.startTs = now;
@@ -1519,6 +1635,8 @@ void EngagementService::endSessionLocked(EngagementSession &session, std::int64_
                                          const std::string &reasonForLog)
 {
     session.state = EngagementState::Ended;
+    session.wanted.reset();
+    session.lastCall.reset();
     session.endTs = now;
     session.endReason = forced ? "forced: " + reason : reason;
     // 会话结束不再给冷启动上冷却（2026-11-21）：再进不进由她看现场定
