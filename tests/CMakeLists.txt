@@ -164,12 +164,17 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}/transport_contract_test.py
             --driver $<TARGET_FILE:transport_contract_driver>
     )
-    add_test(
-        NAME TransportRecoveryPython
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/transport_recovery_test.py
-            --driver $<TARGET_FILE:transport_contract_driver>
-    )
+    # 各项检查互不依赖，多半在等时限到：分成几份同时跑
+    set(transport_recovery_parts 4)
+    foreach(part RANGE 1 ${transport_recovery_parts})
+        add_test(
+            NAME TransportRecoveryPython.${part}
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/transport_recovery_test.py
+                --driver $<TARGET_FILE:transport_contract_driver>
+                --part ${part}/${transport_recovery_parts}
+        )
+    endforeach()
     add_test(
         NAME ArchitectureDependencyPython
         COMMAND ${Python3_EXECUTABLE}

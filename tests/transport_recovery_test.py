@@ -603,15 +603,24 @@ CHECKS = [
 ]
 
 
+def part_of(checks, part):
+    """“2/4” = 分成 4 份里的第 2 份。轮流发，哪一份都不漏、不重，新加的检查也自动在其中。"""
+    number, total = map(int, part.split("/"))
+    if not 1 <= number <= total:
+        raise SystemExit(f"没有这一份：{part}")
+    return checks[number - 1::total]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--driver", required=True)
     parser.add_argument("--only", default="", help="只跑名字里含有它的用例")
+    parser.add_argument("--part", default="1/1", help="只跑其中一份，如 2/4；几份可以同时跑")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
 
     failed = []
-    for check in (check for check in CHECKS if args.only in check.__name__):
+    for check in (check for check in part_of(CHECKS, args.part) if args.only in check.__name__):
         for _ in range(args.repeat):
             started = time.monotonic()
             try:
