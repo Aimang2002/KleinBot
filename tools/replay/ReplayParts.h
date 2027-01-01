@@ -1,7 +1,7 @@
 #ifndef TOOLS_REPLAY_PARTS_H
 #define TOOLS_REPLAY_PARTS_H
 
-// 会话轮导出（ReplayDump.cpp）与被 @ 回复导出（AtReplyDump.cpp）共用的零件：读场景字段、
+// 会话轮（ReplayDump.cpp）、被 @（AtReplyDump.cpp）、私聊（PrivateReplyDump.cpp）三种导出共用的零件：读场景字段、
 // 只记录不发出的模型出口、把请求写成导出格式。只给 tools/replay 内部用。
 
 #include "ReplayDump.h"
@@ -56,6 +56,9 @@ void writeFile(const std::string &path, const std::string &text);
 using EntryOriginOf = std::function<std::string(const nlohmann::json &entry, std::uint64_t person)>;
 void writeGroupCard(const nlohmann::json &scene, GroupCards &cards);
 void writePersonCard(const nlohmann::json &person, PersonCards &cards, const EntryOriginOf &originOf = {});
+
+// 场景的 knowledge 写进认识账本（dbPath 里的表要已经建好）。here / user 是旧认识挂着的群与人
+void seedKnowledge(const nlohmann::json &scene, const std::string &dbPath, std::int64_t at);
 
 nlohmann::json messagesJson(const ChatRequest &request);
 nlohmann::json toolsJson(const std::vector<std::string> &schemas);

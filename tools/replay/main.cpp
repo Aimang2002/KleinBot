@@ -1,10 +1,12 @@
-// kleinbot_replay_dump [--at-reply [--split [--continuous]] | --reflection | [--web-tools] [--continuous]] <场景.json> <输出.json>
+// kleinbot_replay_dump [--at-reply [--split [--continuous]] | --private [--split] [--no-knowledge] | --reflection | [--web-tools] [--continuous]] <场景.json> <输出.json>
 // 把一个虚构现场本来要发给主模型的请求导出成 JSON（见 ReplayDump.h）。日志照常打到标准输出，
 // 所以结果写文件、不走标准输出。运行时会切到一个临时目录，库文件与日志都建在里面，结束时删掉。
 // --reflection 导出回想请求，见 ReflectionDump.h；--at-reply 导出群里被 @ 后的回复请求，见 AtReplyDump.h，
 // 加 --split 按会话拆分打开后的样子装配。--continuous 按连续上下文打开后的样子导出连续几轮；和 --at-reply
 // 一起用时要加 --split，被 @ 与主动接话可以交替。
+// --private 导出私聊的回复请求，见 PrivateReplyDump.h；加 --no-knowledge 不带认识，别的一字不差。
 #include "AtReplyDump.h"
+#include "PrivateReplyDump.h"
 #include "ReplayDump.h"
 #include "ReflectionDump.h"
 
@@ -20,6 +22,8 @@ int main(int argc, char **argv)
 {
     replay::DumpOptions options;
     bool atReply = false;
+    bool privateReply = false;
+    bool noKnowledge = false;
     bool split = false;
     bool reflection = false;
     bool webTools = false;
@@ -37,6 +41,10 @@ int main(int argc, char **argv)
             reflection = true;
         else if (std::string(argv[index]) == "--at-reply")
             atReply = true;
+        else if (std::string(argv[index]) == "--private")
+            privateReply = true;
+        else if (std::string(argv[index]) == "--no-knowledge")
+            noKnowledge = true;
         else if (std::string(argv[index]) == "--split")
             split = true;
         else
@@ -44,7 +52,7 @@ int main(int argc, char **argv)
     }
     if (paths.size() != 2)
     {
-        std::cerr << "用法：kleinbot_replay_dump [--at-reply [--split [--continuous]] | --reflection | [--web-tools] [--continuous]] <场景.json> <输出.json>" << std::endl;
+        std::cerr << "用法：kleinbot_replay_dump [--at-reply [--split [--continuous]] | --private [--split] [--no-knowledge] | --reflection | [--web-tools] [--continuous]] <场景.json> <输出.json>" << std::endl;
         return 2;
     }
     if (reflection && webTools)
@@ -62,9 +70,19 @@ int main(int argc, char **argv)
         std::cerr << "--continuous 不能与 --reflection 同时使用；与 --at-reply 一起用时要加 --split" << std::endl;
         return 2;
     }
-    if (split && !atReply)
+    if (privateReply && (atReply || reflection || webTools || options.continuous))
     {
-        std::cerr << "--split 要和 --at-reply 一起用" << std::endl;
+        std::cerr << "--private 只能和 --split、--no-knowledge 一起用" << std::endl;
+        return 2;
+    }
+    if (split && !atReply && !privateReply)
+    {
+        std::cerr << "--split 要和 --at-reply 或 --private 一起用" << std::endl;
+        return 2;
+    }
+    if (noKnowledge && !privateReply)
+    {
+        std::cerr << "--no-knowledge 要和 --private 一起用" << std::endl;
         return 2;
     }
     std::error_code ignored;
@@ -98,6 +116,8 @@ int main(int argc, char **argv)
             request = replay::dumpContinuousAtReplyScene(scene, workDir);
         else if (atReply)
             request = replay::dumpAtReplyScene(scene, workDir, split);
+        else if (privateReply)
+            request = replay::dumpPrivateReplyScene(scene, workDir, {split, !noKnowledge});
         else if (reflection)
             request = replay::dumpReflectionScene(scene);
         else

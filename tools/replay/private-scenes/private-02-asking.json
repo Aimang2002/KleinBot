@@ -1,0 +1,23 @@
+{
+  "id": "private-02-asking",
+  "pins": "问一件具体的事：有“先给结论”的教导；以前说过的话经召回进请求",
+  "bot": {"name": "小满"},
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "asker": {"user": 1001, "nickname": "阿青"},
+  "history": [
+    {"role": "user", "text": "我那台旧笔记本是八年前买的，四个G内存", "ts": -90000, "venue": "private"},
+    {"role": "assistant", "text": "能撑到现在也算功臣了", "ts": -89990, "venue": "private"},
+    {"role": "user", "text": "在吗", "ts": -120, "venue": "private"},
+    {"role": "assistant", "text": "在", "ts": -110, "venue": "private"}
+  ],
+  "memories": [
+    {"text": "用户有一台八年前买的旧笔记本，内存四个G", "type": "profile", "source_line": 1}
+  ],
+  "knowledge": [
+    {"text": "当别人说累、说烦时，我先接一句体谅，不急着给办法", "strength": 0.8},
+    {"text": "当别人只是随口一说时，我也随口回一句，不展开", "strength": 0.7},
+    {"text": "当别人问我具体的事时，我先给结论，再说为什么", "teaching": true},
+    {"text": "当我不确定时，我直说不确定", "teaching": true}
+  ],
+  "say": {"text": "我之前说过我那台旧笔记本内存多大来着，加一条还值不值", "id": "m1"}
+}

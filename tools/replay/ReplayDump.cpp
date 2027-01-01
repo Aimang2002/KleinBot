@@ -24,9 +24,8 @@
 #include "UserSession/UserSessionService.h"
 #include "utils/Live.h"
 
-// 账本按指定强度种条目、群卡接记忆库：与测试用同一份，不复制
+// 群卡接记忆库：与测试用同一份，不复制
 #include "../../tests/GroupCardFixture.h"
-#include "../../tests/LegacyKnowledgeSeed.h"
 
 #include <algorithm>
 #include <ctime>
@@ -148,30 +147,7 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
     affect::KnowledgeLedger ledger(conversationDb, clock);
     if (!ledger.open())
         throw DumpError("认识账本打不开");
-    if (const auto found = scene.find("knowledge"); found != scene.end() && found->is_array())
-    {
-        int index = 0;
-        for (const json &item : *found)
-        {
-            const std::string text = textOf(item, "text");
-            if (text.empty())
-                throw DumpError("knowledge 的每一条都要有 text");
-            const bool teaching = item.value("teaching", false);
-            const double strength = item.value("strength", teaching ? 1.0 : 0.6);
-            // kind / here / user（可选）：线上还留着挂在群上、人上的旧条目，真实场景要原样带得进来
-            const std::string kind = textOf(item, "kind", "habit");
-            if (kind != "habit" && kind != "style" && kind != "group" && kind != "person")
-                throw DumpError("knowledge 的 kind 只能是 habit / style / group / person");
-            const std::uint64_t scopeGroup = item.value("here", kind == "group") ? kSceneGroup : 0;
-            const std::uint64_t scopeUser = kind == "person" ? userOf(item) : 0;
-            // 说话方式（ADR-044）只能是全局的；带不带由这一轮现场里群友说的话决定，种法与 habit 相同
-            if (kind == "style" && (scopeGroup != 0 || scopeUser != 0))
-                throw DumpError("style 只能是全局的，不能挂在群上或人上");
-            if (seedLegacyKnowledge(conversationDb, kind, scopeGroup, scopeUser, "scene_" + std::to_string(++index), text, base,
-                                    strength, teaching ? "teaching" : "reflection") == 0)
-                throw DumpError("认识种不进账本：" + text);
-        }
-    }
+    seedKnowledge(scene, conversationDb, base);
 
     GroupCardFixture groupCardStore(workDir + "/memory.db");
     writeGroupCard(scene, groupCardStore.cards);

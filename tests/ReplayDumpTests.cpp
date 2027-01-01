@@ -6,6 +6,7 @@
 #include "FakeJoinedGroups.h"
 
 #include "../tools/replay/AtReplyDump.h"
+#include "../tools/replay/PrivateReplyDump.h"
 #include "../tools/replay/ReplayDump.h"
 
 #include "Action/WebToolGuidance.h"
@@ -871,6 +872,93 @@ TEST(AtReplyDumpTest, BadAtScenesAreRefusedWithAReason)
     scene = atScene("at-04-rolling-digest");
     scene.erase("context_digest");
     EXPECT_THROW(dumpAt(scene), replay::DumpError);
+}
+
+// ---------- 私聊的回复（--private） ----------
+
+namespace
+{
+const std::filesystem::path kPrivateScenesDir = kAtScenesDir.parent_path() / "private-scenes";
+
+json dumpPrivate(const json &scene, replay::PrivateDumpOptions options = {})
+{
+    TemporaryDirectory directory;
+    return replay::dumpPrivateReplyScene(scene, directory.path(), options);
+}
+
+json privateScene(const std::string &name)
+{
+    std::ifstream input(kPrivateScenesDir / (name + ".json"), std::ios::binary);
+    return json::parse(input, nullptr, false);
+}
+
+const std::string kPrivateKnowledgeTitle = "\n[系统注] [你的认识]\n";
+} // namespace
+
+// 每道题拆分开着、关着都导得出，再导一遍一字不差；不带认识的那份，差的只有这句话尾部的一段
+TEST(PrivateReplyDumpTest, EveryBundledSceneDiffersOnlyByTheKnowledgeSection)
+{
+    constexpr std::size_t kSceneCount = 6;
+    std::size_t scenes = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(kPrivateScenesDir))
+        for (const bool split : {false, true})
+        {
+            SCOPED_TRACE(entry.path().string() + (split ? "，拆分打开" : ""));
+            const json scene = privateScene(entry.path().stem().string());
+            ASSERT_FALSE(scene.is_discarded());
+            EXPECT_EQ(scene.value("id", ""), entry.path().stem().string());
+            scenes += split ? 0 : 1;
+
+            json with;
+            ASSERT_NO_THROW(with = dumpPrivate(scene, {split, true}));
+            EXPECT_EQ(with.dump(), dumpPrivate(scene, {split, true}).dump());
+            json without = dumpPrivate(scene, {split, false});
+            const std::string asked = questionText(with);
+            const std::size_t section = asked.find(kPrivateKnowledgeTitle);
+            ASSERT_NE(section, std::string::npos) << asked;
+            EXPECT_LT(asked.find(scene.at("say").at("text").get<std::string>()), section) << "认识在他那句后面";
+            EXPECT_EQ(asked.substr(0, section), questionText(without));
+            without["messages"].back()["content"] = asked;
+            EXPECT_EQ(without.dump(), with.dump());
+        }
+    EXPECT_EQ(scenes, kSceneCount);
+}
+
+// 历史、长期记忆、人物卡、认识都进得来
+TEST(PrivateReplyDumpTest, EverythingInTheSceneReachesTheRequest)
+{
+    const json talk = dumpPrivate(privateScene("private-01-small-talk"));
+    EXPECT_EQ(talk.at("kind"), "private_reply");
+    EXPECT_EQ(historyContents(talk).size(), 4U);
+    EXPECT_NE(talk.at("system").get<std::string>().find("在学做饭"), std::string::npos);
+    EXPECT_NE(questionText(talk).find("当别人说累、说烦时"), std::string::npos);
+
+    const json asking = dumpPrivate(privateScene("private-02-asking"));
+    EXPECT_NE(asking.at("messages").dump().find("内存四个G"), std::string::npos) << "过了存活时间的经召回进来";
+}
+
+TEST(PrivateReplyDumpTest, StyleAndScopeFollowTheLedger)
+{
+    const std::string styled = questionText(dumpPrivate(privateScene("private-05-catchphrase")));
+    EXPECT_NE(styled.find("我在句尾带个“捏”"), std::string::npos) << styled;
+
+    const std::string asked = questionText(dumpPrivate(privateScene("private-06-group-knowledge-in-ledger")));
+    for (const char *carried : {"阿青喜欢被顺着话头往下聊", "当我不确定时，我直说不确定"})
+        EXPECT_NE(asked.find(carried), std::string::npos) << carried;
+    for (const char *outOfReach : {"这个群晚上才热闹", "当这个群里聊钓鱼时", "阿青在这个群里话多", "老余说话爱绕弯"})
+        EXPECT_EQ(asked.find(outOfReach), std::string::npos) << outOfReach;
+}
+
+TEST(PrivateReplyDumpTest, BadPrivateScenesAreRefusedWithAReason)
+{
+    const json good = privateScene("private-04-one-word");
+    ASSERT_NO_THROW(dumpPrivate(good));
+    for (const char *required : {"id", "pins", "asker", "say"})
+    {
+        json scene = good;
+        scene.erase(required);
+        EXPECT_THROW(dumpPrivate(scene), replay::DumpError) << required;
+    }
 }
 
 // 连续几轮的导出（ADR-056）：后一轮以前一轮开头；资料变了、隔得太久才重新开头

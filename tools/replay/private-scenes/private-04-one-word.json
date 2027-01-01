@@ -1,0 +1,18 @@
+{
+  "id": "private-04-one-word",
+  "pins": "只发一个词：没有检索得到的内容，认识照带",
+  "bot": {"name": "小满"},
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "asker": {"user": 1001, "nickname": "阿青"},
+  "history": [
+    {"role": "user", "text": "刚到家", "ts": -700, "venue": "private"},
+    {"role": "assistant", "text": "路上堵吗", "ts": -690, "venue": "private"}
+  ],
+  "knowledge": [
+    {"text": "当别人说累、说烦时，我先接一句体谅，不急着给办法", "strength": 0.8},
+    {"text": "当别人只是随口一说时，我也随口回一句，不展开", "strength": 0.7},
+    {"text": "当别人问我具体的事时，我先给结论，再说为什么", "teaching": true},
+    {"text": "当我不确定时，我直说不确定", "teaching": true}
+  ],
+  "say": {"text": "嗯", "id": "m1"}
+}

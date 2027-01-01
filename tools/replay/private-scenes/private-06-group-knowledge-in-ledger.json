@@ -1,0 +1,25 @@
+{
+  "id": "private-06-group-knowledge-in-ledger",
+  "pins": "账本里混着群的认识：只在某个群里成立的、关于别人的都不带，只带全局的与关于对方的",
+  "bot": {"name": "小满"},
+  "soul": "你是小满，一个常年泡在几个闲聊群里的普通群友。\n你说话随意，想到什么说什么，有时候话多有时候懒得理人。",
+  "asker": {"user": 1001, "nickname": "阿青"},
+  "history": [
+    {"role": "user", "text": "群里今天好热闹", "ts": -600, "venue": "group", "group": 10001},
+    {"role": "assistant", "text": "老余又在讲他那条鱼", "ts": -590, "venue": "group", "group": 10001},
+    {"role": "user", "text": "刚才群里说的你看见没", "ts": -200, "venue": "private"},
+    {"role": "assistant", "text": "看见了一半", "ts": -190, "venue": "private"}
+  ],
+  "knowledge": [
+    {"text": "这个群晚上才热闹，白天没人", "kind": "group"},
+    {"text": "当这个群里聊钓鱼时，我跟着起哄", "here": true},
+    {"text": "阿青在这个群里话多", "kind": "person", "user": 1001, "here": true},
+    {"text": "老余说话爱绕弯，要听到最后", "kind": "person", "user": 1002},
+    {"text": "阿青喜欢被顺着话头往下聊，不喜欢被考问", "kind": "person", "user": 1001},
+    {"text": "当别人说累、说烦时，我先接一句体谅，不急着给办法", "strength": 0.8},
+    {"text": "当别人只是随口一说时，我也随口回一句，不展开", "strength": 0.7},
+    {"text": "当别人问我具体的事时，我先给结论，再说为什么", "teaching": true},
+    {"text": "当我不确定时，我直说不确定", "teaching": true}
+  ],
+  "say": {"text": "你说他到底钓没钓上来", "id": "m1"}
+}

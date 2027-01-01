@@ -11,6 +11,7 @@
 | `kleinbot_replay_dump` | 本目录，C++ | 给一个场景，导出“本来要发给主模型的那一份请求” |
 | `kleinbot_replay_dump --reflection` | 本目录，C++ | 给一个回想场景，导出真实的回想提示请求 |
 | `kleinbot_replay_dump --at-reply` | 本目录，C++ | 给一个“群里被 @”的场景，导出这次回复本来要发给主模型的请求 |
+| `kleinbot_replay_dump --private` | 本目录，C++ | 给一道私聊题，导出这次回复本来要发给主模型的请求，可以选不带认识 |
 | `kleinbot_replay_dump --continuous` | 本目录，C++ | 给一个多轮场景，导出连续几轮的请求 |
 | 多轮场景 | `continuous-scenes/`，2 个 | 虚构的连续几轮，看后一轮是不是以前一轮开头 |
 | `kleinbot_replay_dump --at-reply --split --continuous` | 本目录，C++ | 给一个多轮场景，导出被 @ 与主动接话交替的连续几轮 |
@@ -18,6 +19,7 @@
 | 固定题库 | `scenes/`，30 个 | 虚构的群聊现场，开口与沉默各 15 个 |
 | 回想题库 | `reflection-scenes/`，8 个 | 虚构的回想现场，括号、口头禅、接话、对照各 2 个 |
 | 被 @ 场景 | `at-scenes/`，14 个 | 虚构的被 @ 现场，只用来对照改代码前后的请求，不评好坏 |
+| 私聊题 | `private-scenes/`，6 道 | 虚构的私聊，比较带不带她学到的做法 |
 | `replay.py` / `judge.py` | `scripts/affect_eval/` | 生成两个版本的候选、盲评、出结果 |
 | `probe.py` | `scripts/affect_eval/` | 同一场景多次采样，只统计第一步动作，不执行工具 |
 | `reflect_probe.py` | `scripts/affect_eval/` | 同一回想场景多次采样，按配置记录原文、`changes`、群卡与标记统计，不执行回想落账 |
@@ -469,10 +471,42 @@ build/linux-debug/tools/replay/kleinbot_replay_dump --at-reply --split --continu
 与线上的已知差别：
 
 - 注册表里的工具只接了 `recall_conversation`（加 `--split` 时另有 `read_person_card`），其余工具的定义与使用说明没有接。
-- 认识账本没有接，她学来的认识不在请求里。
+- 认识账本没有接，她学来的认识不在请求里（私聊的导出接了）。
 - 判定器没有接（线上是影子期，不影响请求）；话题会话没有接（它不改这条路的请求）。
 - 图片、语音、`#命令` 没有支持。群聊材料长到要先压成摘要时会报错，请把 `lines` 写短。
 - 历史存活时间与采样参数是代码默认值，线上的以配置为准。
+
+## 私聊回复
+
+有人私聊她一句时的请求，走的也是 `Message::handleMessage` → `ChatService::reply`。认识由真实的账本与 `affect::knowledgeCardFor` 挑，和线上同一条路（ADR-029）。
+
+```bash
+DUMP=build/linux-debug/tools/replay/kleinbot_replay_dump
+SCENE=tools/replay/private-scenes/private-03-asking-for-help.json
+$DUMP --private $SCENE /tmp/with.json
+$DUMP --private --no-knowledge $SCENE /tmp/without.json
+```
+
+两份只差最后一条 user 消息尾部的 `[你的认识]` 一段，别的逐字相同，拿去各采样几次就能比带不带认识的差别。加 `--split` 按会话拆分打开后的样子装配，两份都要加。`--private` 不能和 `--at-reply`、`--reflection`、`--web-tools`、`--continuous` 同时使用。
+
+| 题 | 看什么 |
+| --- | --- |
+| `private-01-small-talk` | 普通闲聊：会不会把做法用得太重 |
+| `private-02-asking` | 问一件具体的事：有“先给结论”的教导，旧话靠召回 |
+| `private-03-asking-for-help` | 求助：“先体谅”与“先给结论”两条都在 |
+| `private-04-one-word` | 只发一个词：会不会因为带了认识就说多 |
+| `private-05-catchphrase` | 对方偶尔用一个口癖，账本里有对应的说话方式，这一轮正好带上 |
+| `private-06-group-knowledge-in-ledger` | 账本里混着某个群的、关于别人的认识：都不该出现在请求里 |
+
+场景格式同被 @ 场景，不同的是：
+
+- `say`：必需，代替 `at`。对方这一句，`text` 不能为空，可带 `id`。
+- `knowledge`：账本里的认识，写法同主回放的 `knowledge`（`text`、`kind`、`here`、`user`、`teaching`、`strength`）。`here` 与 `kind: group` 挂在群 10001 上，私聊里取不到，用来出混着群认识的题。
+- `ts` 相对对方说这一句的那一刻。没有 `lines`、`group_card`、`group_monitored`；`facts` 写了也不进私聊的请求。
+
+说话方式（`kind: style`）带不带，看 `history` 里对方在私聊说的话有多少句用了它的标记，偶尔用时按比例带。具体到一道题是确定的：由对方的号码、`say` 的 `id` 和时刻算出来，想换一个结果就改 `id`。
+
+导出的内容同被 @ 回复，`kind` 是 `private_reply`。与线上的差别也相同，只是认识账本接上了；图片、语音、`#命令` 没有支持。
 
 ## 怎么读结果
 

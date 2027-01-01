@@ -433,6 +433,26 @@ TEST(ReplyMaterialTest, PrivateStyleFollowsHowOftenThisPersonUsesIt)
     EXPECT_TRUE(turnsCarryingStyle(often, [](int index) { return plainOr(index % 3 == 0, "又睡过头了（"); }).empty());
 }
 
+// 眼前这一句也算：之前没用过，这一句第一次用
+TEST(ReplyMaterialTest, PrivateStyleCountsTheSentenceBeingAnswered)
+{
+    constexpr std::uint64_t kFirstPerson = 100;
+    constexpr int kPeople = 40;
+    ReplyWorld world(withAffect(Mode::Together));
+    turnsCarryingStyle(world, [](int) { return plainOr(false, {}); });
+    int carried = 0;
+    for (std::uint64_t person = kFirstPerson; person < kFirstPerson + kPeople; ++person)
+    {
+        for (int line = 0; line < 9; ++line)
+            world.parts.store.append(person, "user", "今天吃什么", world.now,
+                                     testConversationIdOf(ConversationKind::Direct, person));
+        world.message.handleMessage(privateText(person, "又睡过头了（"));
+        carried += contains(world.seen.chats.back().history.back().content, "我在句尾补一个") ? 1 : 0;
+    }
+    EXPECT_GT(carried, 0);
+    EXPECT_LT(carried, kPeople / 2);
+}
+
 // 算的是对方自己打的字：我们写的说明、附件的标签、她自己的话、对方在群里说的、很早以前说的都不算
 TEST(ReplyMaterialTest, PrivateStyleCountsOnlyWhatThisPersonTypedHereLately)
 {
