@@ -226,7 +226,7 @@ MASK64 = (1 << 64) - 1
 
 
 def fnv1a64(text):
-    """FNV-1a 64 位，按 UTF-8 字节。C++ 侧 utils/Hash 的同名纯函数必须给出同一个值。"""
+    """FNV-1a 64 位，按 UTF-8 字节。"""
     value = FNV_OFFSET_BASIS
     for byte in text.encode("utf-8"):
         value ^= byte
@@ -237,6 +237,6 @@ def fnv1a64(text):
 def holdout_day(group_id, local_date_iso):
     """按（群，本地日期）分组：哈希为奇数是对照组（只带教导），偶数照常。
 
-    返回 True 表示这一天这个群属于对照组。
+    返回 True 表示这一天这个群属于对照组。分组只在评测期内生效（2026-12-08 到 2027-01-01，ADR-042）。
     """
     return fnv1a64("{}|{}".format(int(group_id), local_date_iso)) % 2 == 1
