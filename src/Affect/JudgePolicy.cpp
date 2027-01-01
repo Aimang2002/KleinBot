@@ -435,6 +435,16 @@ int JudgePolicy::callsThisHour(std::uint64_t groupId) const
                                           { return at > now - kBudgetWindowSeconds; }));
 }
 
+std::optional<HourlyUse> JudgePolicy::hourlyUse(std::uint64_t groupId) const
+{
+    return HourlyUse{callsThisHour(groupId), kJudgeCallsPerHour};
+}
+
+bool JudgePolicy::mayStaySilent(const SituationCard &card) const
+{
+    return contains(allowedActions(card), "no_reply");
+}
+
 Decision JudgePolicy::decide(const SituationCard &card, const std::string &transientMaterial)
 {
     return decideFor(card, transientMaterial, {});

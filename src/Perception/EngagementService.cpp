@@ -4,7 +4,7 @@
 #include "../Affect/DecisionRecorder.h"
 #include "../Affect/FactsCard.h"
 #include "../Affect/InTheMoment.h"
-#include "../Affect/JudgePolicy.h"
+#include "../Affect/DecisionPolicy.h"
 #include "../Affect/KnowledgeRecall.h"
 #include "../Affect/PlanTask.h"
 #include "../Affect/ReplyCheck.h"
@@ -1121,10 +1121,10 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         card.recentSummary = context.digest;
         card.moodLine = moodLine;
         card.lullHourlyCap = static_cast<int>(kLullHourlyCap);
-        if (const auto *judge = dynamic_cast<const affect::JudgePolicy *>(activePolicy))
+        if (const std::optional<affect::HourlyUse> use = activePolicy->hourlyUse(groupId))
         {
-            card.judgeCallsThisHour = judge->callsThisHour(groupId);
-            card.judgeCallsCap = affect::JudgePolicy::kJudgeCallsPerHour;
+            card.judgeCallsThisHour = use->used;
+            card.judgeCallsCap = use->cap;
         }
         card.localHour = currentLocalHour();
         card.availableTools = {"group_say", "leave_topic"};
@@ -1141,7 +1141,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     }
 
     // R1.c 生效（enforce=true）：no_reply 只在 judge 能说"不"的轮次（lull / 冷启动，
-    // JudgePolicy::allowedActions 唯一定义）兑现为不调主模型——有人叫她的轮次即使拿到
+    // 由策略的 mayStaySilent 回答）兑现为不调主模型——有人叫她的轮次即使拿到
     // no_reply 也照常请求（enforce 侧第二道守卫）。其余计划给分寸注记，并按 tool_policy
     // 收窄注册表工具及其使用规则（契约重建；生效期前缀本就逐轮变化）；会话动词不动，
     // 她仍可沉默/离场
@@ -1151,10 +1151,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     std::vector<std::string> enforcedToolNames;
     if (enforcing)
     {
-        const std::vector<std::string> quietAllowed = affect::JudgePolicy::allowedActions(card);
-        plannedSilence = planned.plan.action == "no_reply" &&
-                         std::find(quietAllowed.begin(), quietAllowed.end(), "no_reply") !=
-                             quietAllowed.end();
+        plannedSilence = planned.plan.action == "no_reply" && activePolicy->mayStaySilent(card);
         if (!plannedSilence)
         {
             enforcedToolNames = filterToolNames(offeredToolNames, planned.plan);

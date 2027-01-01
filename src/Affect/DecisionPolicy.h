@@ -6,6 +6,7 @@
 #include "SituationCard.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,13 @@ struct ReplyCandidate
     std::string text;      // 原文（judge 核对 occasion 有没有照抄原文用）
 };
 
+// 有小时预算的策略：最近一小时在一个群里用了几次、上限几次
+struct HourlyUse
+{
+    int used = 0;
+    int cap = 0;
+};
+
 // 决策点（R1）：两条群回应路径在调用表达模型前都经过同一个策略，得到一份
 // BehaviorPlan。BaselinePolicy 复现既有行为；JudgePolicy 由 worker 模型产出计划，
 // 任何失败回退 Baseline（= 交给她本人，绝不回退成沉默）。
@@ -51,6 +59,11 @@ public:
     }
     virtual std::string version() const = 0;     // "baseline_v2.4.1" / "judge_v2"
     virtual std::string planVersion() const = 0; // "baseline_plan_v1" / "judge_plan_v2"
+
+    // 没有小时预算的返回空
+    virtual std::optional<HourlyUse> hourlyUse(std::uint64_t) const { return std::nullopt; }
+    // 这种情况下计划“不开口”能不能照办。不能时仍交给她本人：有人叫她，不由策略替她沉默
+    virtual bool mayStaySilent(const SituationCard &) const { return false; }
 
     // 按给定的配置快照选出这一次实际生效的策略。普通策略就是自己；稳定外壳
     // （SwitchingPolicy）按 affect.enabled / affect.policy 选基线或 judge。

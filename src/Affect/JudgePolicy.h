@@ -68,6 +68,8 @@ public:
                        const std::vector<ReplyCandidate> &candidates) override;
     std::string version() const override { return "judge_v2"; }
     std::string planVersion() const override { return "judge_plan_v2"; }
+    std::optional<HourlyUse> hourlyUse(std::uint64_t groupId) const override;
+    bool mayStaySilent(const SituationCard &card) const override;
 
     // 事实卡（经历层 E0）：组合根在启动线程前设置一次。空函数（默认）= 不加事实卡；
     // 设置后每次决策在 prompt 里加“关于她的事实”（来源返回非空时）与“此刻”两段。
@@ -78,7 +80,7 @@ public:
 
     // 按当前配置解析出的模型名（不含端点/密钥）；记录里用的是 Decision::modelLabel
     std::string modelLabel() const;
-    int callsThisHour(std::uint64_t groupId) const;          // 供 card.judgeCallsThisHour
+    int callsThisHour(std::uint64_t groupId) const;
 
     static std::string systemPrompt();
     // soul（人格原文）、deployerFacts（部署者事实原文）、sceneFacts（affect::sceneFactsNote 的
