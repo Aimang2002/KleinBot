@@ -73,71 +73,6 @@ constexpr double kMemberPriorDaily = 0.2;            // 冷启动先验：人数
 constexpr std::int64_t kArmSeconds = 2 * 60 * 60;    // 武装期：观察满 2 小时才启用
 constexpr std::size_t kColdWindowMessages = 15;      // 冷启动入场材料条数
 
-// 会话轮契约：动作三选一是机制（原样保留），其后一小段语用层只讲"先看懂再开口"——
-// 2026-10-31 改写：此前十条"像真人一样说话"清单反而让她表演（2026-10-30 21:31
-// 现场：不知道 lulu 是主播、误读"拆"，冷入场用人设腔硬接旧话头，被当场纠正）。
-// 不懂装懂是最尴尬的；问一句、查一下、短反应都比一本正经的猜测好。
-// 人格决定说话的味道，不决定说什么（soul 是灵魂，2026-09-17 用户定规）
-// 经历层 E1（ADR-027，用户 2026-11-20 确认 §11 第 6 项）：计划 v2 生效时只留前一段机制
-//（kEngagementMechanism），后一段语用清单（kEngagementPragmatics）由每轮计划取代；
-// 影子期、回退基线、affect 关着时仍是两段相连的原文（kEngagementContract），逐字不变
-const char *const kEngagementMechanism =
-    "\n\n[系统注] 你在QQ群里跟进一个话题，你的每轮输出是一次群插话，不是一对一对话。"
-    "每轮动作三选一："
-    "①要说话就调用 group_say，text 就是那句话本身（原样发出，不要引号、前缀或解释）；"
-    "②这一拍没有增量、时机不对或还没轮到你：不调用任何工具、不输出任何文字；"
-    "③跟进该结束（话题已翻页/无话可说/明显没人接你的话）就调用 leave_topic："
-    "reason 写一句话理由（只进日志，不会发到群里），final_text 是离场前想留下的最后一句（可为空）。"
-    "绝不直接用文字回复——文字内容只有经 group_say 才会被发出。";
-
-const char *const kEngagementPragmatics =
-    "先看懂再开口：读一遍现场——他们在聊什么、谁在跟谁说、话题走到哪了。"
-    "里面有你不认识的人名、圈内梗、缩写、事件，或者你拿不准某句话的意思，就先挑出最关键的那一个："
-    "直接问一句（\"lulu是谁？\"），或者查一下；弄清楚了再回看上下文，必要时先确认一句（\"你是说…？\"）。"
-    "不懂装懂、靠猜给出一句看上去很正常的话，是群聊里最尴尬的事。"
-    "群里大家怎么说话，你就差不多怎么说（长度、语气）。"
-    "你的话要能看出是在接谁的哪句；接最新的那个话头，旧话头放下。"
-    "人设台词不是填空用的：别为了显得有个性硬塞人设里的梗。人格决定你说话的味道，不决定你说什么。"
-    "别人直接点名你、问你还没被回答的问题时，通常该回应——但先从上下文判断是不是真的在跟你说话；"
-    "名字被提到不等于在叫你，接不接由你决定。";
-
-const std::string kEngagementContract = std::string(kEngagementMechanism) + kEngagementPragmatics;
-
-// 计划 v2 生效时的提问语（经历层 E1）：只说明上面是什么，做什么由本轮任务句给出
-const char *const kPlannedAsk = "\n\n以上是群聊现场。";
-
-const char *const kRecallAvailableNote =
-    "\n\n[系统注] 你还有 1 次上下文召回机会：材料不足以掌握话题关键信息时，"
-    "调用 recall_context 给出关键词检索更早的群聊记录；材料足够就不要用。";
-
-const char *const kRecallExhaustedNote =
-    "\n\n[系统注] 上下文召回机会已用尽，基于现有材料判断。";
-
-// 连续上下文（ADR-056）里 system 固定不变：能用几次写成固定的一句，用没用掉在群聊后面说
-const char *const kRecallPerTopicNote =
-    "\n\n[系统注] 一个话题里你有 1 次上下文召回机会：材料不足以掌握话题关键信息时，"
-    "调用 recall_context 给出关键词检索更早的群聊记录；材料足够就不要用。用掉之后会在群聊后面告诉你。";
-// 注册表工具（图片三工具、联网两工具）的会话轮使用规则由工具自带
-// （Tool::usageGuidance 的 GroupTurn 场景），runTurn 经 composeToolGuidance 按开放名单组装
-
-const char *const kSaySchema =
-    R"({"type":"function","function":{"name":"group_say","description":"在群里说一句话（原样发出）。要说话时调用，绝不直接用文字回复。","parameters":{"type":"object","properties":{"text":{"type":"string","description":"要说的那句话本身，口语、自然"}},"required":["text"]}}})";
-
-const char *const kLeaveSchema =
-    R"({"type":"function","function":{"name":"leave_topic","description":"结束这次话题跟进。话题翻页、无话可说或不该继续跟时调用。","parameters":{"type":"object","properties":{"reason":{"type":"string","description":"一句话离场理由（仅日志）"},"final_text":{"type":"string","description":"离场前想留下的最后一句话，可为空"},"step_back":{"type":"boolean","description":"有人请你别说了、先退下时为 true：之后一段时间你不会主动接话，被 @ 仍会回答；只是话题该停了就不填"}},"required":["reason"]}}})";
-
-const char *const kRecallSchema =
-    R"({"type":"function","function":{"name":"recall_context","description":"在更早的群聊记录里按关键词检索相关消息。当前材料不足以掌握话题时才用。","parameters":{"type":"object","properties":{"keywords":{"type":"array","items":{"type":"string"},"description":"检索关键词，2-4 个"}},"required":["keywords"]}}})";
-
-// 计划 v2 的可回应消息（经历层 E1）：引语与群聊材料同一格式（replyQuoteOf）。只在内存里交给 judge 与任务句
-std::vector<affect::ReplyCandidate> replyCandidatesOf(const std::vector<GroupMessageRecord> &records)
-{
-    std::vector<affect::ReplyCandidate> candidates;
-    for (const GroupMessageRecord *record : candidateRecordsOf(records))
-        candidates.push_back({record->messageId, record->nickname, replyQuoteOf(record->text), record->text});
-    return candidates;
-}
-
 // recall_context 的关键词；不是字符串的、空的不要
 std::vector<std::string> recallKeywordsOf(const nlohmann::json &arguments)
 {
@@ -876,132 +811,20 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     if (!material)
         return true; // 读完材料之后被要求忘掉了：重新读一遍，从头来
 
-    const bool enforce = settings.affect->enforce;
-    const bool recording = settings.recording;
-    affect::DecisionPolicy *const activePolicy = settings.policy;
-    const bool continuous = settings.continuous;
-    const TurnReason reason = start->reason;
-    const std::vector<GroupMessageRecord> &records = start->records;
-    const bool recallAvailable = start->recallAvailable;
-    affect::SituationCard card = start->stats;
-    std::vector<ChatMessage> history = std::move(material->history);
-    std::vector<std::string> schemas = {kSaySchema, kLeaveSchema};
-    // 连续上下文里工具表固定，次数由执行时拦
-    if (recallAvailable || continuous)
-        schemas.push_back(kRecallSchema);
-    std::vector<std::string> offeredToolNames;
-    for (const OfferedTool &tool : material->tools)
-    {
-        schemas.push_back(tool.schema);
-        offeredToolNames.push_back(tool.name);
-    }
-    // 开放工具的使用规则由工具自带（GroupTurn 场景），按固定顺序组装
-    const std::string toolGuidance =
-        parts.tools != nullptr ? composeToolGuidance(*parts.tools, offeredToolNames, GuidanceScene::GroupTurn,
-                                               {currentLocalDateIso()})
-                         : std::string();
-    // 部署者事实段是稳定文本，排在契约最前（紧跟人格与服务契约），影子与生效两种契约都这样
-    const char *const recallNote = continuous        ? kRecallPerTopicNote
-                                   : recallAvailable ? kRecallAvailableNote
-                                                     : kRecallExhaustedNote;
-    std::string contract = material->deployerFacts + kEngagementContract + recallNote + toolGuidance;
-
-    // R1 决策点：工具表与契约组装之后、请求主模型之前。基线（含未设策略）或记录器关闭时
-    // 不装配、不调用，记录走下面的事后基线原路；影子期（enforce=false）计划只进记录，
-    // 之后的请求、工具与动作与基线逐字相同
-    const char *const decisionSource =
-        reason == TurnReason::ColdEntry ? "engagement_cold_entry" : "engagement_turn";
-    const bool policyDecides = recording && !affect::isBaselinePolicy(activePolicy);
-    affect::Decision planned;
-    std::vector<affect::ReplyCandidate> candidates; // 计划 v2 的 reply_to 只能从这里选（内存）
-    if (policyDecides)
-    {
-        card.source = decisionSource;
-        card.triggerKind = reason == TurnReason::Address          ? "address"
-                           : reason == TurnReason::NameEntry          ? "name_mention"
-                           : reason == TurnReason::FollowUpWindow ? "follow_up_window"
-                           : reason == TurnReason::ColdEntry      ? "cold_spike"
-                                                              : "lull";
-        card.groupId = groupId;
-        card.recentSummary = material->window.digest;
-        card.moodLine = start->moodLine;
-        if (const std::optional<affect::HourlyUse> use = activePolicy->hourlyUse(groupId))
-        {
-            card.judgeCallsThisHour = use->used;
-            card.judgeCallsCap = use->cap;
-        }
-        card.localHour = currentLocalHour();
-        card.availableTools = {"group_say", "leave_topic"};
-        if (recallAvailable)
-            card.availableTools.push_back("recall_context");
-        card.availableTools.insert(card.availableTools.end(), offeredToolNames.begin(),
-                                   offeredToolNames.end());
-        card.knowledgeSection = material->knowledge.judgeSection;
-        card.knowledgeIds = material->knowledge.judgeIds;
-        card.peopleSection = material->peopleLines;
-        card.groupCardSection = material->groupCardLines;
-        candidates = replyCandidatesOf(records);
-        planned = activePolicy->decideFor(card, material->window.text, candidates);
-    }
-
-    // R1.c 生效（enforce=true）：no_reply 只在 judge 能说"不"的轮次（lull / 冷启动，
-    // 由策略的 mayStaySilent 回答）兑现为不调主模型——有人叫她的轮次即使拿到
-    // no_reply 也照常请求（enforce 侧第二道守卫）。其余计划给分寸注记，并按 tool_policy
-    // 收窄注册表工具及其使用规则（契约重建；生效期前缀本就逐轮变化）；会话动词不动，
-    // 她仍可沉默/离场
-    const bool enforcing = policyDecides && enforce;
-    bool plannedSilence = false;
-    bool planInEffect = false; // 计划 v2 生效（经历层 E1）：机制契约、任务句、结构核对
-    std::vector<std::string> enforcedToolNames;
-    if (enforcing)
-    {
-        plannedSilence = planned.plan.action == "no_reply" && activePolicy->mayStaySilent(card);
-        if (!plannedSilence)
-        {
-            enforcedToolNames = filterToolNames(offeredToolNames, planned.plan);
-            const std::string enforcedGuidance =
-                parts.tools != nullptr ? composeToolGuidance(*parts.tools, enforcedToolNames,
-                                                       GuidanceScene::GroupTurn,
-                                                       {currentLocalDateIso()})
-                                 : std::string();
-            // 计划 v2（经历层 E1）：契约只留机制，提问语换成中性说明加本轮任务句；judge 回退时是
-            // v1 基线计划，照 R1 的生效路径（分寸注记为空，契约与此前相同）
-            planInEffect = planned.plan.isV2();
-            if (planInEffect)
-            {
-                contract = material->deployerFacts + kEngagementMechanism +
-                           (recallAvailable ? kRecallAvailableNote : kRecallExhaustedNote) +
-                           enforcedGuidance;
-                const std::string task = affect::planTaskSentence(
-                    planned.plan, affect::findCandidate(candidates, planned.plan.replyTo));
-                history.front().content = material->beforeAsk + kPlannedAsk +
-                                          (task.empty() ? std::string() : "\n本轮任务：" + task);
-            }
-            else
-            {
-                contract = material->deployerFacts + kEngagementContract +
-                           (recallAvailable ? kRecallAvailableNote : kRecallExhaustedNote) +
-                           enforcedGuidance + planNote(fromPlan(planned.plan));
-            }
-            schemas = {kSaySchema, kLeaveSchema};
-            if (recallAvailable)
-                schemas.push_back(kRecallSchema);
-            for (const std::string &name : enforcedToolNames)
-                if (const std::optional<std::string> schema = parts.tools->schemaFor(name))
-                    schemas.push_back(*schema);
-        }
-    }
+    const TurnPlan plan = groupTurn.plan(settings, *start, *material);
+    const TurnRequest request = groupTurn.requestOf(settings, *start, *material, plan);
+    std::vector<ChatMessage> history = request.history;
 
     // 工具轮（Application/ToolLoop，与一对一对话共用同一实现）：召回 / 注册表工具 →
     // 回灌结果再定案（至多 kTurnToolRounds 趟）。group_say/leave_topic 是定案动作：
     // 同一回复里的其它调用不执行；只有未知工具时按本拍沉默处理，不再追问
     // 计划 v2 生效时不追加服务契约（plannedAgent）；没接线时退回 mainAgent
-    const MainAgent &agent = planInEffect && parts.plannedAgent ? parts.plannedAgent : parts.mainAgent;
+    const MainAgent &agent = plan.setsTask && parts.plannedAgent ? parts.plannedAgent : parts.mainAgent;
     const std::string conversationId = parts.conversationIdOf(ConversationKind::Multi, groupId);
     ToolLoopHooks hooks;
     hooks.maxRounds = kTurnToolRounds;
-    hooks.request = [&agent, &contract, &schemas, &conversationId](const std::vector<ChatMessage> &turnHistory)
-    { return agent(contract, turnHistory, schemas, conversationId); };
+    hooks.request = [&agent, &request, &conversationId](const std::vector<ChatMessage> &turnHistory)
+    { return agent(request.contract, turnHistory, request.schemas, conversationId); };
     hooks.requireToolCallsFinishReason = false;
     // 定案动词：group_say、send_voice（用语音说，2026-11-16）、leave_topic
     hooks.stopsBeforeExecution = [](const ResponseToolCall &call)
@@ -1043,18 +866,8 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         }
         return result;
     };
-    if (enforcing)
-        hooks.offered = [&enforcedToolNames](const std::string &name)
-        {
-            return std::find(enforcedToolNames.begin(), enforcedToolNames.end(), name) !=
-                   enforcedToolNames.end();
-        };
-    else
-        hooks.offered = [&offeredToolNames](const std::string &name)
-        {
-            return std::find(offeredToolNames.begin(), offeredToolNames.end(), name) !=
-                   offeredToolNames.end();
-        };
+    hooks.offered = [&plan](const std::string &name)
+    { return std::find(plan.toolNames.begin(), plan.toolNames.end(), name) != plan.toolNames.end(); };
     hooks.stopWhenNoKnownTool = true;
     // user_id=0：会话轮没有个人语境，图片解析只看本群 24h 群库；参数先归一化
     hooks.normalizeExecutionArguments = true;
@@ -1095,16 +908,16 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     EngagementTurn turn; // 默认 Pass：计划沉默兑现时不调主模型，按今天的 Pass 分支收尾
     std::string checkDeviation; // 结构核对的偏差（经历层 E1），并入执行记录的 deviation_reason
     RecallTrace recallTools;    // 她在工具里查到的（S3d），重说那一趟的也算
-    if (plannedSilence)
+    if (plan.silent)
     {
         LOG_INFO("决策层：本轮按计划不开口，未请求主模型：群 " + std::to_string(groupId));
     }
     else
     {
-        ToolLoopResult loop = runToolLoop(history, agent(contract, history, schemas, conversationId), parts.tools, toolContext,
+        ToolLoopResult loop = runToolLoop(history, agent(request.contract, history, request.schemas, conversationId), parts.tools, toolContext,
                                           hooks);
         // 先于下面各种收尾：她最后没说话、离场、模型后来出错，查到的都是真的。只有停机时不留
-        if (continuous && loop.stop != ToolLoopStop::ToolCancelled && loop.stop != ToolLoopStop::Cancelled)
+        if (settings.continuous && loop.stop != ToolLoopStop::ToolCancelled && loop.stop != ToolLoopStop::Cancelled)
         {
             const std::int64_t lookedUpAt = parts.clock();
             for (const ToolLookup &lookup : loop.lookups)
@@ -1137,9 +950,9 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         // 结构核对（经历层 E1“后核”，计划 v2 生效时）：她要说出口的那句（group_say / send_voice
         // 的话、离场最后一句）。不发的清空成沉默（离场照常离场）；不合格重说一次，重说时她可以
         // 改主意（沉默、离场都算她的决定）；第二次仍超句数、字数照样发出，仍带记号去掉后发出，记偏差
-        if (planInEffect && !utils::trim(turn.text).empty())
+        if (plan.setsTask && !utils::trim(turn.text).empty())
         {
-            const affect::LengthTier tier = affect::lengthTierOr(planned.plan.length);
+            const affect::LengthTier tier = affect::lengthTierOr(plan.decision.plan.length);
             const affect::ReplyCheck first = affect::checkReply(turn.text, tier);
             if (first.verdict == affect::ReplyCheck::Verdict::Drop)
             {
@@ -1152,7 +965,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
                 std::vector<ChatMessage> retryHistory = history;
                 appendRetryNote(retryHistory, affect::retryNote(first, turn.text));
                 ToolLoopResult again =
-                    runToolLoop(retryHistory, agent(contract, retryHistory, schemas, conversationId), parts.tools,
+                    runToolLoop(retryHistory, agent(request.contract, retryHistory, request.schemas, conversationId), parts.tools,
                                 toolContext, hooks);
                 recallTools.merge(again.recalled);
                 if (again.stop == ToolLoopStop::ToolCancelled)
@@ -1192,21 +1005,23 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
                                    ? "group_say"
                                    : turn.kind == EngagementTurn::Kind::Leave ? "leave_topic"
                                                                               : "no_reply";
-    if (recording)
+    const char *const decisionSource =
+        start->reason == TurnReason::ColdEntry ? "engagement_cold_entry" : "engagement_turn";
+    if (settings.recording)
     {
         affect::DecisionRecord decision =
-            policyDecides
-                ? affect::makePolicyDecision(decisionSource, groupId, 0, std::string(), planned,
-                                             *activePolicy, card)
+            settings.policyDecides
+                ? affect::makePolicyDecision(decisionSource, groupId, 0, std::string(), plan.decision,
+                                             *settings.policy, plan.card)
                 : affect::makeBaselineDecision(decisionSource, groupId, 0, std::string(), action);
         decisionId = parts.decisionRecorder->recordDecision(std::move(decision));
     }
     // 当场察觉（经历层 E2，ADR-028）：本轮计划 v2 写了她对上一句之后大家反应的读法，就记成上一句
     // 那次决策的反馈（source=in_the_moment）。不加调用，只归档判定器已写下的派生文字；影子期同样记
-    if (!decisionId.empty() && policyDecides)
+    if (!decisionId.empty() && settings.policyDecides)
     {
         if (std::optional<affect::FeedbackRecord> feedback =
-                affect::inTheMomentFeedback(start->previousSpeechDecision, decisionId, planned.plan))
+                affect::inTheMomentFeedback(start->previousSpeechDecision, decisionId, plan.decision.plan))
             parts.decisionRecorder->recordFeedback(std::move(*feedback));
     }
     if (!decisionId.empty() && deliverPending)
@@ -1230,13 +1045,13 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         execution.status = deliverPending && parts.sender != nullptr ? "queued" : "skipped";
         execution.actualText = hasText ? turn.text : std::string();
         // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
-        if (!plannedSilence)
+        if (!plan.silent)
             execution.recallJson = recallJson(material->recalled, recallTools);
         // 影子期：计划只记录、未约束她，实际动作与计划之差留给导出分析；
         // 生效期：她（L2）与计划不符时记下她实际做了什么
-        if (policyDecides && !enforce)
+        if (settings.policyDecides && !plan.enforced)
             execution.deviationReason = affect::kShadowMark;
-        else if (policyDecides && planned.plan.action != action)
+        else if (settings.policyDecides && plan.decision.plan.action != action)
             execution.deviationReason = std::string("model_override:") + action;
         if (!checkDeviation.empty())
             execution.deviationReason +=

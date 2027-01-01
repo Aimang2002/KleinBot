@@ -166,6 +166,25 @@ struct TurnMaterial
     std::vector<OfferedTool> tools;
 };
 
+// 判定器的计划和它对这一轮的约束。没有策略时是空计划，不约束
+struct TurnPlan
+{
+    affect::SituationCard card;
+    affect::Decision decision;
+    bool enforced = false; // 计划约束这一轮（affect.enforce）；否则只进记录
+    bool silent = false;   // 照计划不开口，不请求主模型
+    bool setsTask = false; // 计划 v2 生效：机制契约、任务句、结构核对
+    std::string task;
+    std::vector<std::string> toolNames; // 留给她的注册表工具
+};
+
+struct TurnRequest
+{
+    std::string contract;
+    std::vector<std::string> schemas;
+    std::vector<ChatMessage> history;
+};
+
 // 写回会话之后还要在锁外做的
 struct TurnEffects
 {
@@ -187,6 +206,9 @@ public:
     // 空 = 读完材料之后被要求忘掉了，要从头来
     std::optional<TurnMaterial> prepare(const TurnSettings &settings, const TurnStart &start,
                                         TurnWindow window) const;
+    TurnPlan plan(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material) const;
+    TurnRequest requestOf(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                          const TurnPlan &plan) const;
 
 private:
     // 原文窗口（超长保头截断）+ 预算内直灌；超预算把最旧一段并进滚动摘要，只留原文尾巴
@@ -202,6 +224,8 @@ private:
                          const std::vector<PersonPresent> &people, const std::string &sceneLine,
                          const std::string &ask, TurnMaterial &material) const;
     std::vector<OfferedTool> offeredTools() const;
+    affect::SituationCard situationOf(const TurnSettings &settings, const TurnStart &start,
+                                      const TurnMaterial &material) const;
     const GroupTurnParts &parts;
 };
 
