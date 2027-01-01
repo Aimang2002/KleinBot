@@ -113,6 +113,19 @@ TEST(MemoryQueryPlannerTest, DetectsRecallIntentQuestionAndTemporalMode)
     EXPECT_EQ(detectFactTemporal("现在使用什么数据库？"), "current");
 }
 
+// 检索前去掉只表示“在问、在回忆”的说法（#10）
+TEST(MemoryQueryPlannerTest, RecallSubjectKeepsOnlyWhatIsAskedAbout)
+{
+    EXPECT_EQ(recallSubject("你还记得我最近为什么睡不好吗"), "最近 睡不好");
+    EXPECT_EQ(recallSubject("我之前说的那个项目现在是什么版本"), "说的 项目 版本");
+    EXPECT_EQ(recallSubject("我上次说什么时候考试来着"), "考试") << "有更长的就不用单个字";
+    EXPECT_EQ(recallSubject("我生日是什么时候"), "生日是") << "不留下到处都是的“时候”";
+    EXPECT_EQ(recallSubject("你还记得我住哪吗"), "住") << "只剩一个字时，它就是问的事";
+    EXPECT_EQ(recallSubject("你还记得吗"), "你还记得吗") << "什么都不剩时原样查";
+    EXPECT_EQ(recallSubject("吉他"), "吉他") << "只去掉开头的人称，不拆词";
+    EXPECT_EQ(recallSubject("ThinkPad X1"), "thinkpad x1");
+}
+
 TEST(RecallContextInjectionTest, KeepsSystemPromptStableAndPrependsCurrentUserContext)
 {
     ChatRequest request;

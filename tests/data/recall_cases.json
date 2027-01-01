@@ -5,12 +5,94 @@
     "owner": "提问的人，默认 10；记忆与对话可各自写 owner 放到别人名下",
     "memories": "要建的记忆：label、text、search（检索词，默认同 text）、key（memory_key，默认 case.<label>）；写了 subject 与 predicate 的同时建结构化事实（name、aliases、value）",
     "conversations": "要建的原始对话：label、role、text",
+    "background": "可选：先铺上 backgrounds 里的这一份记忆与对话，再加这道题自己的",
     "rollback_from": "可选：从这个 label 起的记忆回滚掉",
     "ask": "queries（检索词）+ facts（subject、predicate、temporal）+ limit 走 recall_conversation；或 message 走自动召回",
     "expect": "必须召回到的 label",
     "reject": "不能召回到的 label",
     "expect_text": "召回文本里必须有的字样",
     "reject_text": "召回文本里不能有的字样"
+  },
+  "backgrounds": {
+    "daily": {
+      "about": "一个人平时会记下的事，加上一些没什么内容的闲聊；许多闲聊和提问用的是同一套说法（你还记得……、我之前说……）",
+      "memories": [
+        {"label": "home", "key": "user:self.residence", "text": "用户住在杭州滨江", "search": "住在 居住地 住址 家在哪 杭州 滨江", "subject": "user:self", "name": "用户", "predicate": "residence", "value": "杭州滨江"},
+        {"label": "job", "key": "user:self.occupation", "text": "用户的工作是嵌入式开发", "search": "职业 工作 上班 嵌入式 开发 工程师", "subject": "user:self", "name": "用户", "predicate": "occupation", "value": "嵌入式开发"},
+        {"label": "birthday", "key": "user:self.birthday", "text": "用户的生日是3月14日", "search": "生日 出生日期 3月14日", "subject": "user:self", "name": "用户", "predicate": "birthday", "value": "3月14日"},
+        {"label": "game", "key": "user:self.favorite_game", "text": "用户最喜欢的游戏是崩坏：星穹铁道", "search": "最喜欢 游戏 崩坏 星穹铁道", "subject": "user:self", "name": "用户", "predicate": "favorite_game", "value": "崩坏：星穹铁道"},
+        {"label": "food", "key": "user:self.favorite_food", "text": "用户最喜欢吃番茄牛腩", "search": "最喜欢 食物 菜 吃 番茄牛腩 口味", "subject": "user:self", "name": "用户", "predicate": "favorite_food", "value": "番茄牛腩"},
+        {"label": "allergy", "key": "user:self.food_allergy", "text": "用户对花生过敏", "search": "过敏 花生 忌口 不能吃 饮食禁忌", "subject": "user:self", "name": "用户", "predicate": "food_allergy", "value": "花生"},
+        {"label": "color", "key": "user:self.favorite_color", "text": "用户最喜欢的颜色是墨绿色", "search": "最喜欢 颜色 墨绿色", "subject": "user:self", "name": "用户", "predicate": "favorite_color", "value": "墨绿色"},
+        {"label": "singer", "key": "user:self.favorite_singer", "text": "用户最喜欢的乐队是林间回声", "search": "最喜欢 乐队 歌手 音乐 林间回声", "subject": "user:self", "name": "用户", "predicate": "favorite_singer", "value": "林间回声乐队"},
+        {"label": "laptop", "key": "user:self.laptop", "text": "用户的笔记本电脑是 ThinkPad X1", "search": "电脑 笔记本 ThinkPad X1 设备", "subject": "user:self", "name": "用户", "predicate": "laptop", "value": "ThinkPad X1"},
+        {"label": "phone", "key": "user:self.phone", "text": "用户用的手机是小米14", "search": "手机 小米14 设备", "subject": "user:self", "name": "用户", "predicate": "phone", "value": "小米14"},
+        {"label": "drink", "key": "user:self.morning_drink", "text": "用户每天早上喝冰美式", "search": "早上 喝 咖啡 冰美式 饮料", "subject": "user:self", "name": "用户", "predicate": "morning_drink", "value": "冰美式"},
+        {"label": "hobby", "key": "user:self.weekend_hobby", "text": "用户周末常去江边骑行", "search": "周末 爱好 兴趣 骑车 骑行 江边", "subject": "user:self", "name": "用户", "predicate": "weekend_hobby", "value": "骑行"},
+        {"label": "height", "key": "user:self.height", "text": "用户身高178cm", "search": "身高 多高 178", "subject": "user:self", "name": "用户", "predicate": "height", "value": "178cm"},
+        {"label": "bedtime", "key": "user:self.bedtime", "text": "用户一般凌晨一点睡觉", "search": "睡觉 作息 几点睡 熬夜 凌晨一点", "subject": "user:self", "name": "用户", "predicate": "bedtime", "value": "凌晨一点"},
+        {"label": "major", "key": "user:self.major", "text": "用户大学学的是自动化专业", "search": "大学 专业 学历 自动化", "subject": "user:self", "name": "用户", "predicate": "major", "value": "自动化"},
+        {"label": "cat_name", "key": "pet:cat.name", "text": "用户家的猫叫团子", "search": "猫 宠物 名字 团子", "subject": "pet:cat", "name": "团子", "aliases": ["猫", "小猫"], "predicate": "name", "value": "团子"},
+        {"label": "cat_age", "key": "pet:cat.age", "text": "团子今年三岁", "search": "猫 年龄 几岁 三岁 团子", "subject": "pet:cat", "name": "团子", "aliases": ["猫", "小猫"], "predicate": "age", "value": "三岁"},
+        {"label": "sister", "key": "person:sister.name", "text": "用户的妹妹叫小满", "search": "妹妹 家人 名字 小满", "subject": "person:sister", "name": "小满", "aliases": ["妹妹"], "predicate": "name", "value": "小满"},
+        {"label": "sis_school", "key": "person:sister.school", "text": "小满在读高二", "search": "妹妹 上学 年级 高二 小满", "subject": "person:sister", "name": "小满", "aliases": ["妹妹"], "predicate": "school", "value": "高二"},
+        {"label": "proj", "key": "project:lamp.version", "text": "台灯固件现在的版本是2.3", "search": "项目 台灯 固件 版本 2.3", "subject": "project:lamp", "name": "台灯固件", "aliases": ["台灯项目"], "predicate": "version", "value": "2.3"},
+        {"label": "proj_chip", "key": "project:lamp.chip", "text": "台灯固件用的芯片是ESP32", "search": "项目 台灯 固件 芯片 ESP32", "subject": "project:lamp", "name": "台灯固件", "aliases": ["台灯项目"], "predicate": "chip", "value": "ESP32"},
+        {"label": "bot_name", "key": "assistant:self.nickname", "text": "用户叫助手小克", "search": "助手 称呼 叫 小克", "subject": "assistant:self", "name": "克莱茵", "aliases": ["小克"], "predicate": "nickname", "value": "小克"},
+        {"label": "trip", "text": "用户打算秋天去云南徒步", "search": "旅行 计划 云南 徒步 秋天"},
+        {"label": "sleep", "text": "用户最近睡不好是因为楼上装修", "search": "失眠 睡不好 楼上装修 吵"},
+        {"label": "exam", "text": "用户十一月要考软件设计师", "search": "考试 备考 软件设计师 十一月"},
+        {"label": "argue", "text": "用户上周和室友因为洗碗吵了一架", "search": "室友 吵架 洗碗 矛盾"},
+        {"label": "novel", "text": "用户在写一本关于灯塔看守人的小说", "search": "写作 小说 灯塔 看守人"},
+        {"label": "dentist", "text": "用户下个月要去拔智齿", "search": "牙医 拔牙 智齿 下个月"},
+        {"label": "gift", "text": "用户想给妹妹买一副降噪耳机当礼物", "search": "妹妹 礼物 耳机 降噪"},
+        {"label": "movie", "text": "用户上个月看了《深海来信》，觉得结尾太仓促", "search": "电影 深海来信 结尾 观后感"}
+      ],
+      "conversations": [
+        {"label": "chat0", "role": "user", "text": "早"},
+        {"label": "chat1", "role": "assistant", "text": "早呀，今天起得挺早"},
+        {"label": "chat2", "role": "user", "text": "你还记得我说过什么吗"},
+        {"label": "chat3", "role": "assistant", "text": "你说过不少，想问哪一件？"},
+        {"label": "chat4", "role": "user", "text": "今天中午吃什么好"},
+        {"label": "chat5", "role": "assistant", "text": "番茄牛腩？你不是最喜欢吃这个嘛"},
+        {"label": "chat6", "role": "user", "text": "我现在用的键盘是什么轴来着，忘了"},
+        {"label": "chat7", "role": "assistant", "text": "这个你没说过，我不知道"},
+        {"label": "chat8", "role": "user", "text": "你最喜欢什么颜色"},
+        {"label": "chat9", "role": "assistant", "text": "我喜欢天快黑时的那种蓝"},
+        {"label": "chat10", "role": "user", "text": "你知道今天是什么日子吗"},
+        {"label": "chat11", "role": "assistant", "text": "不知道，是什么日子"},
+        {"label": "chat12", "role": "user", "text": "我之前说的那个事情你还记得吗"},
+        {"label": "chat13", "role": "assistant", "text": "哪件事？给点提示"},
+        {"label": "chat14", "role": "user", "text": "外面又下雨了，我不想出门"},
+        {"label": "chat15", "role": "assistant", "text": "那就在家待着"},
+        {"label": "chat16", "role": "user", "text": "你猫叫什么"},
+        {"label": "chat17", "role": "assistant", "text": "我没有猫，你家那只倒是挺可爱"},
+        {"label": "chat18", "role": "user", "text": "我刚才说到哪了"},
+        {"label": "chat19", "role": "assistant", "text": "说到楼上又开始敲墙了"},
+        {"label": "chat20", "role": "user", "text": "帮我想一个项目的名字"},
+        {"label": "chat21", "role": "assistant", "text": "做什么用的项目？"},
+        {"label": "chat22", "role": "user", "text": "现在几点了"},
+        {"label": "chat23", "role": "assistant", "text": "快十二点了，还不睡"},
+        {"label": "chat24", "role": "user", "text": "我应该几点睡觉才合适"},
+        {"label": "chat25", "role": "assistant", "text": "十一点前吧"},
+        {"label": "chat26", "role": "user", "text": "有没有什么好玩的游戏推荐"},
+        {"label": "chat27", "role": "assistant", "text": "你不是在玩星铁吗"},
+        {"label": "chat28", "role": "user", "text": "周末去哪里玩比较好"},
+        {"label": "chat29", "role": "assistant", "text": "江边走走？"},
+        {"label": "chat30", "role": "user", "text": "最近有什么好看的电影"},
+        {"label": "chat31", "role": "assistant", "text": "我也没看过，你去翻翻榜单"},
+        {"label": "chat32", "role": "user", "text": "你还记得我是谁吗"},
+        {"label": "chat33", "role": "user", "text": "我之前说到哪了"},
+        {"label": "chat34", "role": "user", "text": "你还记得上次那个笑话吗"},
+        {"label": "chat35", "role": "user", "text": "我之前说的话你都记得吗"},
+        {"label": "chat36", "role": "user", "text": "你还记得我们聊过什么吗"},
+        {"label": "chat37", "role": "user", "text": "你最近是不是变懒了"},
+        {"label": "chat38", "role": "user", "text": "为什么你总是不睡觉"},
+        {"label": "chat39", "role": "user", "text": "你还记得今天星期几吗"},
+        {"label": "chat40", "role": "user", "text": "我之前说的你别往心里去"},
+        {"label": "chat41", "role": "user", "text": "你还记得我刚才问了什么吗"}
+      ]
+    }
   },
   "cases": [
     {
@@ -143,6 +225,118 @@
       ],
       "ask": {"message": "今天天气不错"},
       "reject": ["weather"]
+    },
+    {
+      "id": "daily_home",
+      "about": "去掉问法以后只剩一个字，也要找得到",
+      "background": "daily",
+      "ask": {"message": "你还记得我住哪吗"},
+      "expect": ["home"]
+    },
+    {
+      "id": "daily_cat",
+      "about": "问名字",
+      "background": "daily",
+      "ask": {"message": "我之前跟你说过我家猫叫什么来着"},
+      "expect": ["cat_name"]
+    },
+    {
+      "id": "daily_job",
+      "about": "问工作",
+      "background": "daily",
+      "ask": {"message": "我是做什么工作的，你还记得吗"},
+      "expect": ["job"]
+    },
+    {
+      "id": "daily_birthday",
+      "about": "不提“记得”，直接问",
+      "background": "daily",
+      "ask": {"message": "我生日是什么时候"},
+      "expect": ["birthday"]
+    },
+    {
+      "id": "daily_allergy",
+      "about": "用口语问忌口",
+      "background": "daily",
+      "ask": {"message": "我有没有什么东西是不能吃的"},
+      "expect": ["allergy"]
+    },
+    {
+      "id": "daily_laptop",
+      "about": "几样设备里问其中一样",
+      "background": "daily",
+      "ask": {"message": "我现在用的是什么电脑"},
+      "expect": ["laptop"]
+    },
+    {
+      "id": "daily_drink",
+      "about": "问习惯",
+      "background": "daily",
+      "ask": {"message": "还记得我早上都喝什么吗"},
+      "expect": ["drink"]
+    },
+    {
+      "id": "daily_version",
+      "about": "不说项目的名字",
+      "background": "daily",
+      "ask": {"message": "我之前说的那个项目现在是什么版本"},
+      "expect": ["proj"]
+    },
+    {
+      "id": "daily_band",
+      "about": "几样“最喜欢”里问其中一样",
+      "background": "daily",
+      "ask": {"message": "我最喜欢的乐队是哪个"},
+      "expect": ["singer"]
+    },
+    {
+      "id": "daily_sleep",
+      "about": "问一件事的原因",
+      "background": "daily",
+      "ask": {"message": "你还记得我最近为什么睡不好吗"},
+      "expect": ["sleep"]
+    },
+    {
+      "id": "daily_weekend",
+      "about": "问周末做什么",
+      "background": "daily",
+      "ask": {"message": "我之前有没有说过我周末一般干嘛"},
+      "expect": ["hobby"]
+    },
+    {
+      "id": "daily_exam",
+      "about": "问一件打算做的事",
+      "background": "daily",
+      "ask": {"message": "我上次说什么时候考试来着"},
+      "expect": ["exam"]
+    },
+    {
+      "id": "daily_novel",
+      "about": "问自己写的东西",
+      "background": "daily",
+      "ask": {"message": "我之前说在写的那本小说讲什么的"},
+      "expect": ["novel"]
+    },
+    {
+      "id": "daily_roommate",
+      "about": "问一件发生过的事",
+      "background": "daily",
+      "ask": {"message": "我上次跟你说我和谁吵架了"},
+      "expect": ["argue"]
+    },
+    {
+      "id": "shared_wording_does_not_outrank_sleep",
+      "about": "只取一条时，闲聊里同样的“你还记得……”不能排到真正相关的前面",
+      "background": "daily",
+      "ask": {"queries": ["你还记得我最近为什么睡不好吗"], "limit": 1},
+      "expect": ["sleep"]
+    },
+    {
+      "id": "shared_wording_does_not_outrank_novel",
+      "about": "只取一条时，闲聊里同样的“我之前说……”不能排到真正相关的前面",
+      "background": "daily",
+      "ask": {"queries": ["我之前说在写的那本小说讲什么的"], "limit": 1},
+      "expect": ["novel"]
     }
   ]
 }

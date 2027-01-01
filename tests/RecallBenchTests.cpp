@@ -44,6 +44,19 @@ struct RecallCase
 
 void PrintTo(const RecallCase &recallCase, std::ostream *out) { *out << recallCase.id; }
 
+// 几道题共用的底子（backgrounds 里的一份）：铺在这道题自己的记忆与对话前面
+void addBackground(nlohmann::json &body, const nlohmann::json &backgrounds)
+{
+    const nlohmann::json shared = backgrounds.value(body.value("background", std::string()), nlohmann::json::object());
+    for (const char *key : {"memories", "conversations"})
+    {
+        nlohmann::json items = shared.value(key, nlohmann::json::array());
+        for (const nlohmann::json &own : body.value(key, nlohmann::json::array()))
+            items.push_back(own);
+        body[key] = std::move(items);
+    }
+}
+
 std::vector<RecallCase> loadCases()
 {
     const std::filesystem::path file =
@@ -61,8 +74,12 @@ std::vector<RecallCase> loadCases()
         cases.push_back({"broken_case_file", nlohmann::json::object()});
         return cases;
     }
-    for (const nlohmann::json &body : all["cases"])
+    const nlohmann::json backgrounds = all.value("backgrounds", nlohmann::json::object());
+    for (nlohmann::json body : all["cases"])
+    {
+        addBackground(body, backgrounds);
         cases.push_back({body.value("id", std::string("unnamed")), body});
+    }
     return cases;
 }
 

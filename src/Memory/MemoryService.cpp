@@ -264,7 +264,9 @@ std::string MemoryService::recallWith(const MemoryOptions &options, uint64_t use
     bool readAll = true; // 有一样没读成，就不能说“没有找到”
     // 长期记忆关着时只查原始对话（与启动时关闭的行为相同）
     // 别名展开（S3c，ADR-038）：查询提到某个主体的名字或别名时，补上它的其他叫法一起查（记忆与原始对话）
-    std::vector<std::string> expanded = queries;
+    std::vector<std::string> expanded;
+    for (const std::string &query : queries)
+        expanded.push_back(recallSubject(query));
     if (storeOpen && options.enabled)
     {
         const std::vector<std::string> extra =
