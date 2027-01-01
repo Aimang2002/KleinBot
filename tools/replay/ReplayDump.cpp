@@ -51,7 +51,7 @@ public:
 };
 } // namespace
 
-// 这一天对 kSceneGroup 的对照分组是“照常”（认识照常带），分组测试钉着这个结果
+// 固定的一天：同一个场景每次导出都一样
 std::int64_t sceneBaseTime()
 {
     std::tm local{};
@@ -87,7 +87,7 @@ json dumpScene(const json &scene, const std::string &workDir, DumpOptions option
     }
     const Live<BotIdentity> identity{bot};
     // end_clock（可选）：最后一行落在当天的第几秒。真实对话导出的场景用它保住“几点钟说的”，
-    // 日期仍是固定的那一天（对照分组不变）
+    // 日期仍是固定的那一天
     std::int64_t base = sceneBaseTime();
     if (const auto found = scene.find("end_clock"); found != scene.end())
     {

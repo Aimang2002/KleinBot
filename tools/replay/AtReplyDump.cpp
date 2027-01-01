@@ -518,7 +518,7 @@ json dumpWith(const json &scene, const std::string &workDir, bool splitConversat
          {"只导出第一次发给主模型的请求；模型没有真的回答，之后的工具轮与落库的回答不在里面",
           splitConversations ? "注册表里的工具只接了 recall_conversation 与 read_person_card，其余的定义与使用说明没有接"
                              : "注册表里的工具只接了 recall_conversation，其余的定义与使用说明没有接",
-          "认识账本没有接：它的对照分组按真实日期算，接了导出会随日期变",
+          "认识账本没有接，她学来的认识不在请求里",
           "判定器没有接（线上是影子期，不影响请求）；话题会话没有接（它不改这条路的请求）",
           splitConversations
               ? "按会话拆分打开装配：history、由它整理出的 memories、人物卡上的称呼与备注按 venue 记了来源，个人会话不进请求"

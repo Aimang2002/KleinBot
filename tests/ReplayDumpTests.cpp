@@ -268,7 +268,7 @@ TEST(ReplayDumpTest, RealShapedScenesKeepTheirClockScopedKnowledgeAndCardSlots)
     EXPECT_NE(text.find("通勤要一个半小时"), std::string::npos);
 
     scene["end_clock"] = 86400;
-    EXPECT_THROW(dump(scene), replay::DumpError) << "轮次不能跨到第二天：对照分组按日期算";
+    EXPECT_THROW(dump(scene), replay::DumpError) << "轮次不能跨到第二天：导出的日期是固定的一天";
     scene["end_clock"] = 9 * 3600;
     scene["knowledge"] = {{{"text", "x"}, {"kind", "other"}}};
     EXPECT_THROW(dump(scene), replay::DumpError);

@@ -47,7 +47,7 @@ public:
     // knowledgeLedger 可空（= 不取用，经历层取用 ADR-029）：非空且当条消息的 affect.enabled 为真时，
     // 群 @ 回复从账本取认识：judge 的 prompt 尾部一份，表达请求并入尾注（与现场事实同一处）；私聊不取。
     // 语音不在这里决定（2026-11-16）：她要用语音时调用 send_voice 工具，语音作为工具出站消息送达
-    // clock：现场的日期与时刻、对照分组的日期、情境卡的钟点都按它算；空 = 系统时钟
+    // clock：现场的日期与时刻、情境卡的钟点都按它算；空 = 系统时钟
     // splitConversations：群里被 @ 时用群自己的边界，不带提问者的私聊（ADR-050，见 ConversationSplit.h）。
     // 打开时要配 setConversationIdOf 与 setConversationKindOf，否则每条记忆都算来源不明
     explicit Message(UserSessionService &userSession, ChatService &chatService,

@@ -34,7 +34,7 @@ FIRST_SCENE_USER = 1001
 UNKNOWN_SCENE_USER = 1999
 # 不在这一题现场、但正文里可能被提到的群友：号也要换掉
 FIRST_ABSENT_USER = 1501
-# end_clock 的上限：轮次不能跨到第二天（对照分组按日期算），与 ReplayDump.cpp 一致
+# end_clock 的上限：轮次不能跨到第二天（导出的日期是固定的一天），与 ReplayDump.cpp 一致
 MAX_END_CLOCK = 86400 - 120
 AUTHORS = ("reflection", "teaching", "consolidation")
 CARD_PREFIX = "card."
