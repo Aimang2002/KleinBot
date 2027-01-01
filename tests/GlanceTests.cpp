@@ -402,9 +402,8 @@ TEST(GlanceServiceTest, ShutdownDiscardsPendingPromptlyWithoutWriteBack)
     EXPECT_FALSE(harness.glanced(pending));
     EXPECT_EQ(calls.load(), 1);
 
-    // shutdown 之后入队无副作用
+    // shutdown 之后入队无副作用（瞥视线程已经退出，不会再有动静，不用等）
     service.enqueue(pending);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     EXPECT_FALSE(harness.glanced(pending));
 }
 
@@ -526,13 +525,14 @@ TEST(GlanceServiceTest, VisionPromptMarksImageUntrustedAndAppendsHint)
     EXPECT_NE(hinted.find("发送者以表情包形式发送"), std::string::npos);
 }
 
+// 被拒收的没有动静可等：改成能收之后再排一张，队列先进先出，它看完时前面的若被收下也早看过了
 TEST(GlanceServiceTest, DisabledOrUnconfiguredStaysNoop)
 {
     Harness harness;
     std::atomic<int> calls{0};
     auto fakeVision = [&calls](const ImageAsset &, const std::string &) {
         ++calls;
-        return std::string("照片：不该出现");
+        return std::string("照片：一张图");
     };
     const GlanceJob job = harness.addImage(88, "noop-bytes");
 
@@ -544,18 +544,29 @@ TEST(GlanceServiceTest, DisabledOrUnconfiguredStaysNoop)
         service.start();
         EXPECT_TRUE(service.isRunning());
         service.enqueue(job);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        options.set(enabledOptions());
+        const GlanceJob accepted = harness.addImage(88, "after-enabled");
+        service.enqueue(accepted);
+        ASSERT_TRUE(waitFor([&] { return harness.glanced(accepted); }));
+        EXPECT_EQ(calls.load(), 1) << "关着时那张没看";
     }
     // 启用、有视觉 seam，但视觉模型未就绪：入队时拒收
     {
+        std::atomic<bool> ready{false};
         Live<GlanceOptions> options(enabledOptions());
         GlanceService service(harness.store.get(), harness.assets.get(), options);
         service.setVision(fakeVision);
-        service.setVisionReady([] { return false; });
+        service.setVisionReady([&ready] { return ready.load(); });
         service.start();
         EXPECT_TRUE(service.isRunning());
         service.enqueue(job);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        ready = true;
+        const GlanceJob accepted = harness.addImage(88, "after-ready");
+        service.enqueue(accepted);
+        ASSERT_TRUE(waitFor([&] { return harness.glanced(accepted); }));
+        EXPECT_EQ(calls.load(), 2) << "没就绪时那张没看";
     }
     // 没有视觉调用（不设 seam）
     {
@@ -574,7 +585,7 @@ TEST(GlanceServiceTest, DisabledOrUnconfiguredStaysNoop)
         EXPECT_FALSE(service.isRunning());
         service.enqueue(job);
     }
-    EXPECT_EQ(calls.load(), 0);
+    EXPECT_EQ(calls.load(), 2);
     EXPECT_FALSE(harness.glanced(job));
 }
 
@@ -630,18 +641,19 @@ TEST(GlanceServiceTest, ObservePathEnqueuesInboundStickerWithHintButNotOutbound)
         const auto records = harness.store->snapshot(88);
         return !records.empty() && records[0].text.find(" | ") != std::string::npos;
     }));
-    // 给出站一个被误处理的机会窗口
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // 出站之后再排一张，队列先进先出：它看完时，出站那张若被排进去也早看过了
+    const GlanceJob last = harness.addImage(88, "last-in-queue");
+    service.enqueue(last);
+    ASSERT_TRUE(waitFor([&] { return harness.glanced(last); }));
     service.shutdown();
 
     const auto records = harness.store->snapshot(88);
-    ASSERT_EQ(records.size(), 2U);
+    ASSERT_EQ(records.size(), 3U);
     EXPECT_NE(records[0].text.find(" source=inbound sticker | 表情包：猫猫震惊，惊讶]"), std::string::npos)
         << records[0].text;
     EXPECT_EQ(records[1].text, "[image asset_id=" + generated->asset_id + " source=generated]");
     std::lock_guard<std::mutex> lock(hintMutex);
-    ASSERT_EQ(hints.size(), 1U);
-    EXPECT_EQ(hints[0], "发送者以表情包形式发送");
+    EXPECT_EQ(hints, (std::vector<std::string>{"发送者以表情包形式发送", ""})) << "只看过贴纸和最后那张";
 }
 
 // 配置实时生效（L2.b）：瞥视线程常驻，glance.enabled 与视觉是否就绪在每张图入队时判断。
@@ -687,9 +699,12 @@ TEST(GlanceServiceTest, SwitchAndVisionReadinessApplyOnNextImage)
     options.set(disabled);
     const GlanceJob offAgain = harness.addImage(88, "switch-off-again");
     service.enqueue(offAgain);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    options.set(enabledOptions());
+    const GlanceJob onAgain = harness.addImage(88, "switch-on-again");
+    service.enqueue(onAgain);
+    ASSERT_TRUE(waitFor([&] { return harness.glanced(onAgain); }));
     EXPECT_FALSE(harness.glanced(offAgain));
-    EXPECT_EQ(calls.load(), 2);
+    EXPECT_EQ(calls.load(), 3);
     service.shutdown();
 }
 
