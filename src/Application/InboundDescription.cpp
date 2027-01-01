@@ -52,6 +52,14 @@ std::string describeForReply(const InboundMessage &message, const std::string &i
     return text;
 }
 
+bool describesNoWords(const std::string &description)
+{
+    for (const std::string opening : {kBareMention, kMentionWithout, kNothingReadable, kSentWithout})
+        if (description.compare(0, opening.size(), opening) == 0)
+            return true;
+    return false;
+}
+
 std::string describeForGroupBuffer(const InboundMessage &message, const std::string &imagePlaceholder)
 {
     std::string text = message.plain_text;

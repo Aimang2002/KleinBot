@@ -157,6 +157,20 @@ TEST(InboundDescriptionTest, FetchedImageTextIsUnchangedOnBothPaths)
     EXPECT_EQ(describeForReply(message, kPlaceholder), std::string(kPlaceholder) + " [文件 a.txt]");
 }
 
+// 写进历史的说明要认得出来，别当成对方自己打的字；有文字时不算
+TEST(InboundDescriptionTest, OurOwnWordingIsRecognizedLater)
+{
+    for (const InboundMessage &empty : {privateText(7, ""), groupAt("")})
+    {
+        InboundMessage voice = empty;
+        voice.attachment_labels = {"[语音]"};
+        EXPECT_TRUE(describesNoWords(describeForReply(empty, "")));
+        EXPECT_TRUE(describesNoWords(describeForReply(voice, "")));
+        voice.plain_text = "听这个（";
+        EXPECT_FALSE(describesNoWords(describeForReply(voice, "")));
+    }
+}
+
 TEST(InboundDescriptionTest, GroupBufferLeavesEmptyMessagesToTheCaller)
 {
     EXPECT_EQ(describeForGroupBuffer(groupAt(""), ""), "");

@@ -1156,8 +1156,8 @@ TEST(MessageKnowledgeTest, GroupAtReplyNeverCarriesStyle)
     }
 }
 
-// affect 关着（账本里有认识）、私聊（本步不动）、账本为空：请求与此前逐字相同
-TEST(MessageKnowledgeTest, AffectOffPrivateAndEmptyLedgerStayByteIdentical)
+// affect 关着（账本里有认识）、没接账本、账本为空：请求与此前逐字相同，群里私聊都一样
+TEST(MessageKnowledgeTest, AffectOffAndEmptyLedgerStayByteIdentical)
 {
     CoalesceTemporaryDirectory directory;
     affect::KnowledgeLedger ledger(directory.path() + "/affect.db");
@@ -1173,13 +1173,15 @@ TEST(MessageKnowledgeTest, AffectOffPrivateAndEmptyLedgerStayByteIdentical)
     nothing.message.handleMessage(groupAt("今天几号"));
 
     PrivateMessageFixture legacyPrivate;
-    PrivateMessageFixture privateOn(nullptr, nullptr, nullptr, &ledger);
-    enableAffect(privateOn);
+    PrivateMessageFixture privateOff(nullptr, nullptr, nullptr, &ledger);
+    PrivateMessageFixture privateUnwired;
+    enableAffect(privateUnwired);
     legacyPrivate.message.handleMessage(privateText(7, "今天几号"));
-    privateOn.message.handleMessage(privateText(7, "今天几号"));
+    privateOff.message.handleMessage(privateText(7, "今天几号"));
+    privateUnwired.message.handleMessage(privateText(7, "今天几号"));
 
     const std::vector<std::pair<const PrivateMessageFixture *, const PrivateMessageFixture *>> pairs{
-        {&legacy, &off}, {&legacy, &nothing}, {&legacyPrivate, &privateOn}};
+        {&legacy, &off}, {&legacy, &nothing}, {&legacyPrivate, &privateOff}, {&legacyPrivate, &privateUnwired}};
     for (const auto &[expected, actual] : pairs)
     {
         ASSERT_EQ(expected->captured.size(), 1U);

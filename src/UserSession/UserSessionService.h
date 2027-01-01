@@ -107,6 +107,9 @@ public:
     std::string getContextDigest(uint64_t user_id);
     // 这个人在某个会话里最近一行是什么时候说的；没有这样的行、或没给会话标识时为空
     std::optional<time_t> lastMessageTime(uint64_t user_id, const std::string &origin);
+    // 这个人在某个会话里最近说的至多 count 句，从早到晚，存下时什么样就什么样。
+    // 重置之前的不算；过了存活时间、移出窗口的照算，这里问的是他怎么说话，不是请求里带了什么
+    std::vector<std::string> recentLines(uint64_t user_id, const std::string &origin, std::size_t count);
     // 现在这段上下文里最早那句话的时间，重置之后从新的第一句算。
     // 一句都没有、或启动时之前的对话没读出来（不知道从哪开始）时为空
     std::optional<time_t> contextStartTime(uint64_t user_id);

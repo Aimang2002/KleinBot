@@ -2,9 +2,9 @@
 #define AFFECT_KNOWLEDGE_RECALL_H
 
 /*
- * 取用（经历层，ADR-029；设计 §7，先于 E3 实施）：认识账本里的认识怎么进到群聊的每一轮。
+ * 取用（经历层，ADR-029；设计 §7，先于 E3 实施）：认识账本里的认识怎么进到每一轮，群聊私聊同一套。
  *
- * 取什么：全局的 + 这个群的 + 现场的人的（person 认识的 scope_group 为 0 或本群），只取 active 且
+ * 取什么：全局的 + 这个群的 + 现场的人的（person 认识的 scope_group 为 0 或本群；私聊没有群，现场只有对方），只取 active 且
  * 强度不低于淡出阈值的条目（强度不随时间变，ADR-034）。热路径只读、不写库。
  * 说话方式（style，ADR-044）不在这里取：它不占判定器 10 条、表达 6 条的名额，单独由 selectStyle 看这一轮
  * 现场里群友有没有在用它的标记（信号密度）决定带不带，只追加在表达请求的认识段最后一行，不进判定器。
@@ -15,7 +15,7 @@
  * 账本（她或部署者写的），可执行文件里没有决定她风格的句子。
  *
  * 开关：只在当次 affect.enabled 快照为真、组合根接了账本时取用（与 factsCardFor 同一判据）；
- * 否则、或没有匹配条目时什么都不加，请求与此前逐字相同（不加空标题）。私聊不取用。
+ * 否则、或没有匹配条目时什么都不加，请求与此前逐字相同（不加空标题）。
  */
 #include "KnowledgeLedger.h"
 
@@ -40,8 +40,8 @@ constexpr std::size_t kReplyKnowledgeMax = 6;
 constexpr double kStyleBoost = 2.0;
 constexpr double kStyleDenseShare = 0.15;
 
-// 这一轮的范围：哪个群、现场有哪些人（材料窗口里的发言者 + 回复候选）。
-// 说话方式（ADR-044）另看这一轮现场里群友说的话：peerTexts 是材料窗口里群友（不含她自己）的消息原文，
+// 这一轮的范围：哪个群（私聊填 0）、现场有哪些人（材料窗口里的发言者 + 回复候选；私聊是对方）。
+// 说话方式（ADR-044）另看别人说的话：peerTexts 是材料窗口里群友（不含她自己）的消息原文，私聊是对方最近打的字；
 // turnKey 是这一轮稳定、不同轮不同的键（只用于确定性的概率判定，不落库、不进日志）。peerTexts 为空 = 不带
 struct KnowledgeScope
 {
@@ -79,7 +79,7 @@ struct KnowledgeCard
     std::vector<std::int64_t> replyIds;
 };
 
-// 两条群聊路径共用的装配点：affectEnabled 为假或 ledger 为空（未接线）时全空、不碰账本；
+// 群聊两条路径与私聊共用的装配点：affectEnabled 为假或 ledger 为空（未接线）时全空、不碰账本；
 // 否则打开账本（与账本工具同一判据，幂等）后读一次取用池，分别按两个上限挑选。
 // 说话方式按 scope 里的 peerTexts 与 turnKey 由 selectStyle 定；选中的追加在 replySection 的最后一行
 //（仍在“[你的认识]”标题下），编号进 replyIds；判定器那一份不带说话方式

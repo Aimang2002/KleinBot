@@ -270,6 +270,20 @@ std::optional<time_t> UserSessionService::lastMessageTime(uint64_t user_id, cons
     return this->store.lastTimestamp(user_id, origin);
 }
 
+std::vector<std::string> UserSessionService::recentLines(uint64_t user_id, const std::string &origin,
+                                                         std::size_t count)
+{
+    std::lock_guard<std::mutex> locker(this->mutex_message);
+    this->ensureUserExistsUnlock(user_id);
+    const std::vector<TimestampedMessage> &history = this->user_messages->find(user_id)->second.user_chatHistory;
+    std::vector<std::string> lines;
+    for (auto message = history.rbegin(); message != history.rend() && lines.size() < count; ++message)
+        if (message->role == "user" && message->origin == origin)
+            lines.push_back(message->content);
+    std::reverse(lines.begin(), lines.end());
+    return lines;
+}
+
 std::optional<time_t> UserSessionService::contextStartTime(uint64_t user_id)
 {
     std::lock_guard<std::mutex> locker(this->mutex_message);

@@ -17,6 +17,10 @@ bool carriesImage(const InboundMessage &message);
 // 对话里她要回应的那句，会写进会话历史
 std::string describeForReply(const InboundMessage &message, const std::string &imagePlaceholder);
 
+// describeForReply 写成的这句，是不是整句都是我们写的说明（对方没有打字）。
+// 有文字时附在后面的标签不归这里管，见 wordsBesideLabels（Perception/GroupLineFormat.h）
+bool describesNoWords(const std::string &description);
+
 // 群缓冲里的一行；什么都没有时为空，由调用方决定怎么记
 std::string describeForGroupBuffer(const InboundMessage &message, const std::string &imagePlaceholder);
 

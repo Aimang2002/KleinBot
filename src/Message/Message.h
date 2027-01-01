@@ -46,7 +46,7 @@ public:
     // deployerFacts 可空（= 不加事实卡，经历层 E0）：非空且当条消息的 affect.enabled 为真时，群 @
     // 回复的部署者事实段接在群聊收敛契约之后（进 system），现场事实并入本轮尾注；私聊不加。
     // knowledgeLedger 可空（= 不取用，经历层取用 ADR-029）：非空且当条消息的 affect.enabled 为真时，
-    // 群 @ 回复从账本取认识：judge 的 prompt 尾部一份，表达请求并入尾注（与现场事实同一处）；私聊不取。
+    // 从账本取认识，并入表达请求的尾注；群 @ 回复另给 judge 一份，私聊没有 judge。
     // 语音不在这里决定（2026-11-16）：她要用语音时调用 send_voice 工具，语音作为工具出站消息送达
     // clock：现场的日期与时刻、情境卡的钟点都按它算；空 = 系统时钟
     // splitConversations：群里被 @ 时用群自己的边界，不带提问者的私聊（ADR-050，见 ConversationSplit.h）。
@@ -141,6 +141,10 @@ private:
 	Gathered gather(const Turn &turn) const;
 	Gathered gatherInPrivate(const Turn &turn) const;
 	Gathered gatherInGroup(const Turn &turn) const;
+	// 私聊这一轮带上她的哪些认识
+	affect::KnowledgeCard knowledgeInPrivate(const Turn &turn) const;
+	// 对方最近在私聊里自己打的字，含眼前这句；我们写的说明和附件标签都去掉
+	std::vector<std::string> wordsTypedLately(const InboundMessage &data) const;
 	Background groupBackground(const Turn &turn) const;
 	Plan planFor(const Turn &turn, const ReplyMaterial &material, affect::TurnRecord &record) const;
 	static ReplyExtras extrasFor(Turn &turn, Gathered &gathered, const Plan &plan);

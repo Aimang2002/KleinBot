@@ -1,4 +1,4 @@
-// 回复前除了对方那句话还带上什么、各放在哪：system 里的几段，群里那句话后面的背景与资料。
+// 回复前除了对方那句话还带上什么、各放在哪：system 里的几段，群里那句话后面的背景与资料，私聊那句后面的认识。
 // 私聊“以前没有聊过”的各种情形主要在 FirstTalkTests，连续上下文里的写法主要在 ContinuousAtReplyTests
 
 #include <gtest/gtest.h>
@@ -286,6 +286,199 @@ TEST(ReplyMaterialTest, HotTopicsStandInOnlyWhenThereIsNoBackground)
             else
                 EXPECT_FALSE(contains(world.lastWords(), "最近常聊")) << world.lastWords();
         }
+}
+
+// ---------- 私聊里的认识 ----------
+
+namespace
+{
+// 账本里什么范围的都有。取得到的排在前面：全局的做法、关于对方本人的全局认识
+void fillLedger(ReplyWorld &world)
+{
+    constexpr std::uint64_t kNoOne = 0;
+    world.teach("接话前先看清是谁在说");
+    world.teach("阿青爱开玩笑", kAsker);
+    const auto seed = [&world](const std::string &kind, std::uint64_t group, std::uint64_t user, const std::string &text)
+    {
+        ASSERT_NE(seedLegacyKnowledge(world.knowledgePath(), kind, group, user, text, text, world.now,
+                                      affect::KnowledgeRules::kTeachingStrength, "teaching"),
+                  0);
+    };
+    seed("habit", kGroup, kNoOne, "只在这个群里的做法");
+    seed("group", kGroup, kNoOne, "这个群晚上才热闹");
+    seed("person", kGroup, kAsker, "阿青在这个群里话多");
+    seed("person", 0, kOtherPerson, "老余说话爱绕弯");
+}
+const std::string kPrivateKnowledge = "[你的认识]\n接话前先看清是谁在说\n阿青爱开玩笑";
+
+Wiring withAffect(Mode mode)
+{
+    Wiring wiring = withMode(mode);
+    wiring.affect = true;
+    return wiring;
+}
+} // namespace
+
+// 只取得到全局的做法与关于对方本人的；放在这句话的尾部，不进 system，不留在历史里
+TEST(ReplyMaterialTest, PrivateTurnCarriesOnlyWhatHoldsOutsideGroupsAndAboutThisPerson)
+{
+    for (const Mode mode : kAllModes)
+    {
+        SCOPED_TRACE(nameOf(mode));
+        ReplyWorld plain(withAffect(mode));
+        ReplyWorld world(withAffect(mode));
+        fillLedger(world);
+        for (ReplyWorld *each : {&plain, &world})
+        {
+            each->message.handleMessage(privateText(kAsker, "在吗"), "后面还有一条");
+            each->message.handleMessage(privateText(kAsker, "睡了没"));
+        }
+
+        ASSERT_EQ(world.seen.chats.size(), 2U);
+        EXPECT_EQ(world.seen.chats[0].history.back().content, "在吗\n[系统注] 后面还有一条\n" + kPrivateKnowledge);
+        EXPECT_EQ(world.seen.chats[1].history.back().content, "睡了没\n[系统注] " + kPrivateKnowledge);
+        EXPECT_EQ(world.seen.chats[1].history.front().content, "在吗") << "上一轮带的不留在历史里";
+        for (std::size_t turn = 0; turn < 2; ++turn)
+        {
+            EXPECT_EQ(world.seen.chats[turn].system_prompt, plain.seen.chats[turn].system_prompt);
+            EXPECT_EQ(world.seen.chats[turn].tools, plain.seen.chats[turn].tools);
+        }
+        EXPECT_EQ(runSql(world.dbPath(), "SELECT content FROM conversations WHERE role='user' ORDER BY id;"),
+                  (Lines{"在吗", "睡了没"}));
+    }
+}
+
+// 带了哪几条写进执行记录；私聊没有判定器，决策记录里没有它那一份
+TEST(ReplyMaterialTest, PrivateTurnRecordsWhichKnowledgeItCarried)
+{
+    ReplyWorld world(withAffect(Mode::Together));
+    fillLedger(world);
+    world.message.handleMessage(privateText(kAsker, "在吗"));
+    EXPECT_EQ(world.recalled(), nlohmann::json::parse(R"({"before":{"knowledge":[1,2]}})"));
+    EXPECT_EQ(world.affectRows("SELECT source, json_extract(state_json,'$.knowledge_ids') FROM affect_decisions;"),
+              Lines{"private_reply|NULL"});
+}
+
+// 关着、账本是空的、没有一条够得着：请求里一个字都不多
+TEST(ReplyMaterialTest, PrivateTurnWithoutUsableKnowledgeIsUnchanged)
+{
+    for (const Mode mode : kAllModes)
+    {
+        SCOPED_TRACE(nameOf(mode));
+        ReplyWorld off(withMode(mode));
+        fillLedger(off);
+        ReplyWorld empty(withAffect(mode));
+        ReplyWorld outOfReach(withAffect(mode));
+        outOfReach.teach("老余说话爱绕弯", kOtherPerson);
+        for (ReplyWorld *world : {&off, &empty, &outOfReach})
+        {
+            world->message.handleMessage(privateText(kAsker, "在吗"));
+            EXPECT_EQ(world->lastWords(), "在吗");
+        }
+        EXPECT_EQ(off.request().system_prompt, empty.request().system_prompt);
+        EXPECT_EQ(outOfReach.request().system_prompt, empty.request().system_prompt);
+    }
+}
+
+namespace
+{
+constexpr int kEarlierWords = 30;
+constexpr int kTurns = 40;
+
+bool everyTenth(int index) { return index % 10 == 0; }
+
+// 账本里有一条说话方式，标记是“（”。对方先说过三十句，再聊四十轮；words 给出第几句说什么。返回哪几轮带上了它
+std::vector<int> turnsCarryingStyle(ReplyWorld &world, const std::function<InboundMessage(int)> &words,
+                                    const std::function<void(int)> &beforeTurn = {})
+{
+    EXPECT_TRUE(world.ledger.open());
+    EXPECT_NE(seedLegacyKnowledge(world.knowledgePath(), "style", 0, 0, "paren", "当别人拿自己开玩笑时，我在句尾补一个“（”",
+                                  world.now),
+              0);
+    std::vector<int> carried;
+    for (int index = 0; index < kEarlierWords + kTurns; ++index)
+    {
+        const int turn = index - kEarlierWords;
+        if (beforeTurn)
+            beforeTurn(index);
+        InboundMessage said = words(index);
+        said.message_id = index + 1;
+        world.message.handleMessage(said);
+        if (turn >= 0 && contains(world.seen.chats.back().history.back().content, "我在句尾补一个"))
+            carried.push_back(turn);
+    }
+    return carried;
+}
+
+InboundMessage plainOr(bool marked, const std::string &markedText)
+{
+    return privateText(kAsker, marked ? markedText : "今天吃什么");
+}
+} // namespace
+
+// 说话方式看对方最近的话：偶尔用才带，按比例；同一轮每次算都一样，不是每轮都一样
+TEST(ReplyMaterialTest, PrivateStyleFollowsHowOftenThisPersonUsesIt)
+{
+    const auto sometimes = [](int index) { return plainOr(everyTenth(index), "又睡过头了（"); };
+    ReplyWorld world(withAffect(Mode::Together));
+    const std::vector<int> carried = turnsCarryingStyle(world, sometimes);
+    EXPECT_GT(carried.size(), 1U);
+    EXPECT_LT(carried.size(), 20U);
+    ReplyWorld split(withAffect(Mode::Split));
+    EXPECT_EQ(turnsCarryingStyle(split, sometimes), carried) << "会话拆分开不开都一样";
+
+    ReplyWorld never(withAffect(Mode::Together));
+    EXPECT_TRUE(turnsCarryingStyle(never, [](int) { return plainOr(false, {}); }).empty());
+    ReplyWorld often(withAffect(Mode::Together));
+    EXPECT_TRUE(turnsCarryingStyle(often, [](int index) { return plainOr(index % 3 == 0, "又睡过头了（"); }).empty());
+}
+
+// 算的是对方自己打的字：我们写的说明、附件的标签、她自己的话、对方在群里说的、很早以前说的都不算
+TEST(ReplyMaterialTest, PrivateStyleCountsOnlyWhatThisPersonTypedHereLately)
+{
+    const auto nothing = [](int) { return plainOr(false, {}); };
+    {
+        ReplyWorld world(withAffect(Mode::Together));
+        EXPECT_TRUE(turnsCarryingStyle(world, [](int index)
+        {
+            InboundMessage said = plainOr(false, {});
+            if (everyTenth(index))
+                said.plain_text.clear(); // 写进历史的是“（对方没有发文字，发来的是：[语音]）”
+            if (everyTenth(index))
+                said.attachment_labels = {"[语音]"};
+            return said;
+        }).empty()) << "只发了附件时的说明";
+    }
+    {
+        ReplyWorld world(withAffect(Mode::Together));
+        EXPECT_TRUE(turnsCarryingStyle(world, [](int index)
+        {
+            InboundMessage said = plainOr(false, {});
+            if (everyTenth(index))
+                said.attachment_labels = {"[文件 总结（二）.docx]"};
+            return said;
+        }).empty()) << "文件名";
+    }
+    {
+        ReplyWorld world(withAffect(Mode::Together));
+        int replies = 0;
+        world.chat = [&replies](const ChatRequest &) { return answer(everyTenth(replies++) ? "好（" : "好"); };
+        EXPECT_TRUE(turnsCarryingStyle(world, nothing).empty()) << "她自己的话";
+    }
+    {
+        ReplyWorld world(withAffect(Mode::Together));
+        EXPECT_TRUE(turnsCarryingStyle(world, nothing, [&world](int index)
+        {
+            if (everyTenth(index))
+                world.ask("又睡过头了（"); // 拆分关着时也写进这个人的历史
+        }).empty()) << "在群里说的";
+    }
+    {
+        ReplyWorld world(withAffect(Mode::Together));
+        for (int index = 0; index < 100; ++index)
+            world.parts.store.append(kAsker, "user", everyTenth(index) ? "又睡过头了（" : "今天吃什么", world.now, kPrivate);
+        EXPECT_TRUE(turnsCarryingStyle(world, nothing).empty()) << "很早以前的";
+    }
 }
 
 // ---------- 建卡 ----------

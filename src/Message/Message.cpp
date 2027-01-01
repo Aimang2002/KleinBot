@@ -12,6 +12,7 @@
 #include "../Perception/GroupLineFormat.h"
 #include "../Port/UsageLabels.h"
 #include "../Application/AtReplySituation.h"
+#include "../Application/InboundDescription.h"
 #include "../Application/ReplyConstraints.h"
 #include "../ChatService/ReplyStatusText.h"
 #include "../utils/LocalDate.h"
@@ -83,6 +84,11 @@ void appendSection(std::string &tailNote, const std::string &section)
 	if (!section.empty())
 		tailNote += (tailNote.empty() ? "" : "\n") + section;
 }
+
+// 私聊里看对方最近几句话来定带不带说话方式（ADR-044）。和群里一轮看的条数（kTurnMaterialMessages）同一个量级：
+// 那边的两个门槛是按二三十句量出来的；少于七句时，用过一次就算“用得很密”，等于永远不带。
+// 不按请求里的历史窗口取：隔一个小时再聊，窗口里只剩眼前这一句
+constexpr std::size_t kPrivateWordsSeen = 30;
 
 const char *const kOwnConversationCommandInGroup = "这条命令动的是你和我的私聊，在群里不执行。私聊我再发一次就行。";
 } // namespace
@@ -456,8 +462,41 @@ Message::Gathered Message::gatherInPrivate(const Turn &turn) const
 		if (!card.empty())
 			gathered.material.given.personCards.push_back(data.user_id);
 	}
-	gathered.material.tailNote = turn.burstNote;
+	// 下面几段只进这一次的请求，每段占一行起；不进 system：账本一改，整段前缀缓存就作废
+	std::string &tailNote = gathered.material.tailNote;
+	appendSection(tailNote, turn.burstNote);
+	const affect::KnowledgeCard knowledge = knowledgeInPrivate(turn);
+	appendSection(tailNote, knowledge.replySection);
+	gathered.material.given.knowledge = knowledge.replyIds;
 	return gathered;
+}
+
+// 取用（ADR-029）：和群聊同一个函数。群号 0、在场的只有对方，所以某个群的、关于别人的都取不到。
+// 私聊没有判定器，调用方只用表达那一份
+affect::KnowledgeCard Message::knowledgeInPrivate(const Turn &turn) const
+{
+	const InboundMessage &data = turn.message;
+	constexpr std::uint64_t kNoGroup = 0;
+	// 有的平台不给消息编号，所以再加上时刻；连发的几条时刻相同，所以不能只用时刻
+	const std::string turnKey =
+		std::to_string(data.user_id) + "|" + turn.messageId + "|" + std::to_string(this->clock());
+	return affect::knowledgeCardFor(turn.affect->enabled, this->knowledgeLedger,
+		{kNoGroup, {data.user_id}, wordsTypedLately(data), turnKey});
+}
+
+std::vector<std::string> Message::wordsTypedLately(const InboundMessage &data) const
+{
+	// 眼前这句还没写进历史，另外加上
+	std::vector<std::string> lines = this->userSession.recentLines(data.user_id,
+		conversationIdOf(ConversationKind::Direct, data.user_id), kPrivateWordsSeen - 1);
+	std::vector<std::string> typed;
+	for (const std::string &line : lines)
+		typed.push_back(describesNoWords(line) ? std::string() : wordsBesideLabels(line));
+	typed.push_back(data.plain_text);
+	// 一个字都没打的不算一句
+	typed.erase(std::remove_if(typed.begin(), typed.end(),
+		[](const std::string &words) { return utils::trim(words).empty(); }), typed.end());
+	return typed;
 }
 
 Message::Gathered Message::gatherInGroup(const Turn &turn) const
