@@ -535,7 +535,7 @@ ReflectionMaterial ReflectionService::prepare(std::uint64_t groupId, std::vector
     SceneCut scene = cutScene(records, identity, experiences);
 
     ReflectionInput input;
-    input.groupId = groupId;
+    input.placeId = groupId;
     input.botName = identity.name;
     input.soul = soulSource ? soulSource() : std::string();
     input.deployerFacts = factsSource ? factsSource() : std::string();

@@ -226,7 +226,7 @@ json dumpReflectionScene(const json &scene)
 
     const std::int64_t base = sceneBaseTime();
     affect::ReflectionInput input;
-    input.groupId = kSceneGroup;
+    input.placeId = kSceneGroup;
     input.botName = bot.name;
     input.soul = stringField(scene, "soul");
     input.deployerFacts = stringField(scene, "facts");

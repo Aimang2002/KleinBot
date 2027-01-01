@@ -415,7 +415,7 @@ TEST(ReflectionDumpTest, TimelineSlicesAndMatchesHandAssembly)
         return result;
     };
     affect::ReflectionInput input;
-    input.groupId = replay::kSceneGroup;
+    input.placeId = replay::kSceneGroup;
     input.botName = bot.name;
     input.soul = scene.at("soul");
     input.deployerFacts = scene.at("facts");

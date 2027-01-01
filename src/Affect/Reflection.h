@@ -22,6 +22,7 @@
  * 不写她该怎么做人。隐私：读法与认识都是派生文本，照抄现场原文、写了号码的由 utils/StoredText.h 的检查挡掉。
  */
 #include "KnowledgeLedger.h"
+#include "ReflectionWording.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -120,7 +121,7 @@ struct ReflectionPerson
 // 一次回想的全部输入
 struct ReflectionInput
 {
-    std::uint64_t groupId = 0;
+    std::uint64_t placeId = 0;     // 场合的号（群号）
     std::string botName;
     std::string soul;              // 她的人格原文（可空）
     std::string deployerFacts;     // 关于她的事实原文（可空）
@@ -172,10 +173,10 @@ struct ReflectionOutput
     bool empty() const { return readings.empty() && checks.empty() && changes.empty() && groupCard.empty(); }
 };
 
-// 固定的回想提示（机制与学习观的规矩，不写她该怎么做人）
-std::string reflectionSystemPrompt();
-// 用户侧：她是谁、关于她的事实、此刻、她现在的认识、在场的人、待回想的经历、她没参与的群聊
-std::string reflectionUserPrompt(const ReflectionInput &input);
+// 固定的回想提示（机制与学习观的规矩，不写她该怎么做人）。共用的话里插上 place 这种场合自己的几段
+std::string reflectionSystemPrompt(const ReflectionWording &place = groupReflectionWording());
+// 用户侧：她是谁、关于她的事实、此刻、她现在的认识、这个场合的卡片、在场的人、待回想的经历、她没参与的现场
+std::string reflectionUserPrompt(const ReflectionInput &input, const ReflectionWording &place = groupReflectionWording());
 
 // 解析模型原文：只按 JSON 解析（去掉围栏与前后杂文），结构不对返回空、error 写原因。
 // 读法超过 kMaxReadings 条、检验超过 kMaxChecks 条、改动超过 KnowledgeRules::kMaxChangesPerRun 条的多余部分丢弃；
