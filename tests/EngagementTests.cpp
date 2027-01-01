@@ -2510,6 +2510,23 @@ TEST(EngagementMessageCapTest, TurnThatThrowsStillEndsTheFullSession)
     EXPECT_EQ(harness.service->sessionOf(8823)->endReason, "forced: 消息量达上限");
 }
 
+// 队列一直满着、那一声没交出去，群里又静了下来：收场时照样另开一段去看
+TEST(EngagementCallTest, CallTheQueueKeptRefusingSurvivesTheQuietEnding)
+{
+    Harness harness;
+    harness.service->onAtActivated(8823, "话题");
+    harness.refusedSubmits = 1;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.now += 10 * 60;
+    harness.service->pump(harness.now);
+
+    EXPECT_EQ(harness.service->sessionOf(8823)->startTs, harness.now) << "另开了一段";
+    ASSERT_EQ(harness.submittedTurns.size(), 1U);
+    harness.runQueued();
+    ASSERT_EQ(harness.agentHistories.size(), 1U);
+    EXPECT_NE(harness.agentHistories.front().back().content.find("提到你的那句是：「Klein 在吗」"), std::string::npos);
+}
+
 TEST(EngagementCallTest, CallWhileBeingSentAwayIsIgnored)
 {
     CalledHarness harness;

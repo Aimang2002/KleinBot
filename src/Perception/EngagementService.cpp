@@ -329,7 +329,7 @@ void EngagementService::pump(std::int64_t now)
     std::vector<std::uint64_t> dueTurns;
     std::vector<std::uint64_t> coldTriggers;
     // 收场时还有人等着的群：另开一段会换掉 sessions 里的那一项，等遍历完再开
-    std::vector<std::pair<std::uint64_t, EngagementSession::Call>> cappedWithCall;
+    std::vector<std::pair<std::uint64_t, EngagementSession::Call>> endedWithCall;
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto it = sessions.begin(); it != sessions.end();)
@@ -359,13 +359,16 @@ void EngagementService::pump(std::int64_t now)
                     continue;
                 }
                 if (session.waitingCall)
-                    cappedWithCall.emplace_back(session.groupId, *session.waitingCall);
+                    endedWithCall.emplace_back(session.groupId, *session.waitingCall);
                 endSessionLocked(session, now, "消息量达上限", true);
                 ++it;
                 continue;
             }
             if (now - session.lastActivityTs >= kInactiveSeconds)
             {
+                // 已经在排队的不算：群 lane 里那个任务跟着会话走，原因没了就什么也不做
+                if (session.waitingCall && !session.queued)
+                    endedWithCall.emplace_back(session.groupId, *session.waitingCall);
                 endSessionLocked(session, now, "话题沉寂", false);
                 ++it;
                 continue;
@@ -426,7 +429,7 @@ void EngagementService::pump(std::int64_t now)
             ++it;
         }
 
-        for (const auto &[groupId, call] : cappedWithCall)
+        for (const auto &[groupId, call] : endedWithCall)
             if (reopenForCallLocked(groupId, call, now))
                 dueTurns.push_back(groupId);
 

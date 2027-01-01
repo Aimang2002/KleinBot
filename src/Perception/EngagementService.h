@@ -288,7 +288,7 @@ private:
     // 因为有人提到她的名字开一段会话；返回要不要交出去
     bool openNamedSessionLocked(std::uint64_t groupId, const EngagementSession::Call &call, std::int64_t now);
     // 会话收场时还有人等着：那一声当作会话外提到她，按激活预算重新开一段；没人等着、退场期内不开。
-    // 离场与消息量到上限共用。返回要不要交出去
+    // 离场、消息量到上限、话题沉寂共用。返回要不要交出去
     bool reopenForCallLocked(std::uint64_t groupId, const std::optional<EngagementSession::Call> &waiting,
                              std::int64_t now);
     // 连续上下文现在的忘记标记；没接时为 0
