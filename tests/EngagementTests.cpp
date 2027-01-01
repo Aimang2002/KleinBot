@@ -3724,8 +3724,25 @@ public:
 };
 } // namespace
 
-// 工具报告取消（停机）：什么也不说，也不算一拍沉默
-TEST(EngagementTurnExitTest, CancelledToolEndsTheTurnWithoutATrace)
+namespace
+{
+// 唯一一条记录：动作|状态|她说的话|偏差标记|用过的工具
+std::string onlyRecord(const affect::DecisionStore &store)
+{
+    const std::vector<affect::DecisionRecord> decisions = store.recentDecisions(2);
+    if (decisions.size() != 1)
+        return "决策 " + std::to_string(decisions.size()) + " 条";
+    const std::vector<affect::ExecutionRecord> executions = store.executionsFor(decisions[0].decisionId);
+    if (executions.size() != 1 || !executions[0].toolsUsed)
+        return "执行 " + std::to_string(executions.size()) + " 条，或不知道用没用工具";
+    const affect::ExecutionRecord &done = executions[0];
+    return decisions[0].plan.action + "|" + done.status + "|" + done.actualText + "|" + done.deviationReason + "|" +
+           toolsJson(*done.toolsUsed);
+}
+} // namespace
+
+// 工具报告取消（停机）：什么也不说，也不算一拍沉默；只记下用过什么，标成程序出错
+TEST(EngagementTurnExitTest, CancelledToolEndsTheTurnAndOnlyLeavesARecord)
 {
     ToolRegistry registry;
     registry.registerTool(std::make_unique<CancelledTool>());
@@ -3737,7 +3754,60 @@ TEST(EngagementTurnExitTest, CancelledToolEndsTheTurnWithoutATrace)
     EXPECT_EQ(harness.agentHistories.size(), 1U);
     EXPECT_TRUE(harness.sender->texts.empty());
     EXPECT_EQ(harness.service->sessionOf(8823)->consecutivePasses, 0);
-    EXPECT_TRUE(enforced.store.recentDecisions(1).empty());
+    EXPECT_EQ(onlyRecord(enforced.store),
+              R"(group_say|skipped||program_error|[{"name":"inspect_image","result":"cancelled"}])");
+}
+
+// 用过工具之后模型出错：已经用过的照样记；没用过就和以前一样不留记录
+TEST(EngagementTurnExitTest, AFailedModelCallKeepsWhatWasAlreadyUsed)
+{
+    for (const bool usedTool : {true, false})
+    {
+        SCOPED_TRACE(usedTool ? "用过工具" : "没用过");
+        ToolRegistry registry;
+        registry.registerTool(std::make_unique<FakeInspectTool>());
+        EnforcedHarness enforced(planWithTools("inherit"));
+        enforced.harness.service->setTools(&registry, {"inspect_image"});
+        std::vector<ChatResponse> script{failedResponse()};
+        if (usedTool)
+            script.insert(script.begin(), inspectResponse("ii-1", R"({"question":"什么图"})"));
+        lullWithCandidate(enforced.harness, script);
+        EXPECT_TRUE(enforced.harness.sender->texts.empty());
+        EXPECT_EQ(onlyRecord(enforced.store),
+                  usedTool ? R"(group_say|skipped||program_error|[{"name":"inspect_image","result":"ok"}])" : "决策 0 条");
+    }
+}
+
+// 没策略参与时也一样；说成了的、没用工具的各是什么样。recall_context 由会话轮自己执行，同样记
+TEST(EngagementTurnExitTest, TheRecordSaysWhatWasUsed)
+{
+    const ChatResponse inspect = inspectResponse("ii-1", R"({"question":"什么图"})");
+    ChatResponse recall = inspectResponse("rc-1", R"({"keywords":[]})");
+    recall.tool_calls[0].name = "recall_context";
+    struct Case
+    {
+        std::vector<ChatResponse> script;
+        std::string record;
+    };
+    for (const Case &item :
+         {Case{{sayResponse("来了")}, "group_say|queued|来了||[]"},
+          Case{{inspect, recall, sayResponse("来了")},
+               R"(group_say|queued|来了||[{"name":"inspect_image","result":"ok"},{"name":"recall_context","result":"failed"}])"},
+          Case{{inspect, passResponse()}, R"(no_reply|skipped|||[{"name":"inspect_image","result":"ok"}])"},
+          Case{{inspect, failedResponse()},
+               R"(no_reply|skipped||program_error|[{"name":"inspect_image","result":"ok"}])"}})
+    {
+        SCOPED_TRACE(item.record);
+        ToolRegistry registry;
+        registry.registerTool(std::make_unique<FakeInspectTool>());
+        Harness harness;
+        affect::DecisionStore store(harness.directory.path() + "/affect.db");
+        affect::DecisionRecorder recorder(store, affectEnabled(), [&harness] { return harness.now; });
+        harness.service->setDecisionRecorder(&recorder);
+        harness.service->setTools(&registry, {"inspect_image"});
+        lullWithCandidate(harness, item.script);
+        EXPECT_EQ(onlyRecord(store), item.record);
+    }
 }
 
 // 重说那一趟没成：用第一次那句，偏差照记
@@ -3768,6 +3838,19 @@ TEST(EngagementTurnExitTest, RetryKeepsWhatTheToolsReturned)
     EXPECT_EQ(harness.sender->texts, std::vector<std::string>{"好听"});
 }
 
+// 重说那一趟又用了工具：接在第一趟后面
+TEST(EngagementTurnExitTest, ToolsUsedDuringTheRetryAreAddedToTheRecord)
+{
+    ToolRegistry registry;
+    registry.registerTool(std::make_unique<FakeInspectTool>());
+    EnforcedHarness enforced(planWithTools("inherit", "[]", "follow", "short", R"("m-1")"));
+    enforced.harness.service->setTools(&registry, {"inspect_image"});
+    const ChatResponse inspect = inspectResponse("ii-1", R"({"question":"什么图"})");
+    lullWithCandidate(enforced.harness, {inspect, sayResponse(han(30)), inspect, sayResponse("好听")});
+    const std::string used = R"({"name":"inspect_image","result":"ok"})";
+    EXPECT_EQ(onlyRecord(enforced.store), "group_say|queued|好听||[" + used + "," + used + "]");
+}
+
 TEST(EngagementTurnExitTest, ToolCancelledDuringTheRetrySendsNothing)
 {
     ToolRegistry registry;
@@ -3776,7 +3859,9 @@ TEST(EngagementTurnExitTest, ToolCancelledDuringTheRetrySendsNothing)
     enforced.harness.service->setTools(&registry, {"inspect_image"});
     lullWithCandidate(enforced.harness, {sayResponse(han(30)), inspectResponse("ii-1", "{}")});
     EXPECT_TRUE(enforced.harness.sender->texts.empty());
-    EXPECT_TRUE(enforced.store.recentDecisions(1).empty());
+    EXPECT_EQ(onlyRecord(enforced.store),
+              R"(group_say|skipped||program_error|[{"name":"inspect_image","result":"cancelled"}])")
+        << "没说出口的那句不记";
 }
 
 // 压缩旧消息时会话没了：不再往下请求主模型

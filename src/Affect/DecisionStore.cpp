@@ -126,6 +126,12 @@ void indexExecutionsByTime(sqlite3 *db)
 {
     executeSql(db, "CREATE INDEX IF NOT EXISTS idx_affect_executions_time ON affect_executions(created_at);");
 }
+
+// 旧行留 NULL = 不知道用没用，和没用过工具的 "[]" 分开
+void addToolsColumn(sqlite3 *db)
+{
+    addColumnIfMissing(db, "affect_executions", "tools_json", "TEXT");
+}
 } // namespace
 
 bool DecisionStore::open()
@@ -137,7 +143,7 @@ bool DecisionStore::open()
         return false; // 打开失败过：降级为不记录，不反复重试、不反复打日志
     openAttempted = true;
 
-    db = openStore(path, "decision", {createTables, indexExecutionsByTime}, "决策不会被记录");
+    db = openStore(path, "decision", {createTables, indexExecutionsByTime, addToolsColumn}, "决策不会被记录");
     return db != nullptr;
 }
 
@@ -218,8 +224,8 @@ bool DecisionStore::appendExecution(const ExecutionRecord &record, std::string *
     const char *sql =
         "INSERT OR IGNORE INTO affect_executions"
         " (execution_id, decision_id, created_at, status, actual_text,"
-        "  outbound_message_id, deviation_reason, recall_json)"
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);";
+        "  outbound_message_id, deviation_reason, recall_json, tools_json)"
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);";
     sqlite3_stmt *statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)
     {
@@ -234,7 +240,8 @@ bool DecisionStore::appendExecution(const ExecutionRecord &record, std::string *
               bindText(statement, 5, record.actualText) &&
               bindText(statement, 6, record.outboundMessageId) &&
               bindText(statement, 7, record.deviationReason) &&
-              bindText(statement, 8, record.recallJson.empty() ? std::string("{}") : record.recallJson);
+              bindText(statement, 8, record.recallJson.empty() ? std::string("{}") : record.recallJson) &&
+              (!record.toolsUsed || bindText(statement, 9, toolsJson(*record.toolsUsed))); // 不绑就是 NULL
     if (!ok || sqlite3_step(statement) != SQLITE_DONE)
     {
         setError(error, std::string("执行写入失败：") + sqlite3_errmsg(db));
@@ -364,6 +371,7 @@ ExecutionRecord readExecution(sqlite3_stmt *statement)
     record.outboundMessageId = columnText(statement, 5);
     record.deviationReason = columnText(statement, 6);
     record.recallJson = columnText(statement, 7);
+    record.toolsUsed = toolsFromJson(columnText(statement, 8));
     return record;
 }
 } // namespace
@@ -376,7 +384,7 @@ std::optional<ExecutionRecord> DecisionStore::findExecution(const std::string &e
     std::lock_guard<std::mutex> lock(mutex);
     const char *sql =
         "SELECT execution_id, decision_id, created_at, status, actual_text,"
-        " outbound_message_id, deviation_reason, recall_json"
+        " outbound_message_id, deviation_reason, recall_json, tools_json"
         " FROM affect_executions WHERE execution_id=?1 LIMIT 1;";
     sqlite3_stmt *statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)
@@ -443,7 +451,7 @@ std::optional<ExecutionRecord> DecisionStore::findExecutionByOutboundMessageId(
     // outbound_message_id 可能是逗号列表（分段投递），任一段命中即可
     const char *sql =
         "SELECT execution_id, decision_id, created_at, status, actual_text,"
-        " outbound_message_id, deviation_reason, recall_json"
+        " outbound_message_id, deviation_reason, recall_json, tools_json"
         " FROM affect_executions"
         " WHERE instr(','||outbound_message_id||',', ','||?1||',')>0"
         " ORDER BY created_at DESC, execution_id DESC LIMIT 1;";
@@ -661,7 +669,7 @@ std::vector<ExecutionRecord> DecisionStore::executionsFor(const std::string &dec
     std::lock_guard<std::mutex> lock(mutex);
     const char *sql =
         "SELECT execution_id, decision_id, created_at, status, actual_text,"
-        " outbound_message_id, deviation_reason, recall_json"
+        " outbound_message_id, deviation_reason, recall_json, tools_json"
         " FROM affect_executions WHERE decision_id=?1 ORDER BY created_at ASC, execution_id ASC;";
     sqlite3_stmt *statement = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK)

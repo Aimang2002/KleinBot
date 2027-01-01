@@ -119,6 +119,15 @@ protected:
 
     std::vector<ChatMessage> freshHistory() const { return {{"user", "你好"}}; }
 
+    std::string usedIn(std::vector<ChatResponse> script, ToolLoopHooks hooks = {})
+    {
+        ScriptedModel model(std::move(script));
+        hooks.request = model.fn();
+        std::vector<ChatMessage> history = freshHistory();
+        ChatResponse first = hooks.request(history);
+        return toolsJson(runToolLoop(history, std::move(first), &registry, context, hooks).toolsUsed);
+    }
+
     ToolRegistry registry;
     const ToolContext context{42, 7, "原话", 9};
 };
@@ -874,4 +883,78 @@ TEST_F(ToolLoopTest, OnlyCallsThatReallyRanAndSaySoAreKept)
     EXPECT_EQ(result.lookups[0].what, "查了甲");
     EXPECT_EQ(result.lookups[0].result, history[2].content) << "留的就是回灌给模型的那段";
     EXPECT_EQ(result.lookups[1].result, "错误：连不上。");
+}
+
+// 用过的工具（#5）：调一次记一条，按先后，几趟连着记；抛异常与自己说没办成的都算失败
+TEST_F(ToolLoopTest, EveryUseIsNotedInOrderWithHowItWent)
+{
+    addTool("good", [](const std::string &, const ToolContext &) { return textResult("好"); });
+    addTool("says_failed", [](const std::string &, const ToolContext &) { return failedToolResult("错误：没成。"); });
+    addTool("throws", [](const std::string &, const ToolContext &) -> ToolResult { throw std::runtime_error("坏了"); });
+    ToolLoopHooks hooks;
+    hooks.localToolNames = {"local"};
+    hooks.runLocalTool = [](const ResponseToolCall &) { return textResult("就地"); };
+    EXPECT_EQ(usedIn({toolResponse({call("1", "good"), call("2", "good"), call("3", "says_failed")}),
+                      toolResponse({call("4", "throws"), call("5", "local")}), textResponse("好了")},
+                     hooks),
+              R"([{"name":"good","result":"ok"},{"name":"good","result":"ok"},{"name":"says_failed","result":"failed"},)"
+              R"({"name":"throws","result":"failed"},{"name":"local","result":"ok"}])");
+    EXPECT_EQ(usedIn({textResponse("直接说")}), "[]");
+}
+
+TEST_F(ToolLoopTest, RefusedCallsAreNotedButMadeUpNamesAreNot)
+{
+    addTool("closed", [](const std::string &, const ToolContext &) { return textResult("不该执行"); });
+    addTool("admin_only", [](const std::string &, const ToolContext &) { return textResult("不该执行"); }, true);
+    ToolLoopHooks hooks;
+    hooks.offered = [](const std::string &name) { return name != "closed"; };
+    hooks.permitted = [](const Tool &tool) { return !tool.requiresAdmin(); };
+    EXPECT_EQ(usedIn({toolResponse({call("1", "closed"), call("2", "他说的一句私事"), call("3", "admin_only"),
+                                    call("4", "closed")})},
+                     hooks),
+              R"([{"name":"closed","result":"not_offered"},{"name":"admin_only","result":"denied"}])")
+        << "没有的工具，名字是模型编的，不记；权限被拒就停了，后面的没轮到";
+}
+
+// 半路停下：已经用过的都在，没轮到的不算
+TEST_F(ToolLoopTest, WhatWasUsedSurvivesACutShortLoop)
+{
+    addTool("good", [](const std::string &, const ToolContext &) { return textResult("好"); });
+    addTool("stopping", [](const std::string &, const ToolContext &)
+            {
+                ToolResult result;
+                result.cancelled = true;
+                return result;
+            });
+    EXPECT_EQ(usedIn({toolResponse({call("1", "good"), call("2", "stopping"), call("3", "good")})}),
+              R"([{"name":"good","result":"ok"},{"name":"stopping","result":"cancelled"}])");
+
+    ChatResponse failed;
+    failed.code = 500;
+    ChatResponse cancelled;
+    cancelled.cancelled = true;
+    for (const ChatResponse &ending : {failed, cancelled})
+        EXPECT_EQ(usedIn({toolResponse({call("1", "good")}), ending}), R"([{"name":"good","result":"ok"}])");
+}
+
+TEST(ActionToolTest, AnActionThatDidNotWorkIsAFailedToolResult)
+{
+    class TwoWays final : public Action
+    {
+    public:
+        const ActionDescriptor &descriptor() const override { return described; }
+        ActionResult execute(const nlohmann::json &arguments, const ActionContext &) override
+        {
+            return arguments.empty() ? failedActionResult("没成") : ActionResult{"成了", {}, {}, false};
+        }
+
+    private:
+        const ActionDescriptor described{"two_ways", "测试用", nlohmann::json::object()};
+    } action;
+    ActionTool tool(action);
+    const ToolResult failed = tool.execute("{}", {});
+    EXPECT_TRUE(failed.failed);
+    EXPECT_FALSE(failed.terminal) << "她还能改了再试";
+    EXPECT_EQ(failed.model_content, "没成");
+    EXPECT_FALSE(tool.execute(R"({"a":1})", {}).failed);
 }

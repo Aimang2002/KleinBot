@@ -167,6 +167,22 @@ std::string lookedUpBy(const ResponseToolCall &call, const ToolRegistry &tools)
     }
 }
 
+bool toolExists(const ToolLoopHooks &hooks, const ToolRegistry *tools, const std::string &name)
+{
+    return isLocalTool(hooks, name) || (tools != nullptr && tools->find(name) != nullptr);
+}
+
+ToolUseResult useResultOf(CallPath path, const ToolResult &result)
+{
+    if (path == CallPath::NotOffered)
+        return ToolUseResult::NotOffered;
+    if (path == CallPath::Denied)
+        return ToolUseResult::Denied;
+    if (result.cancelled)
+        return ToolUseResult::Cancelled;
+    return result.failed ? ToolUseResult::Failed : ToolUseResult::Ok;
+}
+
 bool logsDoneAfterCall(CallPath path, const ToolLoopLogText &log)
 {
     return log.doneLog == ToolDoneLog::AfterRegistryCall &&
@@ -247,6 +263,9 @@ ToolLoopResult runToolLoop(std::vector<ChatMessage> &history, ChatResponse first
         {
             CallPath path = CallPath::Local;
             const ToolResult toolResult = executeCall(call, tools, context, hooks, path);
+            // 名字是模型写的：没有这个工具时它可以是任何文字，不记
+            if (toolExists(hooks, tools, call.name))
+                result.toolsUsed.push_back({call.name, useResultOf(path, toolResult)});
             if (toolResult.cancelled)
             {
                 result.stop = ToolLoopStop::ToolCancelled;

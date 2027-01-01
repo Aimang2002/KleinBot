@@ -775,7 +775,10 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     const TurnPlan plan = groupTurn.plan(settings, *start, *material);
     const TurnOutcome outcome = groupTurn.ask(settings, *start, *material, plan, progress);
     if (outcome.failed)
+    {
+        groupTurn.recordFailure(settings, *start, *material, plan, outcome);
         return false;
+    }
     const std::optional<TurnEffects> effects = settleTurn(progress, outcome.turn);
     if (!effects)
         return false; // 模型调用期间会话已被结束或替换

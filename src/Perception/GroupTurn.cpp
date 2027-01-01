@@ -247,6 +247,23 @@ affect::TurnOutcome doneIn(const TurnOutcome &outcome)
     done.checkDeviation = outcome.deviation;
     return done;
 }
+
+// 她这一轮拿到了什么、用过什么工具
+void addMaterials(affect::TurnOutcome &done, const TurnMaterial &material, const TurnOutcome &outcome)
+{
+    done.given = material.recalled;
+    done.lookedUp = outcome.lookedUp;
+    done.toolsUsed = outcome.toolsUsed;
+}
+
+void writeDecision(affect::TurnRecord &record, const TurnSettings &settings, const TurnPlan &plan,
+                   const std::string &action)
+{
+    if (settings.policyDecides)
+        record.decidedByPolicy(plan.decision, *settings.policy, plan.card, plan.enforced);
+    else
+        record.decidedAsBaseline(action);
+}
 } // namespace
 
 TurnSettings GroupTurn::settingsFor(std::uint64_t groupId) const
@@ -664,6 +681,7 @@ TurnOutcome GroupTurn::ask(const TurnSettings &settings, const TurnStart &start,
                                                       groupLookupNotes(lookups), lookedUpAt);
     }
     outcome.lookedUp.merge(loop.recalled);
+    outcome.toolsUsed = loop.toolsUsed;
     if (loop.stop == ToolLoopStop::ToolCancelled)
     {
         outcome.failed = true;
@@ -710,6 +728,7 @@ void GroupTurn::checkSpoken(std::uint64_t groupId, const affect::BehaviorPlan &p
         appendRetryNote(retryHistory, affect::retryNote(first, outcome.turn.text));
         const ToolLoopResult again = say(retryHistory);
         outcome.lookedUp.merge(again.recalled);
+        outcome.toolsUsed.insert(outcome.toolsUsed.end(), again.toolsUsed.begin(), again.toolsUsed.end());
         if (again.stop == ToolLoopStop::ToolCancelled)
         {
             outcome.failed = true;
@@ -830,26 +849,39 @@ void GroupTurn::carryOut(const TurnSettings &settings, const TurnStart &start, c
         updateMood(start.groupId, effects.moodSpeech, session);
 }
 
+affect::TurnRecord GroupTurn::newRecord(const TurnSettings &settings, const TurnStart &start) const
+{
+    // 记不记在一轮开头就定了：想的时候才打开，判定器没问过，这一轮不补记
+    return affect::TurnRecord(settings.recording ? parts.decisionRecorder : nullptr,
+                              {decisionSourceOf(start.reason), start.groupId, 0, std::string()});
+}
+
+void GroupTurn::recordFailure(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                              const TurnPlan &plan, const TurnOutcome &outcome) const
+{
+    if (outcome.toolsUsed.empty())
+        return;
+    affect::TurnOutcome done;
+    done.action = actionOf(EngagementTurn::Kind::Pass);
+    done.programError = true;
+    addMaterials(done, material, outcome);
+    affect::TurnRecord record = newRecord(settings, start);
+    writeDecision(record, settings, plan, done.action);
+    record.aboutToSend(done);
+}
+
 std::string GroupTurn::record(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
                               const TurnPlan &plan, const TurnOutcome &outcome, bool speak,
                               TurnSession &session) const
 {
-    // 记不记在一轮开头就定了：想的时候才打开，判定器没问过，这一轮不补记
-    affect::TurnRecord record(settings.recording ? parts.decisionRecorder : nullptr,
-                              {decisionSourceOf(start.reason), start.groupId, 0, std::string()});
+    affect::TurnRecord record = newRecord(settings, start);
     affect::TurnOutcome done = doneIn(outcome);
     done.sending = speak && parts.sender != nullptr;
     // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
     if (!plan.silent)
-    {
-        done.given = material.recalled;
-        done.lookedUp = outcome.lookedUp;
-    }
+        addMaterials(done, material, outcome);
 
-    if (settings.policyDecides)
-        record.decidedByPolicy(plan.decision, *settings.policy, plan.card, plan.enforced);
-    else
-        record.decidedAsBaseline(done.action);
+    writeDecision(record, settings, plan, done.action);
     if (record.decisionId().empty())
         return {};
     if (settings.policyDecides)

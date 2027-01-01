@@ -46,6 +46,7 @@ std::string TurnRecord::aboutToSend(const TurnOutcome &outcome)
     execution.status = outcome.sending ? "queued" : "skipped";
     execution.actualText = outcome.text;
     execution.recallJson = recallJson(outcome.given, outcome.lookedUp);
+    execution.toolsUsed = outcome.toolsUsed;
     execution.deviationReason = deviationOf(outcome);
     if (!decidesLater)
         recorder->recordExecution(execution);

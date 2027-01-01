@@ -8,7 +8,10 @@
 #include "ModelApiCaller/Dock.hpp"
 #include "ModelRegistry/ModelRegistry.h"
 #include "Persistence/ConversationStore.h"
+#include "Persistence/SqliteConnection.h"
+#include "Persistence/SqliteStatement.h"
 #include "Port/RecallTrace.h"
+#include "Port/ToolUse.h"
 #include "utils/Live.h"
 #include "TestTempPath.h"
 
@@ -20,6 +23,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <type_traits>
 #include <vector>
 
 // 可追溯（S3d，ADR-039）：一次回应拿到的条目编号怎么合并、怎么存，召回怎么报出它返回了哪些条目。
@@ -220,4 +224,83 @@ TEST(TraceabilityTest, ExecutionKeepsRecallJsonAndOldTablesGainTheColumn)
     EXPECT_EQ(rows[1].recallJson, R"({"before":{"knowledge":[4]}})");
     ASSERT_TRUE(store.findExecution("exe_new").has_value());
     EXPECT_EQ(store.findExecution("exe_new")->recallJson, rows[1].recallJson);
+}
+
+// 一次使用只有两样：名字和结果。多加一个成员这里就编不过——参数和返回的内容没有地方放
+TEST(ToolUseTest, AUseIsOnlyANameAndAResult)
+{
+    const auto [name, result] = ToolUse{"look", ToolUseResult::Failed};
+    static_assert(std::is_same_v<decltype(name), const std::string>);
+    static_assert(std::is_enum_v<std::remove_const_t<decltype(result)>>);
+    EXPECT_EQ(toolsJson({{name, result}}), R"([{"name":"look","result":"failed"}])");
+}
+
+TEST(ToolUseTest, EveryResultHasItsOwnWordAndReadsBack)
+{
+    const std::vector<ToolUse> uses = {{"a", ToolUseResult::Ok},
+                                       {"b", ToolUseResult::Failed},
+                                       {"c", ToolUseResult::Denied},
+                                       {"d", ToolUseResult::NotOffered},
+                                       {"e", ToolUseResult::Cancelled}};
+    const std::string text = toolsJson(uses);
+    EXPECT_EQ(text, R"([{"name":"a","result":"ok"},{"name":"b","result":"failed"},{"name":"c","result":"denied"},)"
+                    R"({"name":"d","result":"not_offered"},{"name":"e","result":"cancelled"}])");
+    ASSERT_TRUE(toolsFromJson(text).has_value());
+    EXPECT_EQ(toolsJson(*toolsFromJson(text)), text);
+}
+
+// 没用过是空的一份；读不懂就是不知道，不能当成没用过
+TEST(ToolUseTest, NoneUsedIsNotTheSameAsUnknown)
+{
+    EXPECT_EQ(toolsJson({}), "[]");
+    ASSERT_TRUE(toolsFromJson("[]").has_value());
+    EXPECT_TRUE(toolsFromJson("[]")->empty());
+    for (const std::string unreadable :
+         {"", "坏的", "{}", "[1]", R"([{"name":"a"}])", R"([{"name":1,"result":"ok"}])",
+          R"([{"name":"a","result":"ok"},{"name":"b","result":"没见过的词"}])"})
+        EXPECT_FALSE(toolsFromJson(unreadable).has_value()) << unreadable;
+}
+
+// 上一版留下的执行表：打开时补上 tools_json，旧行读出来是不知道；三个读法都带着它
+TEST(ToolUseTest, OldRowsReadAsUnknownAndNewRowsKeepWhatWasUsed)
+{
+    TempDir dir;
+    const std::string databasePath = dir.path("affect.db");
+    {
+        const SqliteConnection old = SqliteConnection::openOrCreate(databasePath);
+        executeSql(old, "CREATE TABLE affect_executions ("
+                        " execution_id TEXT PRIMARY KEY, decision_id TEXT NOT NULL,"
+                        " created_at INTEGER NOT NULL, status TEXT NOT NULL,"
+                        " actual_text TEXT NOT NULL DEFAULT '', outbound_message_id TEXT NOT NULL DEFAULT '',"
+                        " deviation_reason TEXT NOT NULL DEFAULT '', recall_json TEXT NOT NULL DEFAULT '{}');"
+                        "CREATE TABLE schema_meta (component TEXT PRIMARY KEY, version INTEGER NOT NULL);"
+                        "INSERT INTO schema_meta VALUES ('decision', 2);"
+                        "INSERT INTO affect_executions (execution_id, decision_id, created_at, status, actual_text)"
+                        " VALUES ('old', 'dec', 1, 'sent', '早前说的');");
+    }
+    affect::DecisionStore store(databasePath);
+    ASSERT_TRUE(store.open());
+    affect::ExecutionRecord execution;
+    execution.decisionId = "dec";
+    execution.status = "sent";
+    execution.executionId = "none";
+    execution.createdAt = 2;
+    execution.toolsUsed.emplace();
+    ASSERT_TRUE(store.appendExecution(execution));
+    execution.executionId = "some";
+    execution.createdAt = 3;
+    execution.outboundMessageId = "m-3";
+    execution.toolsUsed = {{"look", ToolUseResult::Ok}};
+    ASSERT_TRUE(store.appendExecution(execution));
+
+    const std::vector<affect::ExecutionRecord> rows = store.executionsFor("dec");
+    ASSERT_EQ(rows.size(), 3U);
+    EXPECT_EQ(rows[0].actualText, "早前说的");
+    EXPECT_FALSE(rows[0].toolsUsed.has_value()) << "旧行不知道用没用";
+    ASSERT_TRUE(rows[1].toolsUsed.has_value());
+    EXPECT_TRUE(rows[1].toolsUsed->empty()) << "没用过工具";
+    const std::string look = R"([{"name":"look","result":"ok"}])";
+    EXPECT_EQ(toolsJson(rows[2].toolsUsed.value()), look);
+    EXPECT_EQ(toolsJson(store.findExecution("some")->toolsUsed.value()), look);
+    EXPECT_EQ(toolsJson(store.findExecutionByOutboundMessageId("m-3")->toolsUsed.value()), look);
 }

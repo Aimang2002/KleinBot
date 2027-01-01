@@ -22,6 +22,7 @@
 #include "../Port/ChatRequest.h"
 #include "../Port/ChatResponse.h"
 #include "../Port/OutboundMessage.h"
+#include "../Port/ToolUse.h"
 #include "../Tool/Tool.h"
 #include "../Tool/ToolContext.h"
 
@@ -59,6 +60,8 @@ struct ToolLoopResult
     bool suppress_text_reply = false;               // Terminal 时该工具的 suppress_text_reply
     int rounds = 0;                                 // 实际执行过的工具轮数
     RecallTrace recalled;                           // 全部工具结果的 recalled 合并（S3d，ADR-039）
+    // 轮到过的每次调用，按先后；中途停下的，停下之前的都在。排在后面没轮到的不算
+    std::vector<ToolUse> toolsUsed;
     std::vector<ToolLookup> lookups;                // 真正执行过、工具又说要留的，按先后；本地工具由调用方自己留
     bool personal = false;                          // 有工具结果可能带着只该给说话人自己看的（ToolResult::personal）
 };

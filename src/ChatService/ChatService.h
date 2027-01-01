@@ -65,6 +65,7 @@ struct ChatReply
     // 可追溯（S3d，ADR-039）：回复前自动召回放进请求的条目，与她在工具里查到的条目；调用方并进执行记录
     RecallTrace recalled;
     RecallTrace toolRecalled;
+    std::vector<ToolUse> toolsUsed; // 这一轮用过的工具，取消、出错的那次也有；调用方并进执行记录
     // 这一轮查过什么、查到什么，要不要留给以后几轮由调用方定；程序停下来的那次没有
     std::vector<ToolLookup> lookups;
     bool toolsSawPersonal = false; // 有工具结果可能带着只该给说话人自己看的（ToolResult::personal）

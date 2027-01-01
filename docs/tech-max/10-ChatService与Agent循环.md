@@ -124,7 +124,7 @@ flowchart TD
 
 ## 6. 工具循环（Application/ToolLoop，与话题会话轮共用）逐步语义
 
-循环本体是 `runToolLoop`（`src/Application/ToolLoop.h/.cpp`，ADR-022），对话路径与话题会话轮（[卷23](23-观察通道与话题会话.md)）共用同一实现；ChatService 只填 `ToolLoopHooks`：`maxRounds=max_tool_rounds`、`permitted`（requiresAdmin 校验）、`onRoundLimit`（收尾注 + 再请求），其余取默认（只在 `finish_reason=="tool_calls"` 时执行、原样参数、terminal/出站消息结束循环、"完成"日志在工具正常返回时输出）。各次工具结果报出的召回条目由循环合并成 `ToolLoopResult::recalled`，ChatService 放进 `ChatReply::toolRecalled`（ADR-039）；工具说要留的查询合成 `ToolLoopResult::lookups`，只有话题会话轮用（ADR-056）。返回的 `ToolLoopStop` 由 ChatService 解读为取消/超时/终态/正常作答，日志文本与请求 history 与抽取前一致（`tests/ToolLoopTests.cpp`）。
+循环本体是 `runToolLoop`（`src/Application/ToolLoop.h/.cpp`，ADR-022），对话路径与话题会话轮（[卷23](23-观察通道与话题会话.md)）共用同一实现；ChatService 只填 `ToolLoopHooks`：`maxRounds=max_tool_rounds`、`permitted`（requiresAdmin 校验）、`onRoundLimit`（收尾注 + 再请求），其余取默认（只在 `finish_reason=="tool_calls"` 时执行、原样参数、terminal/出站消息结束循环、"完成"日志在工具正常返回时输出）。各次工具结果报出的召回条目由循环合并成 `ToolLoopResult::recalled`，ChatService 放进 `ChatReply::toolRecalled`（ADR-039）；轮到过的每次调用记进 `ToolLoopResult::toolsUsed`（名字与结果，[卷06](06-消息模型与队列.md)），循环怎么停的都在；工具说要留的查询合成 `ToolLoopResult::lookups`，只有话题会话轮用（ADR-056）。返回的 `ToolLoopStop` 由 ChatService 解读为取消/超时/终态/正常作答，日志文本与请求 history 与抽取前一致（`tests/ToolLoopTests.cpp`）。
 
 ### 6.1 回灌 assistant 工具调用（4a）
 
@@ -187,6 +187,7 @@ struct ChatReply {
     std::string checkDeviation;                // 结构核对的偏差（经历层 E1）
     RecallTrace recalled;                      // 自动召回真放进请求的条目（ADR-039）
     RecallTrace toolRecalled;                  // 她在工具里查到的条目（ADR-039）
+    std::vector<ToolUse> toolsUsed;            // 用过的工具与结果（#5）；取消、出错时也有
 };
 ```
 
@@ -206,7 +207,7 @@ struct ChatReply {
 | `Truncated` | 系统提示：模型已超出最大长度限制，回答可能不全。 |
 | `ContentFiltered` | 系统提示：模型返回内容被AI morality filter拦截... |
 
-Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage-与-respond总入口逐段)）：先发 outbound，再按语音/文本处理 text；`recalled` 与 `toolRecalled` 连同回复前放进请求的认识、人物卡、群卡，写进执行记录的 `recall_json`（ADR-039）。
+Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage-与-respond总入口逐段)）：先发 outbound，再按语音/文本处理 text；`recalled` 与 `toolRecalled` 连同回复前放进请求的认识、人物卡、群卡，写进执行记录的 `recall_json`（ADR-039）；`toolsUsed` 写进 `tools_json`。
 
 ## 9. 并发与生命周期注意
 

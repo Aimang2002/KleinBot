@@ -142,6 +142,7 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
     const ToolLoopResult &loop = asked.loop;
     result.outbound_messages = loop.outbound_messages;
     result.toolRecalled = loop.recalled;
+    result.toolsUsed = loop.toolsUsed;
     if (wasCancelled(loop))
         return result;
     result.lookups = loop.lookups;

@@ -631,6 +631,7 @@ affect::TurnOutcome Message::outcomeOf(const ChatReply &reply, const Answered &a
 	outcome.given.merge(given);
 	outcome.given.merge(reply.recalled);
 	outcome.lookedUp = reply.toolRecalled;
+	outcome.toolsUsed = reply.toolsUsed;
 	return outcome;
 }
 

@@ -3,9 +3,12 @@
 
 #include "BehaviorPlan.h"
 #include "DecisionPolicy.h"
+#include "../Port/ToolUse.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace affect
 {
@@ -45,6 +48,8 @@ struct ExecutionRecord
     // 可追溯（S3d，ADR-039）：这次回应拿到的条目编号，{"before":{…},"tools":{…}}（Port/RecallTrace.h）；
     // 什么也没拿到、或没请求表达模型时为 "{}"
     std::string recallJson = "{}";
+    // 这次回应用过的工具（#5）；没用是空的一份，没有值 = 不知道（加上这一列之前的记录）
+    std::optional<std::vector<ToolUse>> toolsUsed;
 };
 
 bool hasDeviationMark(const ExecutionRecord &execution, const std::string &mark);

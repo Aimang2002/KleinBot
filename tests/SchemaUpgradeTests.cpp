@@ -188,7 +188,7 @@ const std::vector<std::string> kSchemaBeforeVersions = {
 };
 
 // 现在的程序该有的表与索引：上面那份，去掉 group_list 第 2 步删掉的 affinity（连同它的主键索引），
-// 加上 decision 第 2 步建的按时间查执行记录的索引
+// 加上 decision 第 2 步建的按时间查执行记录的索引、第 3 步补的 tools_json
 std::vector<std::string> currentSchema()
 {
     std::vector<std::string> schema;
@@ -199,6 +199,9 @@ std::vector<std::string> currentSchema()
                                    { return row.find("|idx_affect_feedback_decision|") != std::string::npos; });
     schema.insert(next, "index|idx_affect_executions_time|"
                         "CREATE INDEX idx_affect_executions_time ON affect_executions(created_at)");
+    for (std::string &row : schema)
+        if (row.find("table|affect_executions|") == 0)
+            row.insert(row.size() - 1, ", tools_json TEXT");
     return schema;
 }
 
@@ -327,6 +330,15 @@ std::map<std::string, std::vector<std::string>> everyRow(sqlite3 *db)
     return rows;
 }
 
+// 升级之后各行该是什么样：affinity 不留；执行记录多一列 tools_json，旧行是空的
+std::map<std::string, std::vector<std::string>> upgraded(std::map<std::string, std::vector<std::string>> rows)
+{
+    rows.erase("affinity");
+    for (std::string &row : rows.at("affect_executions"))
+        row += "|";
+    return rows;
+}
+
 void openEveryStore(const TemporaryDatabase &database)
 {
     const Stores stores(database);
@@ -339,7 +351,7 @@ std::vector<std::string> everyComponentUpToDate()
 {
     std::vector<std::string> versions;
     for (const std::string &component : kComponents)
-        versions.push_back(component + (component == "group_list" || component == "decision" ? "|2" : "|1"));
+        versions.push_back(component + (component == "decision" ? "|3" : component == "group_list" ? "|2" : "|1"));
     return versions;
 }
 
@@ -379,14 +391,13 @@ TEST(StoreSchemaTest, ADatabaseFromBeforeVersionsKeepsItsTablesAndRows)
     TemporaryDatabase database;
     const SqliteConnection db = SqliteConnection::openOrCreate(database.path());
     buildDatabaseBeforeVersions(db);
-    auto rowsBefore = everyRow(db);
+    const auto rowsBefore = everyRow(db);
     ASSERT_EQ(rowsBefore.at("conversations"), std::vector<std::string>{"1|1|旧|旧|1|旧"});
-    ASSERT_EQ(rowsBefore.erase("affinity"), 1U);
 
     openEveryStore(database);
 
     EXPECT_EQ(schemaOf(db), currentSchema());
-    EXPECT_EQ(everyRow(db), rowsBefore);
+    EXPECT_EQ(everyRow(db), upgraded(rowsBefore));
     EXPECT_EQ(versionsOf(db), everyComponentUpToDate());
 }
 
@@ -441,13 +452,12 @@ TEST(StoreSchemaTest, TheUnusedAffinityTableIsDroppedOnceAndNothingElseChanges)
                    "INSERT INTO schema_meta VALUES ('affinity', 1);");
     for (const std::string &component : kComponents)
         executeSql(db, "INSERT INTO schema_meta VALUES ('" + component + "', 1);");
-    auto rowsBefore = everyRow(db);
+    const auto rowsBefore = everyRow(db);
     ASSERT_EQ(rowsBefore.at("affinity").size(), 1U);
-    rowsBefore.erase("affinity");
 
     openEveryStore(database);
     EXPECT_EQ(schemaOf(db), currentSchema());
-    EXPECT_EQ(everyRow(db), rowsBefore);
+    EXPECT_EQ(everyRow(db), upgraded(rowsBefore));
     EXPECT_EQ(versionsOf(db), everyComponentUpToDate());
 
     // 再打开时已经是最新，一个字都不写

@@ -13,6 +13,7 @@
 #include "DecisionPolicy.h"
 #include "DecisionRecord.h"
 #include "../Port/RecallTrace.h"
+#include "../Port/ToolUse.h"
 
 #include <cstdint>
 #include <functional>
@@ -42,6 +43,7 @@ struct TurnOutcome
     std::string checkDeviation; // 结构核对的偏差，可空
     RecallTrace given;          // 回应前放进请求的条目；没请求表达模型就留空
     RecallTrace lookedUp;       // 她自己用工具查到的
+    std::vector<ToolUse> toolsUsed;
 };
 
 class TurnRecord

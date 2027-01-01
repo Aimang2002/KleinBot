@@ -33,6 +33,7 @@
 #include "../Port/Conversation.h"
 #include "../Port/MessageSenderPort.h"
 #include "../Port/RecallTrace.h"
+#include "../Port/ToolUse.h"
 #include "../utils/Live.h"
 #include "EngagementTurn.h"
 #include "GroupContextStore.h"
@@ -49,6 +50,7 @@ namespace affect
 class DecisionRecorder;
 class DeployerFacts;
 class KnowledgeLedger;
+class TurnRecord;
 }
 class ToolRegistry;
 class PersonCards;
@@ -191,6 +193,7 @@ struct TurnOutcome
     EngagementTurn turn;   // 说 / 沉默 / 离场
     std::string deviation; // 结构核对的偏差，并入执行记录
     RecallTrace lookedUp;  // 她在工具里查到的，重说那一趟的也算
+    std::vector<ToolUse> toolsUsed; // 用过的工具，同上；没走完的那一轮也有
 };
 
 // 写回会话之后还要在锁外做的
@@ -231,6 +234,9 @@ public:
     void carryOut(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
                   const TurnPlan &plan, const TurnOutcome &outcome, const TurnEffects &effects,
                   TurnSession &session) const;
+    // 没走完的一轮什么也不做，只在用过工具时留下记录
+    void recordFailure(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                       const TurnPlan &plan, const TurnOutcome &outcome) const;
 
 private:
     struct ContextRecall
@@ -273,6 +279,7 @@ private:
     // 决定与执行的记录（落哪几行归 affect::TurnRecord）；返回执行 id，没开记录时为空
     std::string record(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
                        const TurnPlan &plan, const TurnOutcome &outcome, bool speak, TurnSession &session) const;
+    affect::TurnRecord newRecord(const TurnSettings &settings, const TurnStart &start) const;
     void fileReaction(const std::string &previousDecision, const std::string &thisDecision,
                       const affect::BehaviorPlan &plan) const;
     void speak(std::uint64_t groupId, const EngagementTurn &turn, const std::string &correlationId) const;

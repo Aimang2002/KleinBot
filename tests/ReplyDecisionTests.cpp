@@ -320,3 +320,95 @@ TEST(ReplyDecisionTest, NothingIsWrittenOrAskedWhileRecordingIsOff)
             EXPECT_EQ(world.sent(), plain.sent());
         }
 }
+
+// ---------- 用过的工具（#5） ----------
+
+namespace
+{
+class AdminTool final : public Tool
+{
+public:
+    std::string name() const override { return "admin_only"; }
+    std::string description() const override { return "测试用"; }
+    std::string parametersSchema() const override { return R"({"type":"object","properties":{}})"; }
+    bool requiresAdmin() const override { return true; }
+    ToolResult execute(const std::string &, const ToolContext &) override { return {}; }
+};
+
+// 依次回这几条
+ScriptedPort::Chat oneByOne(std::vector<ChatResponse> script)
+{
+    return [script = std::move(script), next = std::size_t{0}](const ChatRequest &) mutable
+    { return next < script.size() ? script[next++] : answer("好"); };
+}
+
+// 阿青说一句，她照 script 回。返回写下的 状态|偏差标记|用过的工具
+Lines recordedAfter(bool inGroup, std::vector<ChatResponse> script)
+{
+    Wiring wiring;
+    wiring.affect = true;
+    ReplyWorld world(wiring);
+    ToolResult found;
+    found.model_content = "查到的正文";
+    world.addTool("look", found);
+    world.addTool("draw", failedToolResult("错误：画不出来的原因。"));
+    ToolResult stopping;
+    stopping.cancelled = true;
+    world.addTool("slow", stopping);
+    world.parts.tools.registerTool(std::make_unique<AdminTool>());
+    world.chat = oneByOne(std::move(script));
+    world.receive(inGroup ? world.at("在吗") : privateText(kAsker, "在吗"));
+
+    for (const std::string &column : world.affectRows("SELECT tools_json FROM affect_executions;"))
+        for (const std::string secret : {"查的词", "查到的正文", "原因"})
+            EXPECT_FALSE(contains(column, secret)) << column;
+    return world.affectRows("SELECT status, deviation_reason, tools_json FROM affect_executions;");
+}
+
+ChatResponse modelDown()
+{
+    ChatResponse response;
+    response.code = 500;
+    return response;
+}
+} // namespace
+
+TEST(ToolsUsedTest, BothWaysOfBeingAskedRecordWhatSheUsed)
+{
+    const ChatResponse look = callTool("look", R"({"query":"查的词"})");
+    const ChatResponse draw = callTool("draw", R"({"prompt":"查的词"})");
+    const std::string looked = R"({"name":"look","result":"ok"})";
+    for (const bool inGroup : {true, false})
+    {
+        SCOPED_TRACE(inGroup ? "被 @" : "私聊");
+        EXPECT_EQ(recordedAfter(inGroup, {answer("好")}), Lines{"queued||[]"});
+        EXPECT_EQ(recordedAfter(inGroup, {look, look, answer("好")}), Lines{"queued||[" + looked + "," + looked + "]"});
+        EXPECT_EQ(recordedAfter(inGroup, {look, draw, answer("好")}),
+                  Lines{"queued||[" + looked + R"(,{"name":"draw","result":"failed"}])"});
+        EXPECT_EQ(recordedAfter(inGroup, {callTool("admin_only", "{}")}),
+                  Lines{R"(queued||[{"name":"admin_only","result":"denied"}])"});
+        EXPECT_EQ(recordedAfter(inGroup, {look, callTool("slow", "{}")}),
+                  Lines{"skipped||[" + looked + R"(,{"name":"slow","result":"cancelled"}])"});
+        EXPECT_EQ(recordedAfter(inGroup, {look, modelDown()}), Lines{"skipped|program_error|[" + looked + "]"});
+    }
+}
+
+// 影子期先发后判，走的是另一段写法
+TEST(ToolsUsedTest, ShadowKeepsThemToo)
+{
+    ReplyWorld world(judgedWiring(Mode::Together, false));
+    world.addTool("look", {});
+    world.chat = oneByOne({callTool("look", "{}"), answer("好")});
+    world.ask("在吗");
+    EXPECT_EQ(world.affectRows("SELECT deviation_reason, tools_json FROM affect_executions;"),
+              Lines{R"(shadow|[{"name":"look","result":"ok"}])"});
+}
+
+// 照计划不回应：没请求模型，知道她没用工具
+TEST(ToolsUsedTest, DecliningUsesNone)
+{
+    ReplyWorld world(judgedWiring(Mode::Together, true));
+    world.judgeSays = plan("no_reply");
+    world.ask("在吗");
+    EXPECT_EQ(world.affectRows("SELECT tools_json FROM affect_executions;"), Lines{"[]"});
+}
