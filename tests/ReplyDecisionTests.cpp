@@ -4,6 +4,7 @@
 
 #include "ReplyTurnFixture.h"
 
+#include "Application/ReplyConstraints.h"
 #include "utils/LocalDate.h"
 
 namespace
@@ -184,6 +185,45 @@ TEST(ReplyDecisionTest, EnforcedPlanNarrowsTheTools)
     world.ask("在吗");
     ASSERT_EQ(world.request().tools.size(), 1U);
     EXPECT_TRUE(contains(world.request().tools[0], "draw"));
+}
+
+// 计划带着分寸时写进请求，紧跟在情境注记后面；没有计划就一句都没有
+TEST(ReplyDecisionTest, TheSenseOfMeasureFollowsTheSituationNote)
+{
+    ReplyWorld world;
+    ConversationScope scope;
+    scope.speaker = kAsker;
+    scope.historyOf = scope.personaOf = kAsker;
+    ReplyConstraints measured;
+    measured.maxCodepoints = 20;
+    ReplyExtras extras;
+    extras.situationNote = "\n\n情境注记。";
+    world.parts.chat.reply(scope, "在吗", extras);
+    extras.constraints = &measured;
+    world.parts.chat.reply(scope, "在吗", extras);
+
+    ASSERT_EQ(world.seen.chats.size(), 2U);
+    EXPECT_FALSE(contains(world.seen.chats[0].system_prompt, "这一轮的分寸"));
+    EXPECT_TRUE(contains(world.seen.chats[1].system_prompt,
+                         "\n\n情境注记。\n\n[系统注] 这一轮的分寸：最多 20 个字符。"));
+}
+
+// 工具的终态结果不是她的话：长了、带记号也原样发出，不叫她重说
+TEST(ReplyDecisionTest, WhatAToolAnswersIsNotCheckedAgainstTheLength)
+{
+    const std::string listed = "**第一条。** 第二条。第三条。第四条。";
+    ToolResult result;
+    result.model_content = listed;
+    result.terminal = true;
+    ReplyWorld world(judgedWiring(Mode::Together, true));
+    world.addTool("look", result);
+    world.chat = [](const ChatRequest &) { return callTool("look", "{}"); };
+
+    world.ask("有哪些");
+
+    EXPECT_EQ(world.seen.chats.size(), 1U);
+    EXPECT_EQ(world.parts.sender.texts, Lines{listed});
+    EXPECT_EQ(world.executions(), Lines{"queued|" + listed + "|"});
 }
 
 // 只发了一个 @：没有哪句可以点名回应

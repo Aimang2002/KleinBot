@@ -212,6 +212,31 @@ TEST(MessageFailureTest, FailureAfterTheTurnIsSettledStaysSilent)
     }
 }
 
+// 连执行记录都没写成：没有要发的，同样不冒出一句
+TEST(MessageFailureTest, FailureWhileRecordingASilentTurnStaysSilent)
+{
+    ChatResponse cancelled;
+    cancelled.cancelled = true;
+    for (const ChatResponse &response : {spoken("[不回应]"), cancelled})
+    {
+        SCOPED_TRACE(response.content);
+        Decisions decisions;
+        bool asked = false;
+        affect::DecisionRecorder breaksAfterAsking(decisions.store, decisions.enabled, [&asked]() -> std::int64_t {
+            if (asked)
+                throw std::runtime_error(kReason);
+            return 1000;
+        });
+        PrivateMessageFixture fixture(&breaksAfterAsking);
+        answerWith(fixture, [&] { asked = true; return response; });
+        fixture.message.handleMessage(groupAt("在吗"));
+
+        EXPECT_TRUE(asked);
+        EXPECT_TRUE(fixture.sender.texts.empty());
+        EXPECT_EQ(decisions.executionStatus(), "") << "确实没写成";
+    }
+}
+
 TEST(MessageFailureTest, FailureWhileSendingTheSentenceDoesNotEscape)
 {
     PrivateMessageFixture fixture;
