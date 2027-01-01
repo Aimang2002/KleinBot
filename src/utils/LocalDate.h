@@ -11,7 +11,7 @@ std::tm localTimeOf(std::time_t value);
 // 运行机器的本地日期（YYYY-MM-DD）：注入系统提示 / 工具说明作为模型的时间锚点
 std::string currentLocalDateIso();
 
-// 某时刻的本地日期（YYYY-MM-DD）：对照分组按它算（ADR-042）
+// 某时刻的本地日期（YYYY-MM-DD）
 std::string localDateIsoOf(std::time_t value);
 
 // now 那天往前数 daysAgo 天的本地日期（YYYY-MM-DD），0 就是那一天

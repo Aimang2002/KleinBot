@@ -90,7 +90,7 @@ TEST(InboundDescriptionTest, PrivateMessagesAreNeverDescribedAsMentions)
     EXPECT_EQ(questionFor(privateText(7, "")), "（对方发来一条消息，里面没有能读出来的内容）");
 }
 
-// 评测期内这几种群聊请求一个字都不能变
+// 这几种群聊请求一个字都不能变
 TEST(InboundDescriptionTest, OrdinaryGroupQuestionsKeepTheirExactText)
 {
     EXPECT_EQ(questionFor(groupAt("")), kBareAt);

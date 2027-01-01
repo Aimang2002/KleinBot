@@ -16,9 +16,6 @@
  *
  * 开关：只在当次 affect.enabled 快照为真、组合根接了账本时取用（与 factsCardFor 同一判据）；
  * 否则、或没有匹配条目时什么都不加，请求与此前逐字相同（不加空标题）。私聊不取用。
- *
- * 对照（评测期，ADR-042）：按（群，本地日期）分两组，对照组的日子只带教导、不带她自己学来的认识，
- * 用来回答“学来的认识有没有用”。分组不落库——由群号与日期随时重算，评测脚本用同一个算法。
  */
 #include "KnowledgeLedger.h"
 
@@ -55,14 +52,12 @@ struct KnowledgeScope
 };
 
 // 纯函数：从取用池里按范围挑出至多 max 条（规则见文件头）。范围之外的（别的群的、不在场的人的）、
-// 不是 active 的、强度低于 KnowledgeRules::kUseThreshold 的不取；结果按编号升序。
-// teachingOnly 为真时先滤掉不是教导的，再照旧挑选
+// 不是 active 的、强度低于 KnowledgeRules::kUseThreshold 的不取；结果按编号升序
 std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge> &pool,
-                                            const KnowledgeScope &scope, std::size_t max,
-                                            bool teachingOnly = false);
+                                            const KnowledgeScope &scope, std::size_t max);
 
 // 纯函数：这一轮要不要带一条说话方式（ADR-044）。候选 = active、kind 为 style、强度不低于
-// KnowledgeRules::kUseThreshold、全局的条目；teachingOnly（对照组的日子）为真时只留作者是教导的。
+// KnowledgeRules::kUseThreshold、全局的条目。
 // 每个候选取它正文里的标记（KnowledgeGuard::styleMarkers，与回想核对证据同一个函数），算信号密度 d
 //（见 kStyleBoost 的说明）；0 < d < kStyleDenseShare 的候选里取 d 最大的一条（并列取编号小的），
 // 以概率 p = min(1, kStyleBoost × d) 带上：utils::mix64(utils::fnv1a64("style|" + turnKey)) 的高 53 位
@@ -70,12 +65,7 @@ std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge>
 // peerTexts 为空或没有候选时不带
 std::optional<KnowledgeEntry> selectStyle(const std::vector<RecalledKnowledge> &pool,
                                           const std::vector<std::string> &peerTexts,
-                                          const std::string &turnKey, bool teachingOnly);
-
-// 纯函数：这个群在这一天（本地日期 YYYY-MM-DD）是不是对照组。键 "<群号>|<日期>" 的 FNV-1a 64 位
-// 哈希为奇数 = 对照组（只带教导），偶数 = 照常。按（群，日）分块而不是按轮次：同一段对话里两组
-// 不会互相模仿。与 scripts/affect_eval/evallib.py 的 holdout_day 必须一致
-bool holdoutDay(std::uint64_t groupId, const std::string &localDateIso);
+                                          const std::string &turnKey);
 
 // "[你的认识]\n第一条\n第二条"；没有条目时为空串
 std::string knowledgeSection(const std::vector<KnowledgeEntry> &chosen);
@@ -91,16 +81,15 @@ struct KnowledgeCard
 
 // 两条群聊路径共用的装配点：affectEnabled 为假或 ledger 为空（未接线）时全空、不碰账本；
 // 否则打开账本（与账本工具同一判据，幂等）后读一次取用池，分别按两个上限挑选。
-// teachingOnly（对照组的日子，调用方用 holdoutDay 算）为真时两份都只带教导
 // 说话方式按 scope 里的 peerTexts 与 turnKey 由 selectStyle 定；选中的追加在 replySection 的最后一行
 //（仍在“[你的认识]”标题下），编号进 replyIds；判定器那一份不带说话方式
 KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
-                               const KnowledgeScope &scope, bool teachingOnly);
+                               const KnowledgeScope &scope);
 
 // 这个群里现在取用得到的全部认识，编号 → 正文；不看谁在场，也不截上限。连续上下文（ADR-056）用它核对
 // 以前几轮写过的认识还作不作数。参数同 knowledgeCardFor
 std::map<std::int64_t, std::string> usableKnowledge(bool affectEnabled, KnowledgeLedger *ledger,
-                                                    std::uint64_t groupId, bool teachingOnly);
+                                                    std::uint64_t groupId);
 } // namespace affect
 
 #endif // AFFECT_KNOWLEDGE_RECALL_H

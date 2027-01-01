@@ -19,7 +19,6 @@
 #include "Tool/ToolRegistry.h"
 #include "Port/ToolNames.h"
 #include "utils/Encoding.h"
-#include "utils/LocalDate.h"
 #include "utils/TextTokenize.h"
 
 #include "GroupCardFixture.h"
@@ -243,17 +242,8 @@ struct Scene
         return value;
     }
 
-    // 对照组的日子不带学来的认识：固定在“照常”的一天
-    static std::int64_t ordinaryDay()
-    {
-        std::int64_t at = 1'800'000'000;
-        while (affect::holdoutDay(kGroup, localDateIsoOf(static_cast<std::time_t>(at))))
-            at += 24 * 60 * 60;
-        return at;
-    }
-
     TemporaryDirectory directory;
-    std::int64_t now = ordinaryDay();
+    std::int64_t now = 1'800'000'000;
     Live<BotIdentity> identity{bot()};
     Live<AffectOptions> affect{AffectOptions{true}};
     NullSender sender;
@@ -423,13 +413,12 @@ TEST(GroupContinuityTest, ChangedGroupCardAndWithdrawnKnowledgeAreNotLeftBehind)
     EXPECT_TRUE(has(last, "我先听着"));
 }
 
-TEST(GroupContinuityTest, HoldoutDaysDoNotKeepWhatSheLearnedTheDayBefore)
+TEST(GroupContinuityTest, UsableKnowledgeIsEmptyWhileAffectIsOff)
 {
     Scene scene;
     const std::int64_t learned = scene.learn("当有人晒图时，我先夸一句。");
-    EXPECT_EQ(affect::usableKnowledge(true, &scene.ledger, kGroup, false).count(learned), 1u);
-    EXPECT_TRUE(affect::usableKnowledge(true, &scene.ledger, kGroup, true).empty()) << "对照组的日子只作数教导";
-    EXPECT_TRUE(affect::usableKnowledge(false, &scene.ledger, kGroup, false).empty());
+    EXPECT_EQ(affect::usableKnowledge(true, &scene.ledger, kGroup).count(learned), 1u);
+    EXPECT_TRUE(affect::usableKnowledge(false, &scene.ledger, kGroup).empty());
 }
 
 TEST(GroupContinuityTest, ForgettingAGroupLeavesNothingBehind)

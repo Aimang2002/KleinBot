@@ -1,11 +1,9 @@
-// 回复这条路上的“现在”都出自注入的时钟：历史过期、现场时间、工具规则里的日期、对照分组、记忆与群缓冲的时间
+// 回复这条路上的“现在”都出自注入的时钟：历史过期、现场时间、工具规则里的日期、记忆与群缓冲的时间
 
 #include <gtest/gtest.h>
 
-#include "LegacyKnowledgeSeed.h"
 #include "MessageFixture.h"
 
-#include "Affect/KnowledgeRecall.h"
 #include "Memory/MemoryStore.h"
 #include "Perception/PerceptionChannel.h"
 #include "Port/ToolNames.h"
@@ -102,37 +100,6 @@ TEST(ReplyClockTest, SceneTimeAndGuidanceDateFollowTheGivenClock)
     EXPECT_TRUE(contains(fixture.captured[0].system_prompt, "今天是2026-12-08"));
     EXPECT_TRUE(contains(fixture.captured[1].history.back().content, "2026年12月9日 星期三 21:30"));
     EXPECT_TRUE(contains(fixture.captured[1].system_prompt, "今天是2026-12-09"));
-}
-
-// 对照组的日子只带教导（ADR-042）：哪一天由时钟定
-TEST(ReplyClockTest, HoldoutDayFollowsTheGivenClock)
-{
-    const std::string learned = "当别人说加班累时，我先接一句体谅";
-    CoalesceTemporaryDirectory directory;
-    const std::string ledgerPath = directory.path() + "/affect.db";
-    affect::KnowledgeLedger ledger(ledgerPath);
-    ASSERT_TRUE(ledger.open());
-    ASSERT_NE(seedLegacyKnowledge(ledgerPath, "habit", 0, 0, "learned", learned, december(1, 0)), 0);
-    std::int64_t now = december(1, 12);
-    PrivateMessageFixture fixture(nullptr, nullptr, nullptr, &ledger, nullptr, [&now] { return now; });
-    fixture.liveAffect.set(AffectOptions{true});
-
-    // 连着十天里两种日子都有
-    constexpr int kDays = 10;
-    int holdoutDays = 0;
-    for (int day = 1; day <= kDays; ++day)
-    {
-        now = december(day, 12);
-        const std::string date = (day < 10 ? "2026-12-0" : "2026-12-") + std::to_string(day);
-        const bool holdout = affect::holdoutDay(kGroup, date);
-        holdoutDays += holdout ? 1 : 0;
-        fixture.captured.clear();
-        fixture.message.handleMessage(groupAt("在吗"));
-        ASSERT_EQ(fixture.captured.size(), 1U);
-        EXPECT_EQ(contains(fixture.captured[0].history.back().content, learned), !holdout) << date;
-    }
-    EXPECT_GT(holdoutDays, 0);
-    EXPECT_LT(holdoutDays, kDays);
 }
 
 TEST(ReplyClockTest, GroupBufferUsesTheGivenClockWhenAMessageHasNoTime)

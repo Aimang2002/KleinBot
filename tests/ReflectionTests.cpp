@@ -114,9 +114,6 @@ struct Harness
     {
         EXPECT_TRUE(recorder.enabled()); // 打开决策库
         EXPECT_TRUE(ledger.open());
-        // 评测期冻结（ADR-042）默认开着。被冻住的逻辑（检验改强度、增改写账本、执行整理）恢复时还要原样
-        // 可用，所以这里解冻、让既有的回归测试照旧跑；冻结本身由名字带 Frozen 的几项单独测
-        service.setLearningFrozen(false);
         service.setSoulSource([] { return std::string("她话不多，接话先接情绪。"); });
         service.setFactsSource([] { return std::string("她住在上海。"); });
     }
@@ -662,36 +659,34 @@ TEST(ReflectionTest, ReplayedBacklogWithoutSpeakersSkipsSpeechShape)
 }
 
 // 证据到哪一层记到哪一层的另一面（ADR-044）：群友的文字消息不足 kMinShapeEvidenceTexts 条时，看不出大家通常
-// 怎么说话，这次回想不改写说话形态、已有的值不动；够 10 条就照写。普通事实项与认识不受影响，冻结与否都一样
+// 怎么说话，这次回想不改写说话形态、已有的值不动；够 10 条就照写。普通事实项与认识不受影响
 TEST(ReflectionTest, SpeechShapeNeedsEnoughTextFromTheGroup)
 {
     EXPECT_EQ(affect::ReflectionRules::kMinShapeEvidenceTexts, 10u);
-    for (const bool frozen : {false, true})
-        for (const std::size_t texts : {std::size_t{9}, std::size_t{10}})
-        {
-            SCOPED_TRACE(std::to_string(texts) + (frozen ? " 条，冻结" : " 条"));
-            Harness harness;
-            harness.service.setLearningFrozen(frozen);
-            harness.service.setGroupCards(&harness.groupFacts.cards);
-            ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "说话形态（平时闲聊）", "短句，句尾不加句号").ok);
-            const std::string id = harness.typicalExperience(); // 她那句之后群友有 2 条文字
-            harness.chatter(texts - 2);
-            nlohmann::json output = nlohmann::json::parse(okOutput(id));
-            output["group_card"] = {{{"attribute", "说话形态（平时闲聊）"}, {"value", "消息稀疏，没人接话"}},
-                                    {{"attribute", "说话形态（认真讨论）"}, {"value", "句子长一点，带句号"}},
-                                    {{"attribute", "常聊的话题"}, {"value", "加班"}}};
-            harness.reply = output.dump();
-            const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
-            ASSERT_TRUE(report.ran);
-            EXPECT_EQ(report.readings, 1u);
-            EXPECT_EQ(report.written, frozen ? 0u : 1u) << "认识不受门槛影响";
-            EXPECT_EQ(report.cardWritten, texts < 10 ? 1u : 3u);
-            EXPECT_EQ(report.rejected, texts < 10 ? 2u : 0u) << "没写的说话形态逐项计入挡掉";
-            EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)),
-                      texts < 10 ? "常聊的话题：加班\n说话形态（平时闲聊）：短句，句尾不加句号"
-                                 : "常聊的话题：加班\n说话形态（平时闲聊）：消息稀疏，没人接话\n"
-                                   "说话形态（认真讨论）：句子长一点，带句号");
-        }
+    for (const std::size_t texts : {std::size_t{9}, std::size_t{10}})
+    {
+        SCOPED_TRACE(std::to_string(texts) + " 条");
+        Harness harness;
+        harness.service.setGroupCards(&harness.groupFacts.cards);
+        ASSERT_TRUE(harness.groupFacts.cards.write(kGroup, "说话形态（平时闲聊）", "短句，句尾不加句号").ok);
+        const std::string id = harness.typicalExperience(); // 她那句之后群友有 2 条文字
+        harness.chatter(texts - 2);
+        nlohmann::json output = nlohmann::json::parse(okOutput(id));
+        output["group_card"] = {{{"attribute", "说话形态（平时闲聊）"}, {"value", "消息稀疏，没人接话"}},
+                                {{"attribute", "说话形态（认真讨论）"}, {"value", "句子长一点，带句号"}},
+                                {{"attribute", "常聊的话题"}, {"value", "加班"}}};
+        harness.reply = output.dump();
+        const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
+        ASSERT_TRUE(report.ran);
+        EXPECT_EQ(report.readings, 1u);
+        EXPECT_EQ(report.written, 1u) << "认识不受门槛影响";
+        EXPECT_EQ(report.cardWritten, texts < 10 ? 1u : 3u);
+        EXPECT_EQ(report.rejected, texts < 10 ? 2u : 0u) << "没写的说话形态逐项计入挡掉";
+        EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)),
+                  texts < 10 ? "常聊的话题：加班\n说话形态（平时闲聊）：短句，句尾不加句号"
+                             : "常聊的话题：加班\n说话形态（平时闲聊）：消息稀疏，没人接话\n"
+                               "说话形态（认真讨论）：句子长一点，带句号");
+    }
 }
 
 // 数的是群友的文字消息：她自己的话、只有图片表情卡片这类占位的消息不算；同一条被几次经历的现场装进来只算一条
@@ -1048,92 +1043,6 @@ TEST(ReflectionTest, SilentExperienceWhoseWindowRolledOutIsNotCountedAsUncalled)
     EXPECT_EQ(prompt.find("之后 20 分钟里"), std::string::npos) << "数不了的不标，免得把缺失读成没人找她";
 }
 
-// ---------- 评测期冻结（ADR-042）：回想照常跑、照常写读法与群卡，账本不动 ----------
-
-TEST(ReflectionTest, FrozenLearningKeepsReadingsAndGroupCardButLeavesTheLedgerAlone)
-{
-    EXPECT_TRUE(affect::ReflectionRules::kLearningFrozen) << "评测期内默认冻结；恢复自学时连同 ADR-042 一起改";
-    Harness harness;
-    harness.service.setLearningFrozen(true);
-    harness.service.setGroupCards(&harness.groupFacts.cards);
-    const std::int64_t habit = harness.learn("当别人说加班累时，我先接一句体谅");
-    const std::int64_t other = harness.learn("当有人晒吃的时，我夸一句");
-    harness.say(kAqing, "阿青", "今天又加班到十点", harness.now - kHour);
-    const std::string id = harness.speakUsing("辛苦了，先吃口热的", harness.now - kHour + kMinute, {habit}, {});
-    harness.say(kLaoyu, "老余", "加班狗抱团取暖才是正经事", harness.now - kHour + 2 * kMinute);
-    harness.chatter(9);
-    const std::size_t entriesBefore = harness.ledger.query({}).size();
-    const std::size_t historyBefore = harness.ledger.history(habit).size();
-    const std::size_t feedbackBefore = harness.store.feedbackFor(id).size();
-
-    harness.reply = nlohmann::json{
-        {"readings",
-         {{{"decision_id", id}, {"reading", "我接了句体谅，有人接着聊"}, {"polarity", "good"}, {"confidence", 0.8}}}},
-        {"checks", {{{"id", habit}, {"decision_id", id}, {"result", "failed"}}}},
-        {"changes",
-         {{{"op", "add"}, {"text", "当有人抱怨天气时，我顺着说一句"}, {"search_text", "天气"}, {"evidence", {"decision:" + id}}},
-          {{"op", "add"}, {"kind", "style"}, {"text", "当群友句尾带“（”时，我也带一个“（”"},
-           {"search_text", "括号"}, {"evidence", {"decision:" + id}}},
-          {{"op", "modify"}, {"id", habit}, {"text", "当熟人说加班累时，我先接一句体谅"}, {"evidence", {"decision:" + id}}},
-          {{"op", "retire"}, {"id", other}, {"evidence", {"decision:" + id}}}}},
-        {"group_card",
-         {{{"attribute", "常聊的话题"}, {"value", "加班"}},
-          {{"attribute", "说话形态（平时闲聊）"}, {"value", "短句，句尾不加句号"}}}}}
-        .dump();
-    const affect::ReflectionReport report = harness.service.runNow(kGroup, true);
-    ASSERT_TRUE(report.ran);
-
-    // 提示词一个字不改：照旧让她检验、照旧摆出她的认识
-    EXPECT_NE(harness.users.front().find("当时用着的认识"), std::string::npos);
-    // 读法与群卡照常
-    EXPECT_EQ(report.readings, 1u);
-    EXPECT_EQ(harness.store.feedbackFor(id).size(), feedbackBefore + 1);
-    // 冻结不管群卡：说话形态照常写；说话方式（style）的 add 与其余增改一起丢弃
-    EXPECT_EQ(report.cardWritten, 2u);
-    EXPECT_EQ(GroupCards::render(harness.groupFacts.cards.load(kGroup)),
-              "常聊的话题：加班\n说话形态（平时闲聊）：短句，句尾不加句号");
-    // 账本：条目数、正文、状态、强度、历史行数都没变
-    EXPECT_EQ(report.checked, 0u);
-    EXPECT_EQ(report.written, 0u);
-    EXPECT_EQ(report.frozenChecks, 1u);
-    EXPECT_EQ(report.frozenChanges, 4u);
-    EXPECT_EQ(report.rejected, 0u) << "丢弃的不算挡掉";
-    EXPECT_EQ(harness.ledger.query({}).size(), entriesBefore);
-    EXPECT_EQ(harness.ledger.find(habit)->text, "当别人说加班累时，我先接一句体谅");
-    EXPECT_DOUBLE_EQ(harness.ledger.find(habit)->strength, affect::KnowledgeRules::kReflectionStrength);
-    EXPECT_EQ(harness.ledger.history(habit).size(), historyBefore);
-    EXPECT_EQ(harness.ledger.find(other)->status, "active");
-    // 游标照常前移：这几次经历算看过了
-    EXPECT_FALSE(harness.service.runNow(kGroup, true).ran);
-}
-
-// 学习积压里重发的旧请求同样不落账本
-TEST(ReflectionTest, FrozenLearningAlsoCoversReplayedBacklog)
-{
-    Harness harness;
-    harness.service.setLearningFrozen(true);
-    LearningBacklog backlog(harness.directory.path() + "/backlog.db", [&harness] { return harness.now; });
-    harness.service.setBacklog(&backlog);
-    const std::int64_t habit = harness.learn("当别人说加班累时，我先接一句体谅");
-    const std::string id = harness.speakUsing("辛苦了", harness.now - kHour, {habit}, {});
-    harness.reply.clear();
-    ASSERT_NE(harness.service.runNow(kGroup, false).backlogId, 0);
-
-    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
-    harness.reply = nlohmann::json{
-        {"readings", nlohmann::json::array()},
-        {"checks", {{{"id", habit}, {"decision_id", id}, {"result", "failed"}}}},
-        {"changes", {{{"op", "retire"}, {"id", habit}, {"evidence", {"decision:" + id}}}}}}
-        .dump();
-    const affect::ReflectionReport replayed = harness.service.replayDue();
-    ASSERT_TRUE(replayed.ran);
-    EXPECT_EQ(replayed.frozenChecks, 1u);
-    EXPECT_EQ(replayed.frozenChanges, 1u);
-    EXPECT_EQ(harness.ledger.find(habit)->status, "active");
-    EXPECT_DOUBLE_EQ(harness.ledger.find(habit)->strength, affect::KnowledgeRules::kReflectionStrength);
-    EXPECT_EQ(harness.ledger.history(habit).size(), 1u);
-}
-
 // 学习积压里原样重发的那一次，检验照样只能针对当时用着的认识（上下文随请求一起存下）
 TEST(ReflectionTest, ReplayedBacklogKeepsWhichKnowledgeWasInUse)
 {
@@ -1267,35 +1176,6 @@ TEST(ConsolidationTest, ProposesFirstAndAppliesOnlyAfterTheDeployerHasSeenIt)
 }
 
 // 出了方案之后账本变了（她在回想里放下了其中一条）：执行时那一处不收，其余照常
-// 评测期冻结（ADR-042）：出方案、看方案照常，执行一律不做；方案留着，解冻后还能执行
-TEST(ConsolidationTest, FrozenLearningShowsTheProposalButDoesNotApplyIt)
-{
-    Harness harness;
-    harness.service.setLearningFrozen(true);
-    const std::string path = harness.directory.path() + "/conversation.db";
-    const std::int64_t a = seedLegacyKnowledge(path, "habit", kGroup, 0, "a", "我在群里发长段分析时多半没人接", harness.now, 0.8);
-    const std::int64_t b = seedLegacyKnowledge(path, "habit", 0, 0, "b", "抛出的分析多数没人接，说完放着就行", harness.now);
-    harness.reply = nlohmann::json{
-        {"merges", {{{"from", {a, b}}, {"text", "当我想发长段分析时，我先说短的一句"}, {"search_text", "长段 分析"}}}},
-        {"retires", nlohmann::json::array()}}
-        .dump();
-    ASSERT_TRUE(harness.service.proposeNow().ran);
-    ASSERT_EQ(harness.service.showProposal(7).state, affect::ProposalView::State::Ready);
-    const std::size_t historyBefore = harness.ledger.history(a).size();
-
-    const affect::ConsolidationReport frozen = harness.service.applyProposal(8);
-    EXPECT_EQ(frozen.skipped, "评测期内不执行整理");
-    EXPECT_TRUE(frozen.runId.empty());
-    EXPECT_EQ(harness.ledger.find(a)->status, "active");
-    EXPECT_EQ(harness.ledger.find(b)->status, "active");
-    EXPECT_EQ(harness.ledger.history(a).size(), historyBefore);
-    EXPECT_EQ(harness.service.showProposal(9).state, affect::ProposalView::State::Ready) << "方案原样留着";
-
-    harness.service.setLearningFrozen(false);
-    EXPECT_TRUE(harness.service.applyProposal(10).skipped.empty());
-    EXPECT_NE(harness.ledger.find(a)->status, "active");
-}
-
 TEST(ConsolidationTest, StaleItemsAreDroppedAtApplyAndProposalsCanBeDiscardedOrExpire)
 {
     Harness harness;

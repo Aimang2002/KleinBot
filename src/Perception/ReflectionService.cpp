@@ -1010,19 +1010,6 @@ ReflectionOutput ReflectionService::apply(std::uint64_t groupId, const std::stri
         }
     }
 
-    // ---- 评测期冻结（ADR-042）：检验与增改整组丢弃，账本的条目、强度、历史都不动；只记个数 ----
-    if (learningFrozen)
-    {
-        report.frozenChecks = output->checks.size();
-        report.frozenChanges = output->changes.size();
-        if (report.frozenChecks != 0 || report.frozenChanges != 0)
-            LOG_INFO("回想：群 " + std::to_string(groupId) + " 评测期内不落账本，丢弃检验 " +
-                     std::to_string(report.frozenChecks) + " 条、增改 " + std::to_string(report.frozenChanges) +
-                     " 条");
-        output->checks.clear();
-        output->changes.clear();
-    }
-
     // ---- 检验与认识的增改 → 账本（同一次运行、同一个事务）----
     // 检验排在前面：同一条既检验不成立、又被她改写或放下时，先记检验，改写、放下的结果是最后的状态
     std::vector<KnowledgeChange> changes;
@@ -1350,12 +1337,6 @@ bool ReflectionService::discardProposal()
 ConsolidationReport ReflectionService::applyProposal(std::int64_t messageId)
 {
     ConsolidationReport report;
-    if (learningFrozen)
-    {
-        // 评测期冻结（ADR-042）：方案不动、账本不动；出方案、看方案照常
-        report.skipped = "评测期内不执行整理";
-        return report;
-    }
     Proposal accepted;
     {
         std::lock_guard<std::mutex> lock(proposalMutex);

@@ -9,7 +9,6 @@
 #include "../Perception/GroupLineFormat.h"
 #include "../Perception/GroupTurnMaterial.h"
 #include "../Port/ToolNames.h"
-#include "../utils/LocalDate.h"
 
 #include <algorithm>
 #include <set>
@@ -113,14 +112,10 @@ std::optional<ContinuousTurn> ContinuousAtReply::tryBegin(const AtQuestion &ques
     if (inBuffer != nullptr)
         present = askerFirst(std::move(present), question.askerId);
 
-    // 对照组的日子只带教导（评测期，ADR-042）
-    const bool teachingOnly =
-        affect::holdoutDay(question.groupId, localDateIsoOf(static_cast<std::time_t>(now)));
     const bool usesKnowledge = sources.knowledgeLedger != nullptr;
     material.knowledge = affect::knowledgeCardFor(
         usesKnowledge, sources.knowledgeLedger,
-        {question.groupId, present, window.peerTexts, std::to_string(question.groupId) + "|" + std::to_string(now)},
-        teachingOnly);
+        {question.groupId, present, window.peerTexts, std::to_string(question.groupId) + "|" + std::to_string(now)});
     const std::vector<PersonPresent> people = withNicknames(present, records);
     std::vector<std::uint64_t> withCards;
     if (sources.personCards != nullptr)
@@ -129,8 +124,7 @@ std::optional<ContinuousTurn> ContinuousAtReply::tryBegin(const AtQuestion &ques
         material.groupCardLines = GroupCards::render(sources.groupCards->load(question.groupId));
 
     const GroupFacts facts(question.groupId, sources.groupCards, sources.personCards, cardNotes,
-                           affect::usableKnowledge(usesKnowledge, sources.knowledgeLedger, question.groupId,
-                                                   teachingOnly));
+                           affect::usableKnowledge(usesKnowledge, sources.knowledgeLedger, question.groupId));
     ContextTurn next;
     next.lines = groupContextLines(*bot, records);
     next.facts = facts.present(onlyShown(people, withCards), material.knowledge.replyIds);

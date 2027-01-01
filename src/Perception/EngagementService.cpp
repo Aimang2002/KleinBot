@@ -909,14 +909,10 @@ void EngagementService::runTurn(std::uint64_t groupId)
     const std::vector<std::uint64_t> presentPeople = presentPeopleOf(records, context.shownSeqs);
     // 说话方式（ADR-044）看这一轮材料里群友说的话（与她看到的同一份、超长已截断的文本）；键用这一轮的时刻，
     // 只用于确定性的判定，不落库、不进日志
-    // 对照组的日子只带教导（评测期，ADR-042）
-    const bool teachingOnly =
-        affect::holdoutDay(groupId, localDateIsoOf(static_cast<std::time_t>(clock())));
     const affect::KnowledgeCard knowledge =
         affect::knowledgeCardFor(affectNow->enabled, knowledgeLedger,
                                  {groupId, presentPeople, context.peerTexts,
-                                  std::to_string(groupId) + "|" + std::to_string(clock())},
-                                 teachingOnly);
+                                  std::to_string(groupId) + "|" + std::to_string(clock())});
     // 人物卡（ADR-032）：在场的人（与取用同一批）各一行——谁是部署者、她自己记下的称呼。长期记忆关着、
     // 没接线或没人有内容时为空，请求逐字不变。放在她的认识之前，同在本轮 user 侧
     // 可追溯（S3d，ADR-039）：这一轮放进请求的条目；工具里查到的另记，都写进执行记录
@@ -951,7 +947,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
     if (continuous)
     {
         const GroupFacts groupFacts(groupId, groupCards, personCards, cardNotes,
-                                    affect::usableKnowledge(affectNow->enabled, knowledgeLedger, groupId, teachingOnly));
+                                    affect::usableKnowledge(affectNow->enabled, knowledgeLedger, groupId));
         ContextTurn next;
         next.lines = groupContextLines(*bot, records);
         next.facts = groupFacts.present(onlyShown(people, recallBefore.personCards), knowledge.replyIds);

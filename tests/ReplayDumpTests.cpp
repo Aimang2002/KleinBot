@@ -29,7 +29,6 @@
 #include "Tool/ToolRegistry.h"
 #include "UserSession/UserSessionService.h"
 #include "utils/Live.h"
-#include "utils/LocalDate.h"
 #include "utils/WallClock.h"
 
 #include <algorithm>
@@ -219,12 +218,9 @@ TEST(ReplayDumpTest, ExplicitlyDisabledWebToolsKeepTheDefaultRequest)
               std::string::npos) << "关闭时不添加联网使用说明";
 }
 
-// 认识、群卡、人物卡、部署者事实都经真实的装配进到请求里；固定的现场日期不是对照组，认识照常带
+// 认识、群卡、人物卡、部署者事实都经真实的装配进到请求里
 TEST(ReplayDumpTest, KnowledgeCardsAndFactsReachTheRequest)
 {
-    ASSERT_FALSE(affect::holdoutDay(replay::kSceneGroup,
-                                    localDateIsoOf(static_cast<std::time_t>(replay::sceneBaseTime()))))
-        << "现场日期要落在“照常”的一组，否则学来的认识不会带";
     json scene = plainScene();
     scene["facts"] = "她住在海边的小城。";
     scene["knowledge"] = {{{"text", "当别人说加班累时，我先接一句体谅"}, {"strength", 0.8}},
@@ -312,7 +308,7 @@ TEST(ReplayDumpTest, StyleKnowledgeFollowsWhatPeersSayInTheScene)
         style.entry.status = "active";
         const std::int64_t turnAt = replay::sceneBaseTime() + lastTs + 90;
         return affect::selectStyle({style}, peers,
-                                   std::to_string(replay::kSceneGroup) + "|" + std::to_string(turnAt), false)
+                                   std::to_string(replay::kSceneGroup) + "|" + std::to_string(turnAt))
             .has_value();
     };
     std::int64_t hitTs = -1;
@@ -381,7 +377,7 @@ TEST(ReplayDumpTest, StylePeerTextsSkipHerOwnLinesAndMessagesOutsideTheWindow)
         style.entry.status = "active";
         const std::int64_t turnAt = replay::sceneBaseTime() + lastTs + 90;
         return affect::selectStyle({style}, all,
-                                   std::to_string(replay::kSceneGroup) + "|" + std::to_string(turnAt), false)
+                                   std::to_string(replay::kSceneGroup) + "|" + std::to_string(turnAt))
             .has_value();
     };
     for (const std::string mode : {"outside", "self"})

@@ -220,9 +220,7 @@ ReplyMaterial Message::separateMaterial(const InboundMessage &data, const Affect
 	if (data.user_id != 0)
 		material.presentPeople.push_back(data.user_id);
 	material.knowledge = affect::knowledgeCardFor(affect.enabled, this->knowledgeLedger,
-		{data.group_id, material.presentPeople},
-		// 对照组的日子只带教导（评测期，ADR-042）
-		affect::holdoutDay(data.group_id, localDateIsoOf(this->clock())));
+		{data.group_id, material.presentPeople});
 
 	std::string &tailNote = material.tailNote;
 	const auto append = [&tailNote](const std::string &section)

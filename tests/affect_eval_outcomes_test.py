@@ -299,9 +299,8 @@ class GroupingTest(unittest.TestCase):
         key = "{}|2026-12-07".format(GROUP_A)
         self.assertEqual(value, self.evallib.fnv1a64(key) % 2 == 1)
 
-    def test_holdout_day_matches_cpp_vectors(self):
-        """与 C++ 侧 affect::holdoutDay 钉着同一组输入与结果
-        （tests/KnowledgeRecallTests.cpp 的 HoldoutDayIsFnvParityOfGroupAndLocalDate）。群号是虚构的。"""
+    def test_holdout_day_known_vectors(self):
+        """评测期的分组写在历史数据里：算法不能变，否则那段时间的周报重算出来就不对。群号是虚构的。"""
         self.assertEqual(self.evallib.fnv1a64("10001|2026-12-09"), 17798619162241899891)
         expected = {
             (10001, "2026-12-08"): False, (10001, "2026-12-09"): True,

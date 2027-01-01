@@ -29,16 +29,13 @@ bool inScope(const KnowledgeEntry &entry, const KnowledgeScope &scope,
 } // namespace
 
 std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge> &pool,
-                                            const KnowledgeScope &scope, std::size_t max,
-                                            bool teachingOnly)
+                                            const KnowledgeScope &scope, std::size_t max)
 {
     const std::set<std::uint64_t> present(scope.people.begin(), scope.people.end());
     std::vector<const RecalledKnowledge *> kept;
     for (const RecalledKnowledge &item : pool)
     {
         if (item.entry.status != "active" || item.entry.text.empty())
-            continue;
-        if (teachingOnly && !item.teaching)
             continue;
         if (item.entry.strength < KnowledgeRules::kUseThreshold)
             continue;
@@ -69,7 +66,7 @@ std::vector<KnowledgeEntry> selectKnowledge(const std::vector<RecalledKnowledge>
 
 std::optional<KnowledgeEntry> selectStyle(const std::vector<RecalledKnowledge> &pool,
                                           const std::vector<std::string> &peerTexts,
-                                          const std::string &turnKey, bool teachingOnly)
+                                          const std::string &turnKey)
 {
     if (peerTexts.empty())
         return std::nullopt;
@@ -82,8 +79,6 @@ std::optional<KnowledgeEntry> selectStyle(const std::vector<RecalledKnowledge> &
         if (item.entry.status != "active" || item.entry.text.empty())
             continue;
         if (item.entry.scopeGroup != 0 || item.entry.scopeUser != 0)
-            continue;
-        if (teachingOnly && !item.teaching)
             continue;
         if (item.entry.strength < KnowledgeRules::kUseThreshold)
             continue;
@@ -118,11 +113,6 @@ std::optional<KnowledgeEntry> selectStyle(const std::vector<RecalledKnowledge> &
     return best->entry;
 }
 
-bool holdoutDay(std::uint64_t groupId, const std::string &localDateIso)
-{
-    return utils::fnv1a64(std::to_string(groupId) + "|" + localDateIso) % 2 == 1;
-}
-
 std::string knowledgeSection(const std::vector<KnowledgeEntry> &chosen)
 {
     if (chosen.empty())
@@ -146,7 +136,7 @@ std::vector<std::int64_t> idsOf(const std::vector<KnowledgeEntry> &chosen)
 } // namespace
 
 KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
-                               const KnowledgeScope &scope, bool teachingOnly)
+                               const KnowledgeScope &scope)
 {
     KnowledgeCard card;
     if (!affectEnabled || ledger == nullptr)
@@ -158,10 +148,10 @@ KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
     const std::vector<RecalledKnowledge> pool = ledger->recallPool(scope.groupId);
     if (pool.empty())
         return card;
-    const std::vector<KnowledgeEntry> judge = selectKnowledge(pool, scope, kJudgeKnowledgeMax, teachingOnly);
-    std::vector<KnowledgeEntry> reply = selectKnowledge(pool, scope, kReplyKnowledgeMax, teachingOnly);
+    const std::vector<KnowledgeEntry> judge = selectKnowledge(pool, scope, kJudgeKnowledgeMax);
+    std::vector<KnowledgeEntry> reply = selectKnowledge(pool, scope, kReplyKnowledgeMax);
     std::vector<std::int64_t> replyIds = idsOf(reply);
-    if (const std::optional<KnowledgeEntry> style = selectStyle(pool, scope.peerTexts, scope.turnKey, teachingOnly))
+    if (const std::optional<KnowledgeEntry> style = selectStyle(pool, scope.peerTexts, scope.turnKey))
     {
         reply.push_back(*style);
         replyIds.push_back(style->id);
@@ -174,13 +164,13 @@ KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
 }
 
 std::map<std::int64_t, std::string> usableKnowledge(bool affectEnabled, KnowledgeLedger *ledger,
-                                                    std::uint64_t groupId, bool teachingOnly)
+                                                    std::uint64_t groupId)
 {
     std::map<std::int64_t, std::string> usable;
     if (!affectEnabled || ledger == nullptr || !ledger->open())
         return usable;
     for (const RecalledKnowledge &item : ledger->recallPool(groupId))
-        if (item.entry.strength >= KnowledgeRules::kUseThreshold && (item.teaching || !teachingOnly))
+        if (item.entry.strength >= KnowledgeRules::kUseThreshold)
             usable[item.entry.id] = item.entry.text;
     return usable;
 }
