@@ -3,8 +3,9 @@
 
 /*
  * 回想服务（经历层 E3，ADR-030；设计 §6.0 学习观、§6.2）：定时把她最近的经历交给她自己想一遍，
- * 读法记成反馈、认识的增改记进账本。prompt 与解析在 Affect/Reflection（纯函数），这里管材料装配、
- * 调度与线程。
+ * 读法记成反馈、认识的增改记进账本。这里管调度、进度、积压与线程，其余各有各的地方：
+ *   prompt 与解析 → Affect/Reflection（纯函数）；现场怎么切成材料 → ReflectionMaterial；
+ *   结果怎么落 → ReflectionWriter；整理（合并、放下旧认识）→ Consolidator，借用这里的工作线程。
  *
  * 一次回想看什么（全部在内存里装配；换过的模型都没成时，这次的请求连同当时的群聊原样拷贝进学习积压，ADR-037）：该群游标之后、后续窗口（20 分钟）已关闭的决策，
  * 按（时刻，决策号）排序，至多 10 次——开口、沉默、离场都是经历（2026-11-21 部署者定规：她的每个动作都该回想）；每次带计划里的
@@ -41,9 +42,13 @@
  *
  * 开关：affect.enabled 当前为假时 pump 与 runNow 什么都不做、不打开账本；为真时按与账本工具同一判据打开。
  */
+#include "Consolidator.h"
+#include "LearningModel.h"
+#include "ReflectionMaterial.h"
+#include "ReflectionWriter.h"
 #include "../Affect/AffectOptions.h"
-#include "../Persistence/LearningBacklog.h"
 #include "../Affect/Reflection.h"
+#include "../Persistence/LearningBacklog.h"
 #include "../Port/BotIdentity.h"
 #include "../utils/ForgetGate.h"
 #include "../utils/Live.h"
@@ -53,8 +58,8 @@
 #include <deque>
 #include <functional>
 #include <map>
-#include <optional>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -79,15 +84,6 @@ struct GroupForgetResult
     bool cardOff = false;                 // 长期记忆关着：群卡读不到也删不了，没有动
 };
 
-// 群卡的一项说话形态有没有足够的证据（ADR-044 原则二：证据到哪一层就记到哪一层），两步都过才写：
-// 1. 材料够不够：群友的文字消息（按 messageKey 去重，只有图片、表情等占位的不算，见 hasWordsBesideLabels）
-//    至少 ReflectionRules::kMinShapeEvidenceTexts 条，且来自至少 KnowledgeGuard::kStyleMinSpeakers 个群友
-//    （与标记的多人证据同一个数），否则看不出大家通常怎么说话；
-// 2. 几个人在用：值里用引号括起的每个标记都通过 KnowledgeGuard::markersHeard（与说话方式同一个核对）。
-// utterances 没有值（不知道是谁说的：ADR-044 之前存下的学习积压）时两步都核对不了，不通过。不通过时 reason 写一句中文原因
-bool speechShapeHeard(const std::string &value, const std::optional<std::vector<KnowledgeUtterance>> &utterances,
-                      std::string &reason);
-
 // 每群的进度（perception_meta 里的 JSON）
 struct ReflectionProgress
 {
@@ -108,37 +104,6 @@ struct ReflectionRequest
     bool unavailable = false;  // affect 关着、账本打不开或服务已停：什么都没看
 };
 
-// 一次回想的结果（日志与工具回复用；没有正文）
-struct ReflectionReport
-{
-    bool ran = false;           // 调过模型
-    std::string skipped;        // 没跑的原因（空 = 跑了）
-    std::string runId;
-    std::string modelLabel;
-    std::size_t experiences = 0;
-    std::size_t readings = 0;   // 记下的读法
-    std::size_t written = 0;    // 账本写入的改动（新增、改写、放下）
-    std::size_t checked = 0;    // 账本记下的检验（成立 + 不成立；n/a 不记，ADR-040）
-    std::size_t cardWritten = 0; // 群卡写入的项（ADR-036）
-    std::size_t rejected = 0;   // 读法 + 检验 + 改动 + 群卡里被挡掉的
-    long latencyMs = 0;
-    std::int64_t backlogId = 0; // 没成时存进学习积压的编号，或这次补上的那一条（ADR-037）
-};
-
-// 出方案或执行方案的结果（ADR-041；日志、工具回复与测试用，没有正文）
-struct ConsolidationReport
-{
-    bool ran = false;         // 调过模型（只有出方案会调）
-    std::string skipped;      // 没成的原因（空 = 出了方案 / 执行了）
-    std::string runId;        // 执行时：账本里这次整理的运行号（按它可以单独撤回）
-    std::string modelLabel;
-    std::size_t entries = 0;  // 出方案时交给她看的条目
-    std::size_t merged = 0;   // 合并、改写出来的新条目（出方案时是方案里的，执行时是写成的）
-    std::size_t retired = 0;  // 放下的旧条目（并进新条目的 + 她直接放下的）
-    std::size_t rejected = 0; // 没收的合并与放下
-    long latencyMs = 0;
-};
-
 // 一次出方案请求的结果（tidy_guidance 的回复用）
 struct ConsolidationRequest
 {
@@ -147,48 +112,13 @@ struct ConsolidationRequest
     bool unavailable = false; // affect 关着、账本打不开、工作线程没起或服务已停
 };
 
-// 现在的方案（给部署者看的）
-struct ProposalView
-{
-    enum class State
-    {
-        None,    // 没有方案
-        Running, // 正在出（排着队或模型还没回）
-        Ready,   // 有一份，text 是排好版的方案
-        Failed   // 上一次没出成，text 是原因
-    };
-    State state = State::None;
-    std::string text;
-};
-
-// 撤回上一次整理的结果
-struct ConsolidationUndo
-{
-    bool found = false;      // 有可撤回的整理（执行过、还没撤过）
-    std::size_t changed = 0; // 恢复 / 撤回的条目数
-};
-
 class ReflectionService
 {
 public:
-    // 一次模型调用的结果：text 空 = 没成；modelLabel 是实际回答的模型（按顺序换模型时可能不是
-    // 首选，ADR-037），空 = 就是 Target 里的那个
-    struct Answer
-    {
-        std::string text;
-        std::string modelLabel;
-    };
-    // purpose 说明这次是回想还是整理，给日志与用量统计用，不进提示词
-    using Worker = std::function<Answer(const std::string &systemPrompt, const std::string &userPrompt,
-                                        const std::string &purpose)>;
-    struct Target
-    {
-        Worker worker;
-        std::string modelLabel; // 首选的模型名，不含端点/密钥
-    };
-    // 每次回想开头调用一次：按当前配置（memory.model → chat.default_model → models.worker、注册表）
-    // 解析调用目标。groupId 是这次处理的群，只用来给用量统计标明会话；整理不挂群，是 0
-    using TargetResolver = std::function<Target(std::uint64_t groupId)>;
+    using Answer = LearningAnswer;
+    using Worker = LearningWorker;
+    using Target = LearningTarget;
+    using TargetResolver = LearningTargetResolver;
     using TextSource = std::function<std::string()>;
 
     // store / recorder / ledger 由组合根持有、须比本对象活得久；groups 可空（观察通道关着：没有现场，
@@ -207,7 +137,11 @@ public:
     void setFactsSource(TextSource source) { factsSource = std::move(source); }
     // 群卡（ADR-036）：回想时看这个群现在的群卡，并可写进去（同一套护栏）。可空 = 没有群卡，
     // 回想照旧只写读法与认识。组合根在启动期、线程启动前接线一次；cards 须比本对象活得久
-    void setGroupCards(GroupCards *cards) { groupCards = cards; }
+    void setGroupCards(GroupCards *cards)
+    {
+        groupCards = cards;
+        writer.setGroupCards(cards);
+    }
     // 学习积压（ADR-037）：可空 = 没成时照旧游标不动、退避 30 分钟。组合根在线程启动前接线一次；须比本对象活得久
     void setBacklog(LearningBacklog *store) { backlog = store; }
     // 学习积压里群聊回想的种类；owner 是群号
@@ -231,28 +165,15 @@ public:
     // 忘掉一个群（forget_guidance 调，见文件头）。各部分互不影响：一部分没删成，其余照删
     GroupForgetResult forgetGroup(std::uint64_t groupId);
 
-    // 整理（经历层 S5，ADR-041）：把在用的、不是教导的做法（全局的与早先挂在某个群上的 habit）连同检验记录
-    // 交给她理一遍，合并、改写成全局模板或放下；关于群、关于人的旧条目与教导的不动。没有自动调度，只由部署者
-    // 经 tidy_guidance 触发。分两步，中间隔着部署者：
-    //   1. 出方案（requestConsolidation 排队 → 工作线程 proposeNow）：调模型、核对形状，方案只存在内存里，
-    //      账本不动。模型没成或输出不可用时没有方案、不进积压；
-    //   2. 执行（applyProposal）：只有方案给部署者看过（showProposal）、而且是在更晚的一轮对话里才执行——
-    //      护栏在代码里，不靠她自觉。执行不调模型，直接把方案写进账本（一个事务、一个运行号）。
-    // 执行过的那一次可以撤回（undoLastConsolidation），只撤最近一次、只能撤一次。
+    // 整理（ADR-041，规矩见 Consolidator）：出方案要调模型，排到工作线程上；其余当场做完
     ConsolidationRequest requestConsolidation();
     // 同步出一份方案（工作线程调用；测试直接调）。新方案取代旧的
-    ConsolidationReport proposeNow();
-    // 现在的方案；Ready 时记下“在哪一轮给部署者看的”（messageId = 那一轮用户消息的编号，0 = 认不出）
+    ConsolidationReport proposeNow() { return consolidator.propose(soulSource ? soulSource() : std::string()); }
+    // 正在出方案时说正在出，不给旧的
     ProposalView showProposal(std::int64_t messageId);
-    // 执行方案：没有方案 / 没给部署者看过 / 就是给他看的那一轮（或认不出是哪一轮）时不执行，skipped 写原因
-    ConsolidationReport applyProposal(std::int64_t messageId);
-    // 作废方案；返回有没有方案可作废
-    bool discardProposal();
-    ConsolidationUndo undoLastConsolidation();
-    // 上次执行的时刻与运行号存在 perception_meta 的这个键下（JSON：last_run、run_id；撤回后 run_id 清空）
-    static constexpr const char *kConsolidationMetaKey = "affect.consolidation";
-    // 方案放这么久没执行就作废：账本可能早就变了
-    static constexpr std::int64_t kProposalTtlSeconds = 24 * 3600;
+    ConsolidationReport applyProposal(std::int64_t messageId) { return consolidator.apply(messageId); }
+    bool discardProposal() { return consolidator.discard(); }
+    ConsolidationUndo undoLastConsolidation() { return consolidator.undoLast(); }
 
     // 此刻该自动回想的群（测试观测；pump 用它）
     std::vector<std::uint64_t> dueGroups(std::int64_t now);
@@ -266,25 +187,13 @@ private:
         bool replay = false; // 补一条学习积压（不挂群，一次只排一个）
         bool consolidate = false; // 一次整理（不挂群，一次只排一个，ADR-041）
     };
-    // 一次回想发给模型的东西与处理结果要用的；没成时原样存进学习积压（ADR-037）
-    struct Prepared
+    // 一次回想从哪看起、看到哪：结果写成了（或存进积压了）才把进度推过去
+    struct Pass
     {
-        std::string systemPrompt;
-        std::string userPrompt;
-        std::vector<std::string> decisionIds;
-        std::vector<std::string> material; // 全部现场原文：挡照抄用
-        // 材料里群友说的话，带说话人、按消息去重（说话方式与说话形态的证据，ADR-044）。没有值 = ADR-044 之前存下的学习积压，
-        // 不知道是谁说的：那次重发写的说话方式与群卡的说话形态一条都不收，其余照旧
-        std::optional<std::vector<KnowledgeUtterance>> utterances;
-        std::vector<std::string> nicknames;
-        std::set<std::uint64_t> presentUsers;
-        std::size_t experiences = 0;
-        // 每次经历当时用着的认识（经历编号 → 认识编号）：检验只能针对它们（ADR-040）。
-        // 旧的积压没有这一项：读出来是空的，那次重发的检验一条都不收
-        std::map<std::string, std::vector<std::int64_t>> used;
-        // 模型回过、还没写进去的那部分（reflectionOutputJson）与回答它的模型；空 = 还没有回答
-        std::string answer;
-        std::string answeredBy;
+        std::int64_t now = 0;
+        bool manual = false;
+        ReflectionProgress progress;
+        ReflectionProgress scanned; // 只用 cursor 与 cursorDecision
     };
     enum class QueueState
     {
@@ -297,23 +206,23 @@ private:
     bool enabled() const;
     QueueState enqueue(std::uint64_t groupId, bool manual);
     void enqueueReplay();
-    // 调模型：换过模型时 report.modelLabel 记实际回答的那个；没成返回空
-    std::string ask(std::uint64_t groupId, const Target &target, const Prepared &prepared, ReflectionReport &report);
-    // 处理模型的回复：读法 → 反馈、检验与认识 → 账本、群卡（实时回想与补积压共用）。
-    // 返回没写进库的那部分（空 = 都写成了；被护栏挡掉的不算）
-    ReflectionOutput apply(std::uint64_t groupId, const std::string &raw, const Prepared &prepared,
-                           ReflectionReport &report);
+    std::string whyUnavailable(); // 现在不能回想的原因；空 = 能
+    // 装配材料（全在内存里，不调模型）
+    ReflectionMaterial prepare(std::uint64_t groupId, std::vector<ReflectionExperience> experiences,
+                               std::int64_t now) const;
+    // 调模型；没成返回空，没接模型时另在 report.skipped 写明
+    std::string ask(std::uint64_t groupId, const ReflectionMaterial &material, ReflectionReport &report) const;
     // 模型返回之后要写的一切（结果、积压、进度），在 forgetGate 里调
-    void settle(std::uint64_t groupId, const std::string &raw, Prepared &prepared, ReflectionProgress progress,
-                const ReflectionProgress &scanned, std::int64_t now, bool manual, ReflectionReport &report);
-    void settleReplay(const LearningBacklogEntry &entry, const std::string &raw, Prepared &prepared,
+    void settle(std::uint64_t groupId, const std::string &raw, ReflectionMaterial &material, const Pass &pass,
+                ReflectionReport &report);
+    void settleReplay(const LearningBacklogEntry &entry, const std::string &raw, ReflectionMaterial &material,
                       ReflectionReport &report);
-    void storeForLater(std::uint64_t groupId, const Prepared &prepared, ReflectionProgress progress,
-                       const ReflectionProgress &scanned, std::int64_t now, ReflectionReport &report);
-    static void dropForgotten(std::uint64_t groupId, ReflectionReport &report);
+    void storeForLater(std::uint64_t groupId, const ReflectionMaterial &material, const Pass &pass,
+                       ReflectionReport &report);
+    void retryLater(const LearningBacklogEntry &entry, const std::string &what, const ReflectionReport &report);
+    // 都写完、出了 forgetGate 之后：模型恢复了就把积压重新排上；被忘掉的说明一声
+    void finish(std::uint64_t groupId, bool settled, ReflectionReport &report);
     std::optional<std::size_t> forgetKnowledge(std::uint64_t groupId);
-    static std::string contextJson(const Prepared &prepared);
-    static bool fromContextJson(const std::string &text, Prepared &prepared);
     bool isQueued(std::uint64_t groupId) const; // 已排队或正在回想
     // 游标地板：不早于 24 小时前；地板高于游标时清掉 cursorDecision。地板推过还没回想的决策时，
     // 它们作废：记 WARNING（条数）并把推进后的进度存下；没有作废的不写库
@@ -331,7 +240,6 @@ private:
                                                          ReflectionProgress &scanned) const;
 
     DecisionStore &store;
-    DecisionRecorder &recorder;
     KnowledgeLedger &ledger;
     const GroupContextStore *const groups;
     const Live<AffectOptions> &affectOptions;
@@ -341,6 +249,8 @@ private:
     TextSource soulSource;
     TextSource factsSource;
     GroupCards *groupCards = nullptr;
+    ReflectionWriter writer;
+    Consolidator consolidator;
     LearningBacklog *backlog = nullptr;
 
     ForgetGate forgetGate; // 最外层的锁：持有时可以取账本、积压、群卡的锁，反过来不行
@@ -359,21 +269,6 @@ private:
     bool replayQueued = false; // 已排了一次补积压（还没跑完）
     bool consolidateQueued = false; // 已排了一次出方案（还没跑完）
 
-    // 整理的方案（只在内存里，重启就没了）：账本的改动 + 给部署者看的文字
-    struct Proposal
-    {
-        std::int64_t createdAt = 0;
-        std::string modelLabel;
-        std::vector<KnowledgeChange> changes;
-        std::vector<std::size_t> sources; // 与 changes 一一对应：这处成了的话放下几条旧的
-        std::string text;
-        bool shown = false;
-        std::int64_t shownInMessage = 0;
-    };
-    std::vector<std::string> bufferNicknames() const; // 各个有过决策的群的缓冲里出现过的昵称（挡正文写人）
-    mutable std::mutex proposalMutex;
-    std::optional<Proposal> proposal;
-    std::string proposalFailure; // 上一次没出成方案的原因（出成了或作废后清空）
     std::thread worker;
     bool started = false;
     bool stopping = false;
