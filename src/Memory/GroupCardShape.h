@@ -9,7 +9,7 @@
  * - 回想时不给她看旧值，只给名字（观察和更新分开：写新值时不照着旧的写）；
  * - 回想里值为空的写入忽略（现场没出现某个场合不等于它不成立：观察不到 ≠ 否定）；
  * - 回想写入要有足够的证据：群友的文字消息够多、不止一个人在说，带引号的标记几个人都在用
- *   （speechShapeHeard，Perception/ReflectionService）；她在群里用工具改时不经过这一道；
+ *   （speechShapeHeard，Perception/ReflectionWriter）；她在群里用工具改时不经过这一道；
  * - 每群另有自己的项数上限 kMaxSpeechShapeItems，不占群卡事实的 8 项；一次回想写几项也另算；
  * - 项名不列给别的群（场合名不跨群统一）。
  * 只是一个名字前缀的判断，不依赖存储，回想（Affect）与群卡（Memory）共用这一处。

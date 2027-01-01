@@ -43,7 +43,6 @@ constexpr double kMemberPriorDaily = 0.2;            // 冷启动先验：人数
 // 同一波热度只看一眼（上次评估还在 kSpikeBucketSeconds 内就不再评估）是资源预算：没有它，她谢绝之后
 // 同一个 10 分钟桶会每 60 秒再触发一次判定调用
 constexpr std::int64_t kArmSeconds = 2 * 60 * 60;    // 武装期：观察满 2 小时才启用
-constexpr std::size_t kColdWindowMessages = 15;      // 冷启动入场材料条数
 
 // 入场轮：会话是为这一轮开的，她不加入就收场
 bool isEntry(TurnReason reason)
