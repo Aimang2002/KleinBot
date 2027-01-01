@@ -94,9 +94,12 @@ public:
         if (const auto *text = std::get_if<TextMessage>(&delivery.message))
             texts.push_back(text->content);
         deliveries.push_back(std::move(delivery));
+        if (onDeliver)
+            onDeliver(deliveries.back());
     }
     std::vector<std::string> texts;
     std::vector<OutboundDelivery> deliveries;
+    std::function<void(const OutboundDelivery &)> onDeliver; // 投递的当下再做点什么
 };
 
 GroupMessageRecord record(std::uint64_t group, std::uint64_t qq, const std::string &nickname,
@@ -2669,6 +2672,31 @@ std::string judgeReply(const std::string &action)
            (quiet ? "none" : "inherit") + R"("})";
 }
 } // namespace
+
+// 回执可能在投递的当下就到：执行记录要先在，关联键要对得上，不然这一条永远停在 queued
+TEST(EngagementDecisionRecordTest, ExecutionIsRecordedBeforeTheReceiptCanArrive)
+{
+    Harness harness;
+    const std::string dbPath = harness.directory.path() + "/affect.db";
+    affect::DecisionStore store(dbPath);
+    store.open();
+    affect::DecisionRecorder recorder(store, affectEnabled(), [&harness] { return harness.now; });
+    harness.service->setDecisionRecorder(&recorder);
+    harness.sender->onDeliver = [&recorder](const OutboundDelivery &delivery)
+    { recorder.onReceipt({delivery.correlation_id, "sent", "700001", 0, ""}); };
+
+    harness.service->onAtActivated(8823, "话题");
+    harness.feed(8823, "现场消息", harness.now);
+    harness.turnResponses.push_back(sayResponse("接一句"));
+    harness.service->runTurn(8823);
+
+    ASSERT_EQ(harness.sender->texts.size(), 1U);
+    const auto decisions = store.recentDecisions(10);
+    ASSERT_EQ(decisions.size(), 1U);
+    const auto executions = executionsOf(dbPath, decisions.front().decisionId);
+    ASSERT_EQ(executions.size(), 1U);
+    EXPECT_EQ(executions.front().first, "sent");
+}
 
 // 影子期：judge 对 lull 建议 no_reply，但她照常被请求、照常说话；记录里是 judge 的计划、
 // 执行标 shadow；请求体与无策略时逐字相同；state_json 是派生状态、不含材料原文
