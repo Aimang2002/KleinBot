@@ -1611,6 +1611,22 @@ TEST(KnowledgeLedgerTest, ForgetPersonOrGroupRemovesEntriesWithTheirHistory)
     EXPECT_EQ(harness.ledger.forgetPerson(kAqing), 0U);
 }
 
+// 写到一半抛异常（理由里有坏字节，转 JSON 时抛）：整次撤销。事务要是还开着，之后每次写都会失败
+TEST(KnowledgeLedgerTest, AnExceptionHalfwayUndoesTheRunAndLeavesTheLedgerWritable)
+{
+    LedgerHarness harness;
+    const affect::KnowledgeChange fine = change("add", "habit", "a", "当有人抱怨工作时，我先听着");
+    affect::KnowledgeChange broken = change("add", "habit", "b", "当有人道谢时，我说不客气");
+    broken.why = "半个字\xE5\x86";
+
+    EXPECT_THROW(harness.ledger.apply({fine, broken}, harness.reflection()), nlohmann::json::exception);
+    EXPECT_TRUE(harness.ledger.query({}).empty()) << "先写进去的那一条也要撤掉";
+
+    const affect::KnowledgeRunResult next = harness.ledger.apply({fine}, harness.reflection());
+    EXPECT_TRUE(next.ok) << next.error;
+    EXPECT_EQ(historyRowCount(ledgerPath(harness)), 1U);
+}
+
 TEST(KnowledgeLedgerTest, AFailedForgetSaysSoAndChangesNothing)
 {
     LedgerHarness harness;

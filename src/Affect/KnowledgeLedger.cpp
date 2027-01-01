@@ -5,6 +5,7 @@
 #include "KnowledgeRows.h"
 #include "../Log/Log.h"
 #include "../Persistence/SchemaUpgrade.h"
+#include "../Persistence/SqliteStatement.h"
 #include "../utils/StoredText.h"
 #include "../utils/UniqueId.h"
 
@@ -87,6 +88,7 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
         result.error = "认识账本未打开";
         return result;
     }
+    const RollbackIfOpen rollback{db};
     if (!exec(db, "BEGIN IMMEDIATE;"))
     {
         result.error = "认识账本开事务失败";
@@ -94,8 +96,7 @@ KnowledgeRunResult KnowledgeLedger::apply(const std::vector<KnowledgeChange> &ch
     }
     if (!writeLocked(guarded, context, result) || !exec(db, "COMMIT;"))
     {
-        result.error = std::string("认识账本写入失败：") + sqlite3_errmsg(db); // 先取原因：回滚会把它盖掉
-        exec(db, "ROLLBACK;");
+        result.error = std::string("认识账本写入失败：") + sqlite3_errmsg(db); // 离开时才回滚，此刻取得到原因
         result.written.clear();
         result.applied.clear();
         LOG_ERROR("认识账本：运行 " + result.runId + " 写入失败，已整体撤销");
@@ -247,6 +248,7 @@ KnowledgeRollbackResult KnowledgeLedger::rollbackTo(std::int64_t at)
         result.error = "认识账本未打开";
         return result;
     }
+    const RollbackIfOpen rollback{db};
     if (!exec(db, "BEGIN IMMEDIATE;"))
         return result;
     const bool ok = rollbackLocked(
@@ -254,7 +256,6 @@ KnowledgeRollbackResult KnowledgeLedger::rollbackTo(std::int64_t at)
         "time:" + std::to_string(at), result.runId, now(), result.changed);
     if (!ok || !exec(db, "COMMIT;"))
     {
-        exec(db, "ROLLBACK;");
         result.changed = 0;
         result.error = "认识账本回滚失败";
         LOG_ERROR("认识账本：回滚到 " + std::to_string(at) + " 失败，已整体撤销");
@@ -289,6 +290,7 @@ KnowledgeRollbackResult KnowledgeLedger::rollbackBefore(const std::string &runId
         result.runFound = false;
         return result;
     }
+    const RollbackIfOpen rollback{db};
     if (!exec(db, "BEGIN IMMEDIATE;"))
         return result;
     const bool ok = rollbackLocked(
@@ -296,7 +298,6 @@ KnowledgeRollbackResult KnowledgeLedger::rollbackBefore(const std::string &runId
         "before_run:" + runId, result.runId, now(), result.changed);
     if (!ok || !exec(db, "COMMIT;"))
     {
-        exec(db, "ROLLBACK;");
         result.changed = 0;
         result.error = "认识账本回滚失败";
         LOG_ERROR("认识账本：回滚到运行 " + runId + " 之前失败，已整体撤销");
@@ -336,6 +337,7 @@ KnowledgeRollbackResult KnowledgeLedger::undoRun(const std::string &runId)
         result.runFound = false;
         return result;
     }
+    const RollbackIfOpen rollback{db};
     if (!exec(db, "BEGIN IMMEDIATE;"))
         return result;
     const bool ok = rollbackLocked(
@@ -343,7 +345,6 @@ KnowledgeRollbackResult KnowledgeLedger::undoRun(const std::string &runId)
         result.runId, now(), result.changed, &touched);
     if (!ok || !exec(db, "COMMIT;"))
     {
-        exec(db, "ROLLBACK;");
         result.changed = 0;
         result.error = "认识账本回滚失败";
         LOG_ERROR("认识账本：撤回运行 " + runId + " 失败，已整体撤销");
@@ -376,6 +377,7 @@ bool deleteWhere(sqlite3 *db, const std::string &sql, std::uint64_t value)
 std::optional<std::size_t> forgetWhere(sqlite3 *db, const std::string &column, std::uint64_t value,
                                        const std::optional<KnowledgeMeta> &alongside)
 {
+    const RollbackIfOpen rollback{db};
     if (!exec(db, "BEGIN IMMEDIATE;"))
         return std::nullopt;
     bool ok = deleteWhere(db,
@@ -386,10 +388,7 @@ std::optional<std::size_t> forgetWhere(sqlite3 *db, const std::string &column, s
     const std::size_t removed = ok ? static_cast<std::size_t>(sqlite3_changes(db)) : 0;
     ok = ok && (!alongside || putMeta(db, alongside->key, alongside->value));
     if (!ok || !exec(db, "COMMIT;"))
-    {
-        exec(db, "ROLLBACK;");
         return std::nullopt;
-    }
     return removed;
 }
 } // namespace

@@ -9,18 +9,13 @@ void require(sqlite3 *db, bool ok)
     if (!ok)
         throw SqliteError(db);
 }
-
-// 离开时事务还开着就撤销：没走到提交、提交没成、中途抛了别的异常都算
-struct RollbackIfOpen
-{
-    sqlite3 *const db;
-    ~RollbackIfOpen()
-    {
-        if (sqlite3_get_autocommit(db) == 0)
-            sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
-    }
-};
 } // namespace
+
+RollbackIfOpen::~RollbackIfOpen()
+{
+    if (sqlite3_get_autocommit(db) == 0)
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+}
 
 SqliteStatement::SqliteStatement(sqlite3 *db, const std::string &sql) : db(db)
 {
