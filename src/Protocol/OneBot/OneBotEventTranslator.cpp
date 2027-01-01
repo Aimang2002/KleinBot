@@ -50,10 +50,13 @@ MessageRef messageRef(std::int64_t number, const std::string &raw)
     return {number != 0 ? std::to_string(number) : std::string()};
 }
 
-// InboundMessage 没有保留各段原本的先后（第一段翻译的限制，不是 InboundEvent 的），
-// 这里固定按文字、图片、表情、附件的顺序放
-std::vector<ContentBlock> contentBlocks(const InboundMessage &message)
+// 解码器总会填 content。只填了旧字段的 InboundMessage 是手工构造的，它没有先后可言，
+// 固定按文字、图片、表情、附件的顺序放，不让内容悄悄丢掉
+std::vector<ContentBlock> contentOf(const InboundMessage &message)
 {
+    if (!message.content.empty())
+        return message.content;
+
     std::vector<ContentBlock> content;
     if (!message.plain_text.empty())
         content.push_back(TextBlock{message.plain_text});
@@ -123,7 +126,7 @@ std::optional<InboundEvent> toInboundEvent(const InboundMessage &message, const 
 
     event.ref = messageRef(message.message_id, message.message_id_raw);
     event.timestamp = message.message_timestamp;
-    event.content = contentBlocks(message);
+    event.content = contentOf(message);
 
     event.mentions.reserve(message.mentioned_ids.size());
     for (const std::uint64_t mentioned : message.mentioned_ids)

@@ -1,6 +1,8 @@
 #ifndef INBOUND_MESSAGE_H
 #define INBOUND_MESSAGE_H
 
+#include "ContentBlock.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -17,6 +19,9 @@ struct InboundMessage
     std::string post_type;
 
     std::string raw_message;
+    // 各段内容按原本的先后排好，每张图都在；@ 与引用不算内容，见 mentioned_ids、reply_to_message_id。
+    // 下面 plain_text 到 attachment_labels 是同一份内容按种类分开的样子，由解码器从这里得出
+    std::vector<ContentBlock> content;
     std::string plain_text;
     std::string message_data_url;
     // 零成本表情信号（R1.1）：image 段 data.sub_type==1 或 data.summary 非空视为表情包

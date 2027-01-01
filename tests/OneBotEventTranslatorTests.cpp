@@ -44,6 +44,37 @@ InboundMessage groupMessage(std::uint64_t userId = kFriend)
     message.group_id = kGroup;
     return message;
 }
+
+// segments 是 message 数组的内容
+InboundMessage decodeSegments(const std::string &segments)
+{
+    const auto message = OneBotEventDecoder().decode(
+        R"({"post_type": "message", "message_type": "group", "time": 1700000000,
+            "user_id": 1002, "group_id": 2002, "message_id": 42, "message": [)" + segments + "]}");
+    EXPECT_TRUE(message.has_value());
+    return message.value_or(InboundMessage{});
+}
+
+// 一块写成一行，便于整串比较
+std::vector<std::string> describe(const std::vector<ContentBlock> &content)
+{
+    std::vector<std::string> lines;
+    for (const ContentBlock &block : content)
+    {
+        if (const auto *text = std::get_if<TextBlock>(&block))
+            lines.push_back("文字|" + text->text);
+        else if (const auto *image = std::get_if<ImageBlock>(&block))
+            lines.push_back("图片|" + image->url + "|" + (image->sticker ? "表情包" : "普通") + "|" +
+                            image->summary);
+        else if (const auto *emote = std::get_if<EmoteBlock>(&block))
+            lines.push_back("表情|" + emote->label);
+        else if (const auto *attachment = std::get_if<AttachmentBlock>(&block))
+            lines.push_back("附件|" + attachment->label);
+    }
+    return lines;
+}
+
+using Lines = std::vector<std::string>;
 }
 
 TEST(OneBotEventTranslatorTest, DirectPlainTextMessage)
@@ -124,6 +155,7 @@ TEST(OneBotEventTranslatorTest, PlainImageAndStickerKeepTheirShape)
     EXPECT_EQ(image.summary, "[动画表情]");
 }
 
+// 手工构造、只填了旧字段的消息：没有先后可言，按种类排，一样不丢
 TEST(OneBotEventTranslatorTest, ContentBlocksComeInFixedOrder)
 {
     InboundMessage message = groupMessage();
@@ -253,6 +285,117 @@ TEST(OneBotEventTranslatorTest, DecodedPayloadTranslatesEndToEnd)
     EXPECT_EQ(std::get<TextBlock>(event->content[0]).text, "看看");
     EXPECT_EQ(std::get<EmoteBlock>(event->content[1]).label, "face:14");
     EXPECT_EQ(event->sizeBytes, payload.size());
+}
+
+TEST(OneBotEventTranslatorTest, DecodedContentKeepsOrderAndEveryImage)
+{
+    const InboundMessage message = decodeSegments(R"(
+        {"type": "text", "data": {"text": "先看这张"}},
+        {"type": "image", "data": {"url": "http://example.test/a.gif", "sub_type": 1, "summary": "[动画表情]"}},
+        {"type": "text", "data": {"text": "再看"}},
+        {"type": "face", "data": {"id": 14}},
+        {"type": "image", "data": {"file": "b.png"}},
+        {"type": "video", "data": {"file": "c.mp4"}},
+        {"type": "mface", "data": {"summary": "[狗头]"}},
+        {"type": "text", "data": {"text": "完"}},
+        {"type": "file", "data": {"file": "d.zip"}},
+        {"type": "image", "data": {"url": "http://example.test/e.png", "subType": 0}})");
+
+    const auto event = onebot::toInboundEvent(message, botIdentity());
+    ASSERT_TRUE(event.has_value());
+    EXPECT_EQ(describe(event->content),
+              (Lines{"文字|先看这张", "图片|http://example.test/a.gif|表情包|[动画表情]", "文字|再看",
+                     "表情|face:14", "图片||普通|", "附件|[视频]", "表情|[狗头]", "文字|完",
+                     "附件|[文件 d.zip]", "图片|http://example.test/e.png|普通|"}));
+
+    // 旧字段照旧：文字相连，图只留最后一张（标记与摘要也是它的），其余按种类分开
+    EXPECT_EQ(message.plain_text, "先看这张再看完");
+    EXPECT_EQ(message.message_data_url, "http://example.test/e.png");
+    EXPECT_FALSE(message.image_url_missing);
+    EXPECT_FALSE(message.image_is_sticker);
+    EXPECT_TRUE(message.image_summary.empty());
+    EXPECT_EQ(message.face_summaries, (Lines{"face:14", "[狗头]"}));
+    EXPECT_EQ(message.attachment_labels, (Lines{"[视频]", "[文件 d.zip]"}));
+}
+
+TEST(OneBotEventTranslatorTest, LastImageWithoutUrlStillLeavesTheEarlierOneInContent)
+{
+    const InboundMessage message = decodeSegments(R"(
+        {"type": "image", "data": {"url": "http://example.test/a.png"}},
+        {"type": "image", "data": {"file": "b.gif", "summary": "[动画表情]"}})");
+    EXPECT_EQ(describe(message.content),
+              (Lines{"图片|http://example.test/a.png|普通|", "图片||表情包|[动画表情]"}));
+    EXPECT_TRUE(message.message_data_url.empty());
+    EXPECT_TRUE(message.image_url_missing);
+    EXPECT_TRUE(message.image_is_sticker);
+    EXPECT_EQ(message.image_summary, "[动画表情]");
+}
+
+// @、引用、认不出的段都不是内容块，也不把两边的文字隔开
+TEST(OneBotEventTranslatorTest, TextAroundNonContentSegmentsIsOneBlock)
+{
+    const InboundMessage message = decodeSegments(R"(
+        {"type": "text", "data": {"text": "问问 "}},
+        {"type": "at", "data": {"qq": "1001"}},
+        {"type": "text", "data": {"text": " 去不去"}},
+        {"type": "reply", "data": {"id": 41}},
+        {"type": "face", "data": {}},
+        {"type": "unknown", "data": {"text": "不认识"}},
+        {"type": "text", "data": {"text": "呀"}})");
+    EXPECT_EQ(describe(message.content), (Lines{"文字|问问  去不去呀"}));
+    EXPECT_EQ(message.plain_text, "问问  去不去呀");
+    EXPECT_EQ(message.mentioned_ids, std::vector<std::uint64_t>{kOwner});
+    EXPECT_EQ(message.reply_to_message_id, 41);
+}
+
+// 首尾空白可能分在被图片隔开的几块里；夹在中间的空白是正文，留着才能和 plain_text 对上
+TEST(OneBotEventTranslatorTest, OnlyOuterWhitespaceIsTrimmedFromContent)
+{
+    const InboundMessage message = decodeSegments(R"(
+        {"type": "text", "data": {"text": " \n"}},
+        {"type": "image", "data": {"url": "http://example.test/a.png"}},
+        {"type": "text", "data": {"text": "\t前 "}},
+        {"type": "face", "data": {"id": "1"}},
+        {"type": "text", "data": {"text": " "}},
+        {"type": "face", "data": {"id": "2"}},
+        {"type": "text", "data": {"text": ""}},
+        {"type": "face", "data": {"id": "3"}},
+        {"type": "text", "data": {"text": " 后 "}},
+        {"type": "video", "data": {}},
+        {"type": "text", "data": {"text": "  "}})");
+    EXPECT_EQ(describe(message.content),
+              (Lines{"图片|http://example.test/a.png|普通|", "文字|前 ", "表情|face:1", "文字| ",
+                     "表情|face:2", "表情|face:3", "文字| 后", "附件|[视频]"}));
+    EXPECT_EQ(message.plain_text, "前   后");
+}
+
+TEST(OneBotEventTranslatorTest, BlankTextAndSegmentsWithoutDataLeaveNoContent)
+{
+    const InboundMessage message = decodeSegments(R"(
+        {"type": "text", "data": {"text": "  "}},
+        {"type": "text"},
+        {"type": "image"},
+        {"type": "video", "data": null},
+        {"type": "face", "data": "14"},
+        "不是对象",
+        {"type": "text", "data": {"text": "\n"}})");
+    EXPECT_TRUE(message.content.empty());
+    EXPECT_TRUE(message.plain_text.empty());
+    EXPECT_FALSE(message.image_url_missing);
+    EXPECT_TRUE(message.attachment_labels.empty());
+    EXPECT_TRUE(message.face_summaries.empty());
+}
+
+// 号码超出范围：只跳过这个 @，整条消息照收
+TEST(OneBotEventTranslatorTest, OversizedMentionIsSkippedNotFatal)
+{
+    const InboundMessage message = decodeSegments(R"(
+        {"type": "at", "data": {"qq": "99999999999999999999999"}},
+        {"type": "at", "data": {"qq": "9001"}},
+        {"type": "text", "data": {"text": " 在吗"}})");
+    EXPECT_EQ(message.mentioned_ids, std::vector<std::uint64_t>{kBot});
+    EXPECT_EQ(message.plain_text, "在吗");
+    EXPECT_EQ(describe(message.content), (Lines{"文字|在吗"}));
 }
 
 TEST(OneBotEventTranslatorTest, IdsRoundTrip)

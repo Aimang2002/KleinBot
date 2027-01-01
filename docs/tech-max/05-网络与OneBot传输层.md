@@ -257,16 +257,20 @@ WS 模式整体 toJson().dump() 后作为一帧文本发出；HTTP 模式 action
 
 解析前先经 `utils::toValidUtf8`：协议端发来的坏字节换成替换符，不丢整条事件；API 响应同样（#23）。
 
-`message` 数组遍历（逐段，缺字段跳过该段而非整事件失败）：
+`message` 数组遍历（逐段，缺字段跳过该段而非整事件失败）。每个内容段先变成一个 `ContentBlock`，按原本的先后放进 `content`；表中“去向”里按种类分开的字段再由 `content` 统一得出，所以一种段认什么、标签怎么写只有一份：
+
+- 中间没有别的内容块隔开的文字合成一块。@、引用、认不出的段不是内容块，不会把两边的文字隔开。
+- 首尾空白按整条消息去，可能跨过图片去掉几块；夹在中间的空白保留，空的文字块不留。因此所有文字块接起来就是 `plain_text`。
+- 每张图各占一块，没有下载地址的也占（`url` 为空），表情包标记与摘要跟着各自的图。
 
 | 段类型 | 提取 | 去向 |
 | --- | --- | --- |
-| `text` | `data.text` | 累加进 `plain_text`，循环结束后统一 `trim` 首尾空白（at 段独立于 text 段，`"@bot #帮助"` 的文本段会残留空格，群聊命令匹配因此需要它） |
-| `image` | `data.url`；`data.subType`（LLOneBot 键名，驼峰，无 summary；NapCat 为 `sub_type` + `summary`——两种都认；数字/字符串宽容提取）、`data.summary` | `message_data_url`（**多图只保留最后一张**——已知简化）；`image_summary` = summary 原样；`image_is_sticker` = subType 非零（QQ NT picSubType 原样透传：0 普通图、1 表情包、7 贴图/联想表情、13 热搜图、11 未见文档）或 summary 非空（R1.1：群观察路径据此给占位符加 ` sticker`、瞥视 hint 写"发送者以表情包形式发送"）。url 为空时置 `image_url_missing`，并 LOG_WARNING 列出 data 字段名（2026-10-30） |
+| `text` | `data.text` | 拼成 `plain_text`，去掉首尾空白（at 段独立于 text 段，`"@bot #帮助"` 的文本段会残留空格，群聊命令匹配因此需要它） |
+| `image` | `data.url`；`data.subType`（LLOneBot 键名，驼峰，无 summary；NapCat 为 `sub_type` + `summary`——两种都认；数字/字符串宽容提取）、`data.summary` | `message_data_url`（**多图时这几个字段只留最后一张**，每一张都在 `content` 里）；`image_summary` = summary 原样；`image_is_sticker` = subType 非零（QQ NT picSubType 原样透传：0 普通图、1 表情包、7 贴图/联想表情、13 热搜图、11 未见文档）或 summary 非空（R1.1：群观察路径据此给占位符加 ` sticker`、瞥视 hint 写"发送者以表情包形式发送"）。url 为空时置 `image_url_missing`，并 LOG_WARNING 列出 data 字段名（2026-10-30） |
 | `video` / `record` / `file` / `json` / `forward` / `markdown` / `keyboard` | `file`（文件名）、`data`（json 卡片内层 JSON 的 `prompt`） | 追加 `attachment_labels`：`[视频]` / `[语音]` / `[文件 名]` / `[卡片 prompt]`（内层非 JSON 或无 prompt 为 `[卡片]`）/ `[合并转发]` / `[卡片]`。2026-10-30 起；此前这些段被忽略，整条消息退化成裸 `[图片]`（真机：38MB 的 png 以文件发送） |
-| `mface` | `data.summary`（如 `[狗头]`） | 非空时追加进 `face_summaries`（R1.1 零成本表情，不下载） |
+| `mface` | `data.summary`（如 `[狗头]`） | 追加进 `face_summaries`，没有名字时写 `[商城表情]`（R1.1 零成本表情，不下载） |
 | `face` | `data.id`（数字/字符串） | 追加 `"face:<id>"` 进 `face_summaries`（R1.1） |
-| `at` | `data.qq`（数字/字符串双形态；`"all"` 是广播不记录） | `mentioned_ids`（T3 起为群聊触发门槛与指向性回复的结构化判据） |
+| `at` | `data.qq`（数字/字符串双形态；`"all"` 是广播不记录；读不出号码或超出范围时只跳过这个 @） | `mentioned_ids`（T3 起为群聊触发门槛与指向性回复的结构化判据） |
 | `reply` | `data.id`（双形态同 message_id） | `reply_to_message_id` / `reply_to_message_id_raw`（T7b：观察通道凭它还原回复链、同线程消息互相加权） |
 | 其他 | — | 忽略 |
 
@@ -296,7 +300,7 @@ WS 模式整体 toJson().dump() 后作为一帧文本发出；HTTP 模式 action
 `namespace onebot` 下的一组纯函数，把 `InboundMessage` 变成平台无关的 `InboundEvent`（类型见[卷06](06-消息模型与队列.md)），目前只有测试在用；命令行那条路收的是同一种事件，由命令行插头自己填（[卷07](07-消息调度与路由.md)）：
 
 - **编号**：会话 `onebot:group:<群号>` / `onebot:dm:<对方号>`，参与者 `onebot:user:<号>`，号码是不带前导零的正整数。`conversationId` / `parseConversationId`、`participantId` / `parseParticipantId` 成对，解析失败返回 nullopt。
-- **`toInboundEvent(message, bot)`**：只翻译 `post_type == "message"`；缺群号或发送者号的也返回 nullopt。内容块固定按文字、图片、表情、附件的顺序放（第一段没有保留原本的先后）。
+- **`toInboundEvent(message, bot)`**：只翻译 `post_type == "message"`；缺群号或发送者号的也返回 nullopt。内容直接用解码器排好的 `content`；它为空而旧字段有东西时（手工构造的消息）按文字、图片、表情、附件的顺序从旧字段拼，不丢内容。
 - **`toOutboundTarget` / `toConversationRef`**：会话引用 ↔ `OutboundTarget`。编号不是本平台的、写法不对、或与 `kind` 不符时返回 nullopt。
 - **`toReplyContext` / `toMessageRef`**：消息引用 ↔ `ReplyContext` 的消息号部分，正整数写法还原成数字形态，其余走字符串形态；`at_user_id` 留给调用方填。
 - **`oneBotCapabilities()`**：QQ 固有的能力与限制；单条上限与 `Message::dispatchText` 的两个数相同（[卷07 §5.4](07-消息调度与路由.md)）。
@@ -327,7 +331,7 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | --- | --- |
 | 业务出站无重试无对账 | 投递离队后失败即丢（HTTP sender 记日志；WS 写失败断线重连但那条消息已消费）；API 通道（§9）有对账，但业务投递不走它 |
 | 客户端模式单连接 | 同一时刻只服务一个连接：监听器常驻，会话期间第二个协议端连上来只会滞留内核 backlog，当前连接结束后按序被接受（不再因 acceptor 析构被重置）。对端断网而没有关连接时，满 `idleTimeout` 由心跳判活断开旧会话（§2），新连接随即被接受。读升级请求有时限：连上不发数据、或只发半截请求头的连接会在时限到时被断开，监听器随即服务下一个 |
-| 入站多图简化 | 一条消息多张图只留最后一张的 URL |
+| 入站多图简化 | 一条消息多张图时，运行路径只用最后一张（`message_data_url`）；`content` 里每张都有，还没有接进运行路径 |
 | 事件服务明文 HTTP | 无 TLS；公网部署须由反向代理终止 TLS |
 | 心跳/notice/request 进队列 | decode 只滤 meta_event；notice/request 进入队列后在 `InboundHandler` 交给 `EventRouter` 路由（v2.4.1 起，无订阅者静默丢弃） |
 
