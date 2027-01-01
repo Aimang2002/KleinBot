@@ -703,7 +703,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         response.set_content(json({{"effects", effects}}).dump(), "application/json");
     });
 
-    // 缓存命中率：最近 days 天（默认 7，1–365，含今天）每天私聊、群聊各自的输入与命中。
+    // 用量：最近 days 天（默认 7，1–365，含今天）每天私聊、群聊各自的输入与命中。
     // 后台工作的用量不返回；只读按天累加的那张表，没有会话标识
     server->Get("/api/usage", [usage](const httplib::Request &request, httplib::Response &response) {
         const std::optional<int> days = requestedDays(request, response);

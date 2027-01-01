@@ -16,7 +16,7 @@
 
 namespace
 {
-// 与面板“缓存命中率”页的三档一致，都含今天
+// 与面板“用量”页的三档一致，都含今天
 struct TimeRange
 {
     const char *name;

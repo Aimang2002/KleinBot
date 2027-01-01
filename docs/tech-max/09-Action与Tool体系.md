@@ -280,7 +280,7 @@ ToolResult{
 - 开放：只在管理员私聊（`managerPrivateOnly`），`requires_admin` 也为真。组合根没给统计库时 `available()` 为假；给了但库打不开时仍然开放，结果里说读不出来。没有使用规则。
 - 看得到什么由代码定：当前会话取 `ActionContext::conversation_id`，参数里没有会话标识和号码，多写的不看。
 - 当前这段私聊：从 `UserSessionService::contextStartTime`（[卷12 §7](12-用户会话与上下文.md#7-其余方法一览)）到现在，`range` 不影响它。起点早于明细的保留期（`ModelUsageStore::kCallKeepSeconds`）时只算保留期内的，并在结果里写明。起点不知道时说没法统计。
-- 全部会话：`range` 内私聊、群聊各自的合计，由 `src/Action/ChatUsage` 的 `recentChatUsage` 算，面板的“缓存命中率”页也用它，所以两边的数一致。
+- 全部会话：`range` 内私聊、群聊各自的合计，由 `src/Action/ChatUsage` 的 `recentChatUsage` 算，面板的“用量”页也用它，所以两边的数一致。
 - 只算 `Port/UsageLabels.h` 里对话的标签，不算后台工作，结果末尾写明这一点。
 - 每部分给请求次数、输入 token、其中命中缓存的、输出 token、命中率（命中 / 输入）。没有记录写“没有记录”，没读出来写“读不出来”；有请求但没有输入量（调用失败、供应商没给用量）时命中率写“没有记录”，不写 0%。
 - 用量在每次模型请求结束时才记：决定调用它的那次请求已经算在内，之后写回答的那次还没有。

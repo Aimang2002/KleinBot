@@ -9,6 +9,27 @@
   <link rel="icon"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 36'%3E%3Cpath d='M15 9 25.5 15 25.5 26 15 32 4.5 26 4.5 15Z' fill='none' stroke='%234ed9a0' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M11.8 16.5V25M18.6 16.5 12.6 20.8 18.6 25' fill='none' stroke='%234ed9a0' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
   <title>克莱茵 · 配置面板</title>
+  <script>
+    // 白天还是黑夜：在面板上选过就用选的，没选过跟随系统。放在样式之前，免得打开时先闪一下另一套
+    const THEME_STORAGE = "klein-panel-theme";
+    const systemLight = window.matchMedia("(prefers-color-scheme: light)");
+
+    function systemTheme() { return systemLight.matches ? "light" : "dark"; }
+
+    function chosenTheme() {
+      try {
+        const chosen = localStorage.getItem(THEME_STORAGE);
+        return chosen === "light" || chosen === "dark" ? chosen : "";
+      } catch (error) { return ""; }
+    }
+
+    function showTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#f6f3ef" : "#141a17";
+    }
+
+    showTheme(chosenTheme() || systemTheme());
+  </script>
   <style>
     /* ============ 克莱茵 · 配置面板 ============
        一本整理好的实验记录：深色底、薄荷绿只标当前位置、焦点与状态，颜色一律取自下面的设计变量。
@@ -19,6 +40,12 @@
 
     :root {
       color-scheme: dark;
+      /* 带透明度的颜色都从这几组通道来：白天模式换通道，不用逐处改 */
+      --accent-rgb: 78, 217, 160;
+      --danger-rgb: 255, 144, 153;
+      --warn-rgb: 227, 192, 122;
+      --line-rgb: 220, 240, 230;
+      --veil-rgb: 214, 240, 228;
       /* 底色，由深到浅 */
       --bg: #141a17;
       --bg-1: #181f1b;
@@ -32,9 +59,9 @@
       --glass-blur: 14px;
       /* 背景网格与光晕 */
       --grid-size: 36px;
-      --grid-line: rgba(220, 240, 230, .05);
-      --grid-live: rgba(78, 217, 160, .16);
-      --glow-mint: rgba(78, 217, 160, .17);
+      --grid-line: rgba(var(--line-rgb), .05);
+      --grid-live: rgba(var(--accent-rgb), .16);
+      --glow-mint: rgba(var(--accent-rgb), .17);
       --glow-teal: rgba(86, 170, 200, .12);
       --scrim: rgba(8, 10, 9, .72);
       /* 文字 */
@@ -44,21 +71,21 @@
       --placeholder: #7d8d85;
       --text-on-primary: #101613;
       /* 线 */
-      --line: rgba(220, 240, 230, .08);
-      --line-2: rgba(220, 240, 230, .14);
+      --line: rgba(var(--line-rgb), .08);
+      --line-2: rgba(var(--line-rgb), .14);
       --line-strong: #6b7c73;
       /* 强调与语义 */
       --accent: #4ed9a0;
-      --accent-soft: rgba(78, 217, 160, .12);
-      --accent-line: rgba(78, 217, 160, .45);
+      --accent-soft: rgba(var(--accent-rgb), .12);
+      --accent-line: rgba(var(--accent-rgb), .45);
       --danger: #ff9099;
-      --danger-soft: rgba(255, 144, 153, .10);
-      --danger-line: rgba(255, 144, 153, .5);
+      --danger-soft: rgba(var(--danger-rgb), .10);
+      --danger-line: rgba(var(--danger-rgb), .5);
       --danger-fill: #ff9099;
       --text-on-danger: #2a0d10;
       --warn: #e3c07a;
-      --warn-soft: rgba(227, 192, 122, .10);
-      --warn-line: rgba(227, 192, 122, .45);
+      --warn-soft: rgba(var(--warn-rgb), .10);
+      --warn-line: rgba(var(--warn-rgb), .45);
       --focus: #4ed9a0;
       --primary: #e9f2ed;
       --primary-hover: #ffffff;
@@ -563,12 +590,6 @@
       color: var(--text-3);
     }
 
-    .nav-group-sub {
-      padding: 0 var(--sp-3) var(--sp-2);
-      font-size: var(--fs-12);
-      color: var(--text-3);
-    }
-
     .nav-item {
       position: relative;
       display: flex;
@@ -646,13 +667,7 @@
     }
 
     .status-dot.on {
-      background: var(--accent);
-    }
-
-    .nav-tag {
-      flex: none;
-      font-size: var(--fs-12);
-      color: var(--text-3);
+      background: var(--ok);
     }
 
     .nav-marks {
@@ -1961,27 +1976,27 @@
     :root {
       /* surfaces */
       --bg-1: #171e1a;
-      --panel: rgba(214, 240, 228, .042);
+      --panel: rgba(var(--veil-rgb), .042);
       --plate: linear-gradient(var(--panel), var(--panel)), rgba(19, 25, 22, .78);
-      --strip: rgba(214, 240, 228, .032);
+      --strip: rgba(var(--veil-rgb), .032);
       --well: rgba(6, 10, 8, .55);
       --well-hover: rgba(6, 10, 8, .66);
       --glass: rgba(17, 23, 20, .78);
       --glass-strong: rgba(15, 21, 18, .92);
       --glass-blur: 12px;
       /* backdrop */
-      --grid-line: rgba(220, 240, 230, .042);
-      --grid-major: rgba(220, 240, 230, .07);
-      --grid-live: rgba(78, 217, 160, .20);
-      --glow-mint: rgba(78, 217, 160, .095);
+      --grid-line: rgba(var(--line-rgb), .042);
+      --grid-major: rgba(var(--line-rgb), .07);
+      --grid-live: rgba(var(--accent-rgb), .20);
+      --glow-mint: rgba(var(--accent-rgb), .095);
       --glow-teal: rgba(86, 170, 200, .065);
       /* lines */
-      --line: rgba(220, 240, 230, .08);
-      --line-2: rgba(220, 240, 230, .14);
-      --line-3: rgba(220, 240, 230, .24);
-      --tick: rgba(220, 240, 230, .26);
-      --accent-soft: rgba(78, 217, 160, .10);
-      --accent-faint: rgba(78, 217, 160, .055);
+      --line: rgba(var(--line-rgb), .08);
+      --line-2: rgba(var(--line-rgb), .14);
+      --line-3: rgba(var(--line-rgb), .24);
+      --tick: rgba(var(--line-rgb), .26);
+      --accent-soft: rgba(var(--accent-rgb), .10);
+      --accent-faint: rgba(var(--accent-rgb), .055);
       /* radii: squarer */
       --r-xs: 3px;
       --r-s: 5px;
@@ -1998,8 +2013,115 @@
       --lamp-col: 116px;
       --panel-pad: 20px;
       --frame-gap: 28px;
-      --halo: 0 0 0 3px rgba(78, 217, 160, .16);
-      --halo-danger: 0 0 0 3px rgba(255, 144, 153, .14);
+      --halo: 0 0 0 3px rgba(var(--accent-rgb), .16);
+      --halo-danger: 0 0 0 3px rgba(var(--danger-rgb), .14);
+      /* 各处单独用到的面与色 */
+      --vignette: rgba(6, 9, 8, .55);
+      --pop: #1d2622;
+      --dialog-bg: #1a2320;
+      --dialog-scrim: rgba(6, 9, 8, .78);
+      --dialog-shadow: 0 24px 64px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(var(--accent-rgb), .35);
+      --avatar-bg: #18221d;
+      --chip-text: #d9f4e7;
+      --banner-base: rgba(22, 27, 24, .94);
+      --code-bg: rgba(6, 10, 8, .45);
+      /* 在线、立即生效这类“正常”的灯 */
+      --ok: #4ed9a0;
+      --ok-rgb: 78, 217, 160;
+      --lamp: #3aa57a;
+      /* 图表：对着各自的底色验过对比与色觉障碍下的区分度，不要换成 --accent（太亮，验不过） */
+      --chart-1: #00a888;
+      --chart-2: #9887ef;
+      --chart-3: #d9822b;
+      /* 铺满背景的网格，和跟着指针亮起的那一圈；白天两张都是六边形，格子对齐 */
+      --still-grid: linear-gradient(var(--grid-major) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
+        linear-gradient(var(--grid-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+      --still-grid-size: 180px 180px, 180px 180px, 36px 36px, 36px 36px;
+      --live-grid: linear-gradient(var(--grid-live) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid-live) 1px, transparent 1px);
+      --live-grid-size: 36px 36px, 36px 36px;
+      /* 顶栏下缘与当前项的标记 */
+      --edge: linear-gradient(var(--line-2), var(--line-2));
+      --edge-size: 1px;
+      --marker: var(--accent);
+      --reveal: var(--accent); /* 换配色时边上那圈光 */
+    }
+
+    /* ============ 白天模式 ============
+       取自《英雄联盟》“源计划：林”：装甲的暖灰白做底，面甲的近黑做字，刀刃从琥珀到橙的那道光只标当前、
+       聚焦与已改动，背景里留一点霓虹紫；指针周围亮起的是地面的六边形。结构与黑夜模式完全相同，只换变量。 */
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --accent-rgb: 232, 98, 12;
+      --danger-rgb: 190, 38, 52;
+      --warn-rgb: 150, 104, 0;
+      --line-rgb: 70, 46, 40;
+      --veil-rgb: 90, 60, 50;
+      --bg: #e9e5e1;
+      --bg-1: #f1eeea;
+      --bg-2: #f3f0ec;
+      --bg-3: #fffdfb;
+      --field: #fffdfb;
+      --hover-veil: rgba(70, 46, 40, .065);
+      --text: #211a1b;
+      --text-2: #574b4a;
+      --text-3: #6b5f5c;
+      --placeholder: #6f625f;
+      --text-on-primary: #ffffff;
+      --line: rgba(var(--line-rgb), .11);
+      --line-2: rgba(var(--line-rgb), .19);
+      --line-3: rgba(var(--line-rgb), .32);
+      --line-strong: #8d7f7b;
+      --tick: transparent; /* 刻度对的是直线网格，白天没有 */
+      --accent: #ab4206;
+      --accent-soft: rgba(var(--accent-rgb), .13);
+      --accent-faint: rgba(var(--accent-rgb), .07);
+      --accent-line: rgba(var(--accent-rgb), .55);
+      --danger: #b3202e;
+      --danger-fill: #b3202e;
+      --text-on-danger: #ffffff;
+      --warn: #7d5600;
+      --focus: #d4560a;
+      --primary: #bd4a06;
+      --primary-hover: #a33f04;
+      --panel: rgba(255, 255, 255, .5);
+      --plate: linear-gradient(var(--panel), var(--panel)), rgba(248, 244, 240, .86);
+      --strip: rgba(var(--veil-rgb), .045);
+      --well: rgba(255, 255, 255, .72);
+      --well-hover: #ffffff;
+      --glass: rgba(246, 243, 239, .82);
+      --glass-strong: rgba(246, 243, 239, .94);
+      --glow-mint: rgba(255, 138, 40, .26);
+      --glow-teal: rgba(122, 104, 205, .17);
+      --vignette: rgba(120, 92, 80, .13);
+      --scrim: rgba(40, 28, 26, .5);
+      --pop: #fffdfb;
+      --dialog-bg: #faf7f4;
+      --dialog-scrim: rgba(40, 28, 26, .5);
+      --dialog-shadow: 0 24px 64px rgba(60, 36, 28, .28), inset 0 2px 0 rgba(var(--accent-rgb), .8);
+      --shadow-pop: 0 8px 24px rgba(60, 36, 28, .18);
+      --shadow-dialog: 0 16px 48px rgba(60, 36, 28, .25);
+      --avatar-bg: #f6f1ec;
+      --chip-text: #7a2f04;
+      --banner-base: rgba(253, 249, 246, .96);
+      --code-bg: rgba(var(--veil-rgb), .1);
+      --ok: #1a7f4e;
+      --ok-rgb: 26, 127, 78;
+      --lamp: #1a7f4e;
+      --chart-1: #d9600a;
+      --chart-2: #7463cf;
+      --chart-3: #008c7a;
+      --still-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='62.354'%3E%3Cpath d='M18 0 36 10.392V31.177L18 41.569 0 31.177V10.392ZM18 41.569V62.354' fill='none' stroke='%235a3526' stroke-opacity='.13'/%3E%3C/svg%3E");
+      --still-grid-size: 36px 62.354px;
+      --live-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='62.354'%3E%3Cpath d='M18 0 36 10.392V31.177L18 41.569 0 31.177V10.392ZM18 41.569V62.354' fill='none' stroke='%23e8620c' stroke-opacity='.42'/%3E%3C/svg%3E");
+      --live-grid-size: 36px 62.354px;
+      --edge: linear-gradient(90deg, #ffb52e, #f2660f 34%, rgba(var(--accent-rgb), .25) 78%, rgba(var(--accent-rgb), .12));
+      --edge-size: 2px;
+      --reveal: #ff9a3d;
+      --marker: linear-gradient(#ffb52e, #ea5f0c);
     }
 
     body {
@@ -2007,10 +2129,10 @@
       -moz-osx-font-smoothing: grayscale;
     }
 
-    /* ---------- backdrop: graph paper with major lines, calmer glows, vignette ---------- */
+    /* ---------- backdrop: grid (graph paper / hexagons), calmer glows, vignette ---------- */
 
     .backdrop {
-      background: radial-gradient(ellipse 130% 100% at 50% 12%, transparent 46%, rgba(6, 9, 8, .55) 100%);
+      background: radial-gradient(ellipse 130% 100% at 50% 12%, transparent 46%, var(--vignette) 100%);
     }
 
     .backdrop::before,
@@ -2019,22 +2141,17 @@
     }
 
     .backdrop::before {
-      background-image:
-        linear-gradient(var(--grid-major) 1px, transparent 1px),
-        linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
-        linear-gradient(var(--grid-line) 1px, transparent 1px),
-        linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-      background-size: 180px 180px, 180px 180px, 36px 36px, 36px 36px;
+      background-image: var(--still-grid);
+      background-size: var(--still-grid-size);
       -webkit-mask-image: radial-gradient(ellipse 125% 100% at 50% 0%, #000 30%, rgba(0, 0, 0, .35) 78%, rgba(0, 0, 0, .18) 100%);
       mask-image: radial-gradient(ellipse 125% 100% at 50% 0%, #000 30%, rgba(0, 0, 0, .35) 78%, rgba(0, 0, 0, .18) 100%);
     }
 
     .backdrop::after {
       background-image:
-        radial-gradient(circle 240px at var(--mx, 50%) var(--my, 40%), rgba(78, 217, 160, .05), transparent 70%),
-        linear-gradient(var(--grid-live) 1px, transparent 1px),
-        linear-gradient(90deg, var(--grid-live) 1px, transparent 1px);
-      background-size: auto, 36px 36px, 36px 36px;
+        radial-gradient(circle 240px at var(--mx, 50%) var(--my, 40%), rgba(var(--accent-rgb), .05), transparent 70%),
+        var(--live-grid);
+      background-size: auto, var(--live-grid-size);
       background-position: 0 0, 0 var(--header-h), 0 var(--header-h);
       -webkit-mask-image: radial-gradient(circle 220px at var(--mx, 50%) var(--my, 40%), #000, rgba(0, 0, 0, .45) 50%, transparent);
       mask-image: radial-gradient(circle 220px at var(--mx, 50%) var(--my, 40%), #000, rgba(0, 0, 0, .45) 50%, transparent);
@@ -2070,12 +2187,12 @@
 
     .btn-secondary {
       border-color: var(--line-3);
-      background: rgba(214, 240, 228, .025);
+      background: rgba(var(--veil-rgb), .025);
     }
 
     .btn-secondary:hover:not(:disabled) {
-      border-color: rgba(220, 240, 230, .4);
-      background: rgba(214, 240, 228, .07);
+      border-color: rgba(var(--line-rgb), .4);
+      background: rgba(var(--veil-rgb), .07);
     }
 
     .btn-s {
@@ -2098,7 +2215,17 @@
 
     .topbar {
       background: var(--glass);
-      border-bottom-color: var(--line-2);
+      border-bottom-color: transparent;
+    }
+
+    .topbar::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: var(--edge-size);
+      background: var(--edge);
     }
 
     /* ruler: ticks hang from the bar's lower edge on the same 36px pitch as the grid below it */
@@ -2137,7 +2264,7 @@
       inset: 1px;
       -webkit-clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
       clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
-      background: #18221d var(--klein-avatar) center / cover no-repeat;
+      background: var(--avatar-bg) var(--klein-avatar) center / cover no-repeat;
     }
 
     .brand-mark {
@@ -2233,7 +2360,7 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 0 0 0 10px;
+      padding: 0 0 6px 10px;
       font-size: var(--fs-12);
       font-weight: var(--fw-medium);
       letter-spacing: .24em;
@@ -2245,12 +2372,6 @@
       flex: 1;
       height: 1px;
       background: var(--line);
-    }
-
-    .nav-group-sub {
-      padding: 2px 0 6px 10px;
-      font-size: var(--fs-12);
-      color: var(--text-3);
     }
 
     .nav-item {
@@ -2293,6 +2414,7 @@
       bottom: 0;
       width: 2px;
       border-radius: 0;
+      background: var(--marker);
     }
 
     /* status plate: the one item with a second line (基础信息) */
@@ -2330,18 +2452,7 @@
     }
 
     .status-dot.on {
-      box-shadow: 0 0 0 2px rgba(78, 217, 160, .18);
-    }
-
-    .nav-tag {
-      height: 18px;
-      padding: 0 5px;
-      border: 1px solid var(--line-2);
-      border-radius: var(--r-xs);
-      font-size: 11px;
-      line-height: 16px;
-      font-weight: var(--fw-regular);
-      color: var(--text-3);
+      box-shadow: 0 0 0 2px rgba(var(--ok-rgb), .18);
     }
 
     .nav-foot {
@@ -2390,7 +2501,7 @@
       left: 0;
       bottom: -1px;
       width: 56px;
-      height: 1px;
+      height: var(--edge-size);
       background: var(--accent);
     }
 
@@ -2518,7 +2629,7 @@
     }
 
     details.section > summary:hover {
-      background: rgba(214, 240, 228, .06);
+      background: rgba(var(--veil-rgb), .06);
     }
 
     details.section > summary .icon {
@@ -2647,15 +2758,15 @@
       height: 5px;
       flex: none;
       border-radius: 50%;
-      background: #3aa57a;
+      background: var(--lamp);
     }
 
     .badge.restart {
       height: 20px;
       padding: 0 7px 0 6px;
-      border: 1px solid rgba(227, 192, 122, .3);
+      border: 1px solid rgba(var(--warn-rgb), .3);
       border-radius: var(--r-xs);
-      background: rgba(227, 192, 122, .06);
+      background: rgba(var(--warn-rgb), .06);
     }
 
     .badge.restart {
@@ -2808,7 +2919,7 @@
     }
 
     input[type=checkbox][role=switch]:checked {
-      background: rgba(78, 217, 160, .16);
+      background: rgba(var(--accent-rgb), .16);
       border-color: var(--accent);
     }
 
@@ -2830,7 +2941,7 @@
     .popover,
     .combo-list,
     .model-pick {
-      background: #1d2622;
+      background: var(--pop);
       border-color: var(--line-3);
       border-radius: var(--r-m);
       transform-origin: top center;
@@ -2859,10 +2970,10 @@
     .chip {
       min-height: 26px;
       padding: 0 3px 0 9px;
-      border-color: rgba(78, 217, 160, .28);
+      border-color: rgba(var(--accent-rgb), .28);
       border-radius: var(--r-xs);
       background: var(--accent-faint);
-      color: #d9f4e7;
+      color: var(--chip-text);
       font-size: 12.5px;
     }
 
@@ -2927,7 +3038,7 @@
     }
 
     .provider.is-invalid .provider-head {
-      background: rgba(255, 144, 153, .06);
+      background: rgba(var(--danger-rgb), .06);
     }
 
     .provider-title {
@@ -2999,7 +3110,7 @@
       border-radius: 0;
       -webkit-clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
       clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
-      background: #18221d;
+      background: var(--avatar-bg);
     }
 
     .botinfo-name {
@@ -3072,8 +3183,8 @@
     }
 
     .botinfo-dl dd.is-on::before {
-      background: var(--accent);
-      box-shadow: 0 0 0 3px rgba(78, 217, 160, .16);
+      background: var(--ok);
+      box-shadow: 0 0 0 3px rgba(var(--ok-rgb), .16);
     }
 
     .botinfo-dl dd.mono {
@@ -3082,14 +3193,13 @@
 
     /* ---------- cache hit rate ---------- */
 
-    /* 环、柱、图例共用的两个颜色。对着面板底色验过对比与色觉障碍下的区分度，
-       不要换成 --accent（太亮，验不过） */
+    /* 环、柱、图例共用的两个颜色 */
     #usageView .is-hit {
-      --usage-color: #00a888;
+      --usage-color: var(--chart-1);
     }
 
     #usageView .is-miss {
-      --usage-color: #9887ef;
+      --usage-color: var(--chart-2);
     }
 
     .usage-range {
@@ -3220,6 +3330,13 @@
       margin: 0;
     }
 
+    /* 合计没有色块，缩进到和下面的名称对齐 */
+    .usage-total {
+      margin-left: 18px;
+      font-size: var(--fs-12);
+      color: var(--text-2);
+    }
+
     .usage-amounts dd {
       margin: 2px 0 0 18px;
       font-family: var(--font-mono);
@@ -3330,15 +3447,15 @@
 
     /* 图与提示沿用上面 usage-* 的样式，这里只定三种变化的颜色（同样对着面板底色验过）与这一页自己的排版 */
     #learningView .is-added {
-      --usage-color: #00a888;
+      --usage-color: var(--chart-1);
     }
 
     #learningView .is-rewritten {
-      --usage-color: #9887ef;
+      --usage-color: var(--chart-2);
     }
 
     #learningView .is-dropped {
-      --usage-color: #d9822b;
+      --usage-color: var(--chart-3);
     }
 
     .learning-figures {
@@ -3372,15 +3489,21 @@
 
     .learning-value {
       margin: 4px 0 6px;
-      font-size: var(--fs-24);
+      font-size: var(--fs-26);
       font-weight: var(--fw-semibold);
-      line-height: 1.35;
+      line-height: 1.3;
       font-variant-numeric: tabular-nums;
     }
 
-    .learning-value.is-words {
-      font-size: var(--fs-16);
-      line-height: 32px;
+    .learning-value span {
+      margin-left: 4px;
+      font-size: var(--fs-13);
+      font-weight: var(--fw-regular);
+      color: var(--text-2);
+    }
+
+    .learning-value.is-empty {
+      color: var(--text-3);
     }
 
     .learning-note {
@@ -3417,72 +3540,245 @@
       font-variant-numeric: tabular-nums;
     }
 
+    /* 一段横条：占多少涂多少，数字总在旁边写着 */
+    .learning-bar {
+      display: block;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--line-2);
+      overflow: hidden;
+    }
+
+    .learning-bar i {
+      display: block;
+      height: 100%;
+      border-radius: 2px;
+      background: var(--chart-1);
+    }
+
+    .learning-figure .learning-bar {
+      margin: 0 0 8px;
+    }
+
+    /* 筛选：带条数的标签；排序：同一行右边的几个字 */
+    .learning-filters,
+    .learning-orders {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .learning-filters button,
+    .learning-orders button {
+      min-height: 30px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: var(--r-s);
+      background: none;
+      font-size: var(--fs-13);
+      color: var(--text-2);
+      cursor: pointer;
+    }
+
+    .learning-filters button {
+      border-color: var(--line-2);
+    }
+
+    .learning-filters button span {
+      margin-left: 6px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-3);
+    }
+
+    .learning-filters button:hover,
+    .learning-orders button:hover {
+      color: var(--text);
+    }
+
+    .learning-filters button[aria-pressed="true"] {
+      border-color: var(--accent-line);
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+
+    .learning-filters button[aria-pressed="true"] span {
+      color: inherit;
+    }
+
+    .learning-orders {
+      gap: 2px;
+      font-size: var(--fs-12);
+      color: var(--text-3);
+    }
+
+    .learning-orders button {
+      padding: 0 8px;
+    }
+
+    .learning-orders button[aria-pressed="true"] {
+      color: var(--accent);
+      font-weight: var(--fw-medium);
+    }
+
+    /* 做法一行一条，右边三列对齐；表头与每一行用同一组列宽 */
+    .learning-columns,
+    .learning-practice > summary {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 104px 104px 44px 16px;
+      column-gap: 20px;
+      align-items: center;
+    }
+
+    .learning-columns {
+      padding: 8px 0;
+      border-top: 1px solid var(--line);
+      font-size: var(--fs-12);
+      color: var(--text-3);
+    }
+
     .learning-practice {
       border-top: 1px solid var(--line);
     }
 
     .learning-practice > summary {
-      padding: 12px 0;
+      min-height: 52px;
+      margin: 0 calc(-1 * var(--panel-pad));
+      padding: 9px var(--panel-pad);
       cursor: pointer;
       list-style: none;
+      transition: background-color var(--dur-fast) var(--ease);
     }
 
     .learning-practice > summary::-webkit-details-marker {
       display: none;
     }
 
-    .learning-practice > summary:hover .learning-text {
-      color: var(--accent);
+    .learning-practice > summary:hover,
+    .learning-practice[open] > summary {
+      background: var(--strip);
+    }
+
+    .learning-practice > summary .icon {
+      color: var(--text-3);
+      transition: transform var(--dur-base) var(--ease);
+    }
+
+    .learning-practice[open] > summary .icon {
+      transform: rotate(180deg);
     }
 
     .learning-text {
-      line-height: 1.65;
+      line-height: 1.6;
       overflow-wrap: anywhere;
     }
 
-    .learning-facts {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 2px 16px;
-      margin-top: 4px;
-      font-size: var(--fs-12);
-      color: var(--text-3);
-      font-variant-numeric: tabular-nums;
+    /* 收着时最多两行，点开看全文 */
+    .learning-practice:not([open]) .learning-text {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
     }
 
-    .learning-facts .is-taught {
+    .learning-taught {
+      display: inline-block;
+      margin-right: 8px;
+      padding: 1px 6px;
+      border: 1px solid var(--accent-line);
+      border-radius: var(--r-xs);
+      font-size: var(--fs-11);
+      white-space: nowrap;
       color: var(--accent);
     }
 
+    .learning-measure {
+      display: grid;
+      gap: 5px;
+      font-size: var(--fs-13);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .learning-measure.is-none {
+      color: var(--text-3);
+    }
+
+    .learning-measure small {
+      margin-left: 6px;
+      font-size: var(--fs-12);
+      color: var(--text-3);
+    }
+
+    .learning-date {
+      font-size: var(--fs-12);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      color: var(--text-3);
+    }
+
+    .learning-more {
+      display: block;
+      width: calc(100% + 2 * var(--panel-pad));
+      min-height: 42px;
+      margin: 0 calc(-1 * var(--panel-pad));
+      border: 0;
+      border-top: 1px solid var(--line);
+      background: none;
+      font-size: var(--fs-13);
+      color: var(--accent);
+      cursor: pointer;
+    }
+
+    .learning-more:hover {
+      background: var(--strip);
+    }
+
+    /* 一条做法的经过：左边一根线，一个点是一次变化 */
     .learning-changes {
-      max-height: 320px;
-      margin: 0 0 14px;
-      padding: 4px 14px;
+      max-height: 360px;
+      margin: 4px 0 16px;
+      padding: 0 0 0 4px;
       overflow-y: auto;
-      border: 1px solid var(--line);
-      border-radius: var(--r-s);
-      background: var(--field);
       font-size: var(--fs-13);
       list-style: none;
     }
 
     .learning-changes li {
-      padding: 8px 0;
+      position: relative;
+      padding: 6px 0 6px 20px;
     }
 
-    .learning-changes li + li {
-      border-top: 1px solid var(--line);
+    .learning-changes li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 12px;
+      z-index: 1;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--usage-color, var(--line-strong));
+    }
+
+    .learning-changes li:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      left: 3px;
+      top: 16px;
+      bottom: -12px;
+      width: 1px;
+      background: var(--line-2);
+    }
+
+    .learning-changes .learning-date {
+      margin-left: 10px;
     }
 
     .learning-changes p {
+      margin-top: 2px;
+      line-height: 1.6;
       color: var(--text-2);
       overflow-wrap: anywhere;
-    }
-
-    .learning-date {
-      margin-right: 12px;
-      color: var(--text-3);
-      font-variant-numeric: tabular-nums;
     }
 
     @media (max-width: 899px) {
@@ -3507,6 +3803,38 @@
     @media (max-width: 639px) {
       .learning-tools .usage-range {
         flex: 1 1 100%;
+      }
+
+      /* 放不下几列：数字排到正文下面，各带自己的名字 */
+      .learning-columns {
+        display: none;
+      }
+
+      .learning-practice > summary {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 16px;
+        gap: 8px 16px;
+        align-items: start;
+        padding-top: 12px;
+        padding-bottom: 12px;
+      }
+
+      .learning-practice > summary > .learning-text {
+        grid-column: 1 / 3;
+      }
+
+      .learning-practice > summary > .icon {
+        grid-column: 3;
+        grid-row: 1;
+      }
+
+      .learning-practice > summary > .learning-date {
+        display: none;
+      }
+
+      .learning-measure::before {
+        content: attr(data-name);
+        font-size: var(--fs-12);
+        color: var(--text-3);
       }
     }
 
@@ -3547,7 +3875,7 @@
       scroll-margin-top: calc(var(--header-h) + 16px);
       border-radius: var(--r-m);
       border-color: var(--danger-line);
-      background: linear-gradient(rgba(255, 144, 153, .09), rgba(255, 144, 153, .09)), rgba(22, 27, 24, .94);
+      background: linear-gradient(rgba(var(--danger-rgb), .09), rgba(var(--danger-rgb), .09)), var(--banner-base);
       box-shadow: inset 3px 0 0 var(--danger);
       animation: rise-in 240ms var(--ease);
     }
@@ -3563,7 +3891,7 @@
       justify-content: space-between;
       gap: var(--sp-4);
       padding: 7px 0;
-      border-top: 1px solid rgba(255, 144, 153, .14);
+      border-top: 1px solid rgba(var(--danger-rgb), .14);
     }
 
     .banner-list li .btn-link {
@@ -3573,7 +3901,7 @@
     .banner-list code {
       padding: 0 4px;
       border-radius: var(--r-xs);
-      background: rgba(6, 10, 8, .45);
+      background: var(--code-bg);
     }
 
     .note {
@@ -3644,7 +3972,7 @@
 
     .savebar-status.is-dirty::before {
       background: var(--accent);
-      box-shadow: 0 0 0 3px rgba(78, 217, 160, .18);
+      box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .18);
     }
 
     .savebar .btn {
@@ -3695,7 +4023,7 @@
     .toast {
       border-color: var(--line-3);
       border-radius: var(--r-m);
-      background: #1d2622;
+      background: var(--pop);
       animation: toast-in 220ms var(--ease);
     }
 
@@ -3716,12 +4044,12 @@
     dialog {
       border-color: var(--line-3);
       border-radius: var(--r-l);
-      background: #1a2320;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(78, 217, 160, .35);
+      background: var(--dialog-bg);
+      box-shadow: var(--dialog-shadow);
     }
 
     dialog::backdrop {
-      background: rgba(6, 9, 8, .78);
+      background: var(--dialog-scrim);
     }
 
     dialog[open] {
@@ -4039,6 +4367,39 @@
       }
     }
 
+
+    /* ---------- 换配色时的转场：新的一层以边缘渐隐的六边形展开，见 switchTheme ---------- */
+    ::view-transition-old(root),
+    ::view-transition-new(root),
+    ::view-transition-new(theme-edge) {
+      animation: none;
+      mix-blend-mode: normal;
+    }
+
+    /* 新的一层要一露面就是新颜色，控件自己的渐变先停掉 */
+    .theme-switching *,
+    .theme-switching *::before,
+    .theme-switching *::after {
+      transition: none !important;
+    }
+
+    .theme-switching::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      view-transition-name: theme-edge;
+    }
+
+    /* 颜色只给转场那一层，页面上的占位是透明的 */
+    ::view-transition-new(theme-edge) {
+      background: var(--reveal);
+    }
+
+    /* 展开途中照样能点 */
+    ::view-transition {
+      pointer-events: none;
+    }
   </style>
 </head>
 
@@ -4059,6 +4420,8 @@
     <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" /><circle cx="8" cy="8" r="2" /></symbol>
     <symbol id="i-eye-off" viewBox="0 0 16 16"><path d="M2 2l12 12" /><path d="M6.6 3.7A6.9 6.9 0 0 1 8 3.5c4 0 6.5 4.5 6.5 4.5a11 11 0 0 1-1.9 2.4" /><path d="M4.1 5.1A11 11 0 0 0 1.5 8s2.5 4.5 6.5 4.5a6.6 6.6 0 0 0 3-.7" /><path d="M6.6 6.6a2 2 0 0 0 2.8 2.8" /></symbol>
     <symbol id="i-logout" viewBox="0 0 16 16"><path d="M6 2.5H3.5v11H6" /><path d="M10.5 5l3 3-3 3" /><path d="M13.5 8h-7" /></symbol>
+    <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" /></symbol>
+    <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1Z" /></symbol>
     <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" /></symbol>
   </svg>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -4073,6 +4436,10 @@
         </span>
       </div>
       <div class="topbar-actions">
+        <button id="themeToggle" class="btn btn-secondary" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-sun" /></svg>
+          <span class="btn-text"></span>
+        </button>
         <button id="logout" class="btn btn-secondary" type="button" aria-label="清除本地令牌">
           <svg class="icon" aria-hidden="true"><use href="#i-logout" /></svg>
           <span class="btn-text">清除本地令牌</span>
@@ -4159,7 +4526,7 @@
           <header class="page-head">
             <div class="page-head-main">
               <div class="page-meta">概况 / 只读</div>
-              <h1 class="page-title" tabindex="-1">缓存命中率</h1>
+              <h1 class="page-title" tabindex="-1">用量</h1>
             </div>
             <div class="page-head-actions">
               <div id="usageRange" class="usage-range" role="group" aria-label="统计时段">
@@ -5010,7 +5377,7 @@
     /* ---------- 主配置：侧边导航 + 面板 ---------- */
 
     // 导航分组：组名 + 一行说明这组怎么保存
-    function navGroup(id, title, sub) {
+    function navGroup(id, title) {
       const group = document.createElement("div");
       group.className = "nav-group";
       group.setAttribute("role", "group");
@@ -5019,10 +5386,7 @@
       heading.className = "nav-group-title";
       heading.id = "nav-group-" + id;
       heading.textContent = title;
-      const note = document.createElement("div");
-      note.className = "nav-group-sub";
-      note.textContent = sub;
-      group.append(heading, note);
+      group.appendChild(heading);
       return group;
     }
 
@@ -5059,12 +5423,6 @@
       code.className = "nav-code";
       code.setAttribute("aria-hidden", "true");
       item.append(code, text);
-      if (options.tag) {
-        const tag = document.createElement("span");
-        tag.className = "nav-tag";
-        tag.textContent = options.tag;
-        item.appendChild(tag);
-      }
       const marks = document.createElement("span");
       marks.className = "nav-marks";
       item.appendChild(marks);
@@ -5075,14 +5433,38 @@
       return item;
     }
 
-    // 模块编号：概况 S、配置文件 M、人格 P、模型注册表 R，各组从 01 起按导航顺序编号；
-    // 同一个编号出现在导航、页头与窄屏的分区条上（纯装饰，aria-hidden / CSS 生成内容）
-    const NAV_CODE_PREFIX = { overview: "S", config: "M", persona: "P", registry: "R" };
+    // 左侧怎么分组：按要管的是什么，不按保存到哪里（保存在哪写在各页的页头）。
+    // code 是模块编号的字头，各组从 01 起编号；同一个编号出现在导航、页头与窄屏的分区条上（纯装饰）
+    const NAV_GROUPS = [
+      { id: "overview", title: "概况", code: "S", keys: [BOTINFO_KEY, USAGE_KEY, LEARNING_KEY] },
+      { id: "persona", title: "角色", code: "P", keys: ["bot", PERSONA_KEY, "memory", "voice"] },
+      { id: "chat", title: "聊天", code: "C", keys: ["features", PERCEPTION_KEY, "chat"] },
+      { id: "models", title: "模型", code: "M", keys: [MODELS_KEY, "models"] },
+      { id: "web", title: "联网", code: "W", keys: ["web_search", "web_fetch"] },
+      { id: "system", title: "系统", code: "R", keys: ["communication", "network", "storage", "alerts", "webui"] }
+    ];
+
+    // items：键 → 导航项。没登记到哪一组的（以后新加的配置节）放在最后一组末尾
+    function groupedNav(items) {
+      const rest = new Map(items);
+      const groups = NAV_GROUPS.map((each) => {
+        const group = navGroup(each.id, each.title);
+        for (const key of each.keys) {
+          if (!rest.has(key)) continue;
+          group.appendChild(rest.get(key));
+          rest.delete(key);
+        }
+        return group;
+      });
+      groups[groups.length - 1].append(...rest.values());
+      return groups.filter((group) => group.querySelector(".nav-item") !== null);
+    }
+
     function stampCodes() {
       for (const group of document.querySelectorAll("#sideNav .nav-group")) {
         const id = (group.getAttribute("aria-labelledby") || "").replace("nav-group-", "");
         group.querySelectorAll(".nav-item").forEach((item, index) => {
-          const code = (NAV_CODE_PREFIX[id] || "X") + String(index + 1).padStart(2, "0");
+          const code = NAV_GROUPS.find((each) => each.id === id).code + String(index + 1).padStart(2, "0");
           const span = item.querySelector(".nav-code");
           if (span) span.textContent = code;
           item.dataset.code = code;
@@ -5091,10 +5473,6 @@
           if (meta) meta.dataset.code = code;
         });
       }
-    }
-
-    function perceptionNavItem() {
-      return navItem({ key: PERCEPTION_KEY, label: "群聊设置", tag: "即时写入" });
     }
 
     // 键名路径：每个点号后放一个 <wbr>，窄列里优先在点号处折行，不把单词拆开
@@ -5199,7 +5577,7 @@
       $("learningView").hidden = key !== LEARNING_KEY;
       $("personaView").hidden = key !== PERSONA_KEY;
       hideUsageTip();
-      // 基础信息、缓存命中率与学习只读、群聊设置即时写入：这几页没有保存栏；配置还没读到时配置页也没有可保存的内容
+      // 基础信息、用量与学习只读、群聊设置即时写入：这几页没有保存栏；配置还没读到时配置页也没有可保存的内容
       $("saveBar").hidden = key === PERCEPTION_KEY || key === BOTINFO_KEY || key === USAGE_KEY || key === LEARNING_KEY ||
         (!savesOnItsOwn(key) && !configRendered());
       if (!saving) setButtonText($("save"), saveButtonText());
@@ -5890,7 +6268,7 @@
       applyBotInfoToNav(data);
     }
 
-    // ---------- 缓存命中率：数字怎么写 ----------
+    // ---------- 用量：数字怎么写 ----------
 
     // 私聊、群聊各算哪些用途由服务端定，页面只加、只除。input_tokens 是输入总量，含命中的部分
     const USAGE_KINDS = [{ key: "private", name: "私聊" }, { key: "group", name: "群聊" }];
@@ -5931,7 +6309,7 @@
       return node;
     }
 
-    // ---------- 缓存命中率：环 ----------
+    // ---------- 用量：环 ----------
 
     // 坐标按 100×100 的画布算，实际大小由样式定
     const USAGE_RING = { radius: 44, gap: 1.4, minLength: 0.5 };
@@ -6141,6 +6519,16 @@
       });
     }
 
+    // 接口只给输入，不给输出，所以写“输入合计”，不写“总用量”
+    function usageTotalEntry(usage) {
+      const name = document.createElement("dt");
+      name.className = "usage-total";
+      name.textContent = "输入合计";
+      const amount = document.createElement("dd");
+      amount.textContent = tokensText(usage.input_tokens);
+      return [name, amount];
+    }
+
     function fillUsageTip(tip, row) {
       const date = document.createElement("dt");
       date.textContent = monthDayText(row.date);
@@ -6180,7 +6568,7 @@
       });
     }
 
-    // ---------- 缓存命中率：两张卡片 ----------
+    // ---------- 用量：两张卡片 ----------
 
     // 环下面是每天的柱；只看一天时没有柱，整段都没有对话时写一句话
     function usageDetail(kind, rows, range) {
@@ -6216,7 +6604,7 @@
         const rows = data.days.map((day) => Object.assign({ date: day.date }, day[kind.key]));
         const total = sumUsage(rows);
         ring.show(total);
-        amounts.replaceChildren(...usagePartEntries(USAGE_PARTS, total));
+        amounts.replaceChildren(...usageTotalEntry(total), ...usagePartEntries(USAGE_PARTS, total));
         detail.replaceChildren(...usageDetail(kind, rows, data.first_date + " 至 " + data.last_date));
       };
       return { node: card, show: show };
@@ -6236,7 +6624,7 @@
       loadUsage();
     }
 
-    // “缓存命中率”页：数据来自 GET /api/usage，每天私聊、群聊各自的输入与命中
+    // “用量”页：数据来自 GET /api/usage，每天私聊、群聊各自的输入与命中
     async function loadUsage() {
       const body = $("usageBody");
       const days = usageDays;
@@ -6293,25 +6681,6 @@
 
     const LEARNING_PLOT = { parts: LEARNING_PARTS, minStep: 1, fillTip: fillLearningTip };
 
-    // 一组按钮选一个；options 是 [值, 文字] 的列表
-    function choiceButtons(label, options, selected, choose) {
-      const group = document.createElement("div");
-      group.className = "usage-range";
-      group.setAttribute("role", "group");
-      group.setAttribute("aria-label", label);
-      for (const [value, text] of options) {
-        const button = textNode("button", "", text);
-        button.type = "button";
-        button.setAttribute("aria-pressed", value === selected ? "true" : "false");
-        button.addEventListener("click", () => {
-          for (const each of group.children) each.setAttribute("aria-pressed", each === button ? "true" : "false");
-          choose(value);
-        });
-        group.appendChild(button);
-      }
-      return group;
-    }
-
     function learningCard(title, ...content) {
       const section = document.createElement("div");
       section.className = "section";
@@ -6322,13 +6691,25 @@
       return card;
     }
 
-    function learningFigure(name, value, note) {
+    function learningBar(share) {
+      const bar = document.createElement("span");
+      bar.className = "learning-bar";
+      bar.setAttribute("aria-hidden", "true");
+      const filled = document.createElement("i");
+      filled.style.width = (share * 100).toFixed(1) + "%";
+      bar.appendChild(filled);
+      return bar;
+    }
+
+    // share 给了才画横条；value 为空时写“还没有”
+    function learningFigure({ name, value, unit, share, note }) {
       const figure = document.createElement("div");
       figure.className = "learning-figure";
-      const isNumber = /^\d/.test(value);
-      figure.append(textNode("dt", "", name),
-        textNode("dd", "learning-value" + (isNumber ? "" : " is-words"), value),
-        textNode("dd", "learning-note", note));
+      const number = textNode("dd", "learning-value" + (value === null ? " is-empty" : ""), value === null ? "还没有" : value);
+      if (value !== null) number.appendChild(textNode("span", "", unit));
+      const detail = textNode("dd", "learning-note", note);
+      if (share !== undefined) detail.prepend(learningBar(share));
+      figure.append(textNode("dt", "", name), number, detail);
       return figure;
     }
 
@@ -6339,14 +6720,15 @@
       const figures = document.createElement("dl");
       figures.className = "learning-figures";
       figures.append(
-        learningFigure("在用的做法", inUse + " 条", "她说话时可能会用上的，包括部署者教的。"),
-        learningFigure("最近 " + data.learned.days + " 天新学", data.learned.count + " 条", "她自己回想时总结出来的。"),
-        learningFigure("最近 " + data.checks.days + " 天的成立率",
-          checked === 0 ? "还没有检验" : Math.round(held / checked * 100) + "%",
-          (checked === 0 ? "" : "成立 " + held + " 次，不成立 " + failed + " 次。") +
-          "这是她自己事后的判断，看趋势，别当成绩。"),
-        learningFigure("最近 " + data.used.days + " 天用到", "用到 " + data.used.count + " / 在用 " + inUse,
-          "说话前带上了、话也确实发出去了的。"));
+        learningFigure({ name: "在用的做法", value: inUse, unit: "条", note: "包括部署者教的" }),
+        learningFigure({ name: "最近 " + data.learned.days + " 天新学", value: data.learned.count, unit: "条",
+          note: "她回想时自己总结的" }),
+        learningFigure({ name: "最近 " + data.used.days + " 天用到", value: data.used.count, unit: "/ " + inUse + " 条",
+          share: inUse === 0 ? 0 : data.used.count / inUse, note: "带上了，话也发出去了" }),
+        learningFigure(checked === 0
+          ? { name: "最近 " + data.checks.days + " 天成立率", value: null, note: "用过之后她才会检验" }
+          : { name: "最近 " + data.checks.days + " 天成立率", value: Math.round(held / checked * 100), unit: "%",
+            share: held / checked, note: "她自己判断，" + held + "/" + checked + " 次" }));
       const card = document.createElement("div");
       card.className = "card";
       card.appendChild(figures);
@@ -6371,10 +6753,9 @@
       const tools = document.createElement("div");
       tools.className = "learning-tools";
       tools.append(learningLegend(data.days),
-        choiceButtons("统计时段", [[7, "7 天"], [30, "30 天"], [90, "90 天"]], learningDays, (days) => {
-          learningDays = days;
-          loadLearning();
-        }));
+        pressButtons("usage-range", "统计时段", [7, 30, 90], learningDays,
+          (button, days) => { button.textContent = days + " 天"; },
+          (days) => { learningDays = days; loadLearning(); }));
       const isQuiet = data.days.every((day) => partsTotal(LEARNING_PARTS, day) === 0);
       const range = data.first_date + " 至 " + data.last_date;
       return learningCard("每天的变化", tools, isQuiet
@@ -6382,36 +6763,77 @@
         : usagePlot(LEARNING_PLOT, data.days, range + "，每天新学、改写、放下的做法各几条"));
     }
 
+    function checksOf(practice) {
+      return practice.held + practice.failed;
+    }
+
     // 没检验过的排在最后；一样高的，检验得多的在前
     function byHeldShare(a, b) {
-      const shareOf = (practice) => practice.held + practice.failed === 0 ? -1
-        : practice.held / (practice.held + practice.failed);
-      return shareOf(b) - shareOf(a) || (b.held + b.failed) - (a.held + a.failed) || b.id - a.id;
+      const shareOf = (practice) => checksOf(practice) === 0 ? -1 : practice.held / checksOf(practice);
+      return shareOf(b) - shareOf(a) || checksOf(b) - checksOf(a) || b.id - a.id;
     }
 
     // 编号越大学得越晚
     const LEARNING_ORDERS = {
-      used: (a, b) => b.used - a.used || b.id - a.id,
-      newest: (a, b) => b.id - a.id,
-      held: byHeldShare
+      used: { name: "用得多", compare: (a, b) => b.used - a.used || b.id - a.id },
+      newest: { name: "最新", compare: (a, b) => b.id - a.id },
+      held: { name: "成立率", compare: byHeldShare }
     };
+    const LEARNING_FILTERS = {
+      all: { name: "全部", accepts: () => true },
+      used: { name: "用到的", accepts: (practice) => practice.used > 0 },
+      unused: { name: "没用上的", accepts: (practice) => practice.used === 0 },
+      taught: { name: "部署者教的", accepts: (practice) => practice.taught }
+    };
+    const LEARNING_PAGE = 12; // 先列这么多，其余点一下再展开
     let learningOrder = "used";
+    let learningFilter = "all";
 
-    // 账本里记的“谁/做了什么”换成平常的话；认不出的写“有变化”
+    // 账本里记的“谁/做了什么”换成平常的话；mark 是点的颜色，和上面的图一致；认不出的写“有变化”
     const LEARNING_CHANGES = {
-      "reflection/add": "她自己学到", "reflection/modify": "她改写了", "reflection/retire": "她放下了",
-      "reflection/withdraw": "她放下了", "reflection/confirm": "用过之后，她觉得成立",
-      "reflection/contradict": "用过之后，她觉得不成立", "reflection/strengthen": "她觉得更有把握了（早期记录）",
-      "reflection/weaken": "她觉得没那么有把握了（早期记录）", "decay/fade": "很久没用，淡掉了（早期记录）",
-      "teaching/add": "部署者教的", "teaching/modify": "部署者改写了", "teaching/strengthen": "部署者又教了一遍",
-      "teaching/withdraw": "部署者撤回了", "consolidation/merge": "整理时由几条合成",
-      "consolidation/retire": "整理时收起来了", "rollback/rollback": "退回到之前的样子"
+      "reflection/add": { name: "她自己学到", mark: "is-added" },
+      "reflection/modify": { name: "她改写了", mark: "is-rewritten" },
+      "reflection/retire": { name: "她放下了", mark: "is-dropped" },
+      "reflection/withdraw": { name: "她放下了", mark: "is-dropped" },
+      "reflection/confirm": { name: "用过之后，她觉得成立" },
+      "reflection/contradict": { name: "用过之后，她觉得不成立" },
+      "reflection/strengthen": { name: "她觉得更有把握了（早期记录）" },
+      "reflection/weaken": { name: "她觉得没那么有把握了（早期记录）" },
+      "decay/fade": { name: "很久没用，淡掉了（早期记录）" },
+      "teaching/add": { name: "部署者教的", mark: "is-added" },
+      "teaching/modify": { name: "部署者改写了", mark: "is-rewritten" },
+      "teaching/strengthen": { name: "部署者又教了一遍" },
+      "teaching/withdraw": { name: "部署者撤回了", mark: "is-dropped" },
+      "consolidation/merge": { name: "整理时由几条合成", mark: "is-added" },
+      "consolidation/retire": { name: "整理时收起来了", mark: "is-dropped" },
+      "rollback/rollback": { name: "退回到之前的样子", mark: "is-rewritten" }
     };
 
-    function changeEntry(change) {
+    // 接连几次一样的变化（多半是检验）并成一行。changes 新的在前
+    function mergedChanges(changes) {
+      const merged = [];
+      for (const change of changes) {
+        const kind = change.origin + "/" + change.change;
+        const last = merged[merged.length - 1];
+        if (last && last.kind === kind && last.text === change.text) {
+          last.count++;
+          last.since = change.date;
+        } else {
+          merged.push({ kind: kind, text: change.text, count: 1, since: change.date, until: change.date });
+        }
+      }
+      return merged;
+    }
+
+    // 正文只在和上一次不同时写出来：检验不改正文，不用每行重复一遍
+    function changeEntry(change, index, all) {
       const entry = document.createElement("li");
-      entry.append(textNode("span", "learning-date", change.date),
-        LEARNING_CHANGES[change.origin + "/" + change.change] || "有变化", textNode("p", "", change.text));
+      const shown = LEARNING_CHANGES[change.kind] || { name: "有变化" };
+      if (shown.mark) entry.className = shown.mark;
+      const dates = change.since === change.until ? change.until : change.since + " 至 " + change.until;
+      entry.append(shown.name + (change.count > 1 ? "，" + change.count + " 次" : ""), textNode("span", "learning-date", dates));
+      const before = all[index + 1];
+      if (!before || before.text !== change.text) entry.appendChild(textNode("p", "", change.text));
       return entry;
     }
 
@@ -6425,7 +6847,7 @@
           list.className = "learning-changes";
           list.tabIndex = 0; // 长的历史在框里滚动，键盘也要够得着
           list.setAttribute("aria-label", "这条做法的每次变化");
-          list.append(...(await response.json()).changes.map(changeEntry));
+          list.append(...mergedChanges((await response.json()).changes).map(changeEntry));
           holder.replaceChildren(list);
           return true;
         }
@@ -6437,17 +6859,34 @@
       return false;
     }
 
-    function practiceEntry(practice, usedDays) {
-      const facts = document.createElement("div");
-      facts.className = "learning-facts";
-      facts.append(
-        textNode("span", "", practice.held + practice.failed === 0 ? "还没有检验"
-          : "成立 " + practice.held + " 次，不成立 " + practice.failed + " 次"),
-        textNode("span", "", "最近 " + usedDays + " 天用过 " + practice.used + " 次"),
-        textNode("span", "", practice.learned_on + " 学的"));
-      if (practice.taught) facts.appendChild(textNode("span", "is-taught", "部署者教的"));
+    // 一列数字，下面一条横条；share 为 null 是还没有，只写字。name 只在窄屏显示，宽屏有表头
+    function practiceMeasure(name, text, share, detail) {
+      const measure = document.createElement("span");
+      measure.className = "learning-measure" + (share === null ? " is-none" : "");
+      measure.dataset.name = name;
+      const number = textNode("span", "", text);
+      if (detail) number.appendChild(textNode("small", "", detail));
+      measure.appendChild(number);
+      if (share !== null) measure.appendChild(learningBar(share));
+      return measure;
+    }
+
+    function practiceEntry(practice, mostUsed) {
+      const text = textNode("span", "learning-text", practice.text);
+      if (practice.taught) text.prepend(textNode("span", "learning-taught", "部署者教的"));
+      const checked = checksOf(practice);
+      const date = textNode("span", "learning-date", monthDayText(practice.learned_on));
+      date.title = practice.learned_on + " 学的";
+      const arrow = svgNode("svg", { class: "icon", "aria-hidden": "true" });
+      arrow.appendChild(svgNode("use", { href: "#i-chevron-down" }));
       const summary = document.createElement("summary");
-      summary.append(textNode("div", "learning-text", practice.text), facts);
+      summary.append(text,
+        practice.used === 0 ? practiceMeasure("用到", "没用上", null)
+          : practiceMeasure("用到", practice.used + " 次", practice.used / mostUsed),
+        checked === 0 ? practiceMeasure("成立率", "没检验过", null)
+          : practiceMeasure("成立率", Math.round(practice.held / checked * 100) + "%", practice.held / checked,
+            practice.held + "/" + checked),
+        date, arrow);
       const holder = document.createElement("div");
       const entry = document.createElement("details");
       entry.className = "learning-practice";
@@ -6459,24 +6898,74 @@
       return entry;
     }
 
+    // 一排按钮选一个，选中的那个 aria-pressed；fill(button, 值) 写按钮里的字
+    function pressButtons(className, label, values, selected, fill, choose) {
+      const group = document.createElement("div");
+      group.className = className;
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", label);
+      for (const value of values) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-pressed", value === selected ? "true" : "false");
+        fill(button, value);
+        button.addEventListener("click", () => {
+          for (const each of group.querySelectorAll("button")) each.setAttribute("aria-pressed", each === button ? "true" : "false");
+          choose(value);
+        });
+        group.appendChild(button);
+      }
+      return group;
+    }
+
+    function learningColumns(usedDays) {
+      const columns = document.createElement("div");
+      columns.className = "learning-columns";
+      columns.setAttribute("aria-hidden", "true"); // 每一行自己说得清，读屏不用再念表头
+      columns.append(...["做法", usedDays + " 天用到", "成立率", "学到"].map((name) => textNode("span", "", name)));
+      return columns;
+    }
+
     function learningList(data) {
+      const mostUsed = Math.max(1, ...data.practices.map((practice) => practice.used));
+      // 筛选、排序只挪动已有的条目，点开的不会收起来
+      const entries = data.practices.map((practice) => ({ practice, node: practiceEntry(practice, mostUsed) }));
+      const countOf = (filter) => data.practices.filter(LEARNING_FILTERS[filter].accepts).length;
+      const filters = Object.keys(LEARNING_FILTERS).filter((filter) => filter === "all" || countOf(filter) > 0);
+      if (!filters.includes(learningFilter)) learningFilter = "all";
+
       const list = document.createElement("div");
-      // 换排序只挪动已有的条目，点开的不会收起来
-      const entries = data.practices.map((practice) => ({ practice, node: practiceEntry(practice, data.used.days) }));
+      const more = textNode("button", "learning-more", "");
+      more.type = "button";
+      let expanded = false;
       const arrange = () => {
-        entries.sort((a, b) => LEARNING_ORDERS[learningOrder](a.practice, b.practice));
-        list.replaceChildren(...entries.map((entry) => entry.node));
+        const shown = entries.filter((entry) => LEARNING_FILTERS[learningFilter].accepts(entry.practice))
+          .sort((a, b) => LEARNING_ORDERS[learningOrder].compare(a.practice, b.practice));
+        const rest = expanded ? 0 : Math.max(0, shown.length - LEARNING_PAGE);
+        list.replaceChildren(...shown.slice(0, shown.length - rest).map((entry) => entry.node));
+        more.hidden = rest === 0;
+        more.textContent = "再看 " + rest + " 条";
       };
+      more.addEventListener("click", () => {
+        expanded = true;
+        const next = list.children.length;
+        arrange();
+        list.children[next].querySelector("summary").focus({ preventScroll: true });
+      });
       arrange();
+      if (entries.length === 0)
+        return learningCard("在用的做法", textNode("p", "usage-empty", "现在没有在用的做法。"));
+
+      const orders = pressButtons("learning-orders", "排序", Object.keys(LEARNING_ORDERS), learningOrder,
+        (button, order) => { button.textContent = LEARNING_ORDERS[order].name; },
+        (order) => { learningOrder = order; arrange(); });
+      orders.prepend("排序");
       const tools = document.createElement("div");
       tools.className = "learning-tools";
-      tools.append(textNode("span", "learning-note", "点开一条，看它每次是怎么变的。"),
-        choiceButtons("排序", [["used", "最近用得多"], ["newest", "最新"], ["held", "成立率"]], learningOrder, (order) => {
-          learningOrder = order;
-          arrange();
-        }));
-      return learningCard("在用的做法", tools,
-        entries.length ? list : textNode("p", "usage-empty", "现在没有在用的做法。"));
+      tools.append(pressButtons("learning-filters", "筛选", filters, learningFilter,
+        (button, filter) => button.append(LEARNING_FILTERS[filter].name, textNode("span", "", countOf(filter))),
+        (filter) => { learningFilter = filter; expanded = false; arrange(); }), orders);
+      return learningCard("在用的做法", tools, learningColumns(data.used.days), list, more);
     }
 
     async function loadLearning() {
@@ -6784,17 +7273,17 @@
         await refreshConfigEffects();
         const nav = $("sideNav");
         nav.textContent = "";
-        const overview = navGroup("overview", "概况", "只读");
-        overview.appendChild(navItem({ key: BOTINFO_KEY, label: "基础信息", sub: "正在读取……", status: true }));
-        overview.appendChild(navItem({ key: USAGE_KEY, label: "缓存命中率" }));
-        overview.appendChild(navItem({ key: LEARNING_KEY, label: "学习" }));
-        const configGroup = navGroup("config", "配置文件", "保存配置后写入 .config.json");
+        const navItems = new Map();
+        const addNavItem = (options) => navItems.set(options.key, navItem(options));
+        addNavItem({ key: BOTINFO_KEY, label: "基础信息", sub: "正在读取……", status: true });
+        addNavItem({ key: USAGE_KEY, label: "用量" });
+        addNavItem({ key: LEARNING_KEY, label: "学习" });
+        addNavItem({ key: PERSONA_KEY, label: "默认人格" });
+        addNavItem({ key: PERCEPTION_KEY, label: "群聊设置" });
+        addNavItem({ key: MODELS_KEY, label: "模型供应商" });
         const panes = $("panes");
         panes.textContent = "";
         let firstKey = "";
-        // 群聊设置的位置是此前定下的：排在前 3 个配置分区（机器人身份 / 功能开关 / 消息处理）之后，
-        // 配置分区不足 3 个时排在末尾（原实现把置顶的基础信息也计入，数到 4，位置相同）
-        let perceptionNavInserted = false;
         // schema_version 不是可编辑项：不生成分区，只在导航底部展示原值，
         // 保存时由 collectConfig 写回（改版本号请直接编辑 .config.json）
         loadedSchemaVersion = typeof document_.schema_version === "number"
@@ -6811,7 +7300,7 @@
           // 策略类配置节：不渲染，原样暂存待保存时带回（PASSTHROUGH_SECTIONS）
           if (PASSTHROUGH_SECTIONS.has(key)) { passthroughSections[key] = value; continue; }
           if (!firstKey) firstKey = key;
-          configGroup.appendChild(navItem({ key: key, label: label(key, true) }));
+          addNavItem({ key: key, label: label(key, true) });
           const pane = document.createElement("section");
           pane.className = "pane";
           pane.dataset.key = key;
@@ -6848,20 +7337,11 @@
           updateEffectSummary(pane);
           panes.appendChild(pane);
           if (key === "bot" && isPlainObject(value)) {
-            configGroup.appendChild(navItem({ key: "features", label: SECTION_LABELS.features }));
+            addNavItem({ key: "features", label: SECTION_LABELS.features });
             panes.appendChild(featureTogglesPane(value));
           }
-          if (!perceptionNavInserted && configGroup.querySelectorAll(".nav-item").length >= 3) {
-            configGroup.appendChild(perceptionNavItem());
-            perceptionNavInserted = true;
-          }
         }
-        if (!perceptionNavInserted) configGroup.appendChild(perceptionNavItem());
-        const registryGroup = navGroup("registry", "模型注册表", "单独保存");
-        registryGroup.appendChild(navItem({ key: MODELS_KEY, label: "模型供应商" }));
-        const personaGroup = navGroup("persona", "人格", "单独保存");
-        personaGroup.appendChild(navItem({ key: PERSONA_KEY, label: "默认人格" }));
-        nav.append(overview, configGroup, personaGroup, registryGroup);
+        nav.append(...groupedNav(navItems));
         stampCodes();
         if (loadedSchemaVersion !== undefined) {
           const foot = document.createElement("p");
@@ -8354,6 +8834,102 @@
       memoryToken = "";
       showLogin();
     });
+    // 按钮写的是点下去会变成哪种
+    function showThemeToggle() {
+      const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      const name = next === "light" ? "白天模式" : "黑夜模式";
+      $("themeToggle").querySelector("use").setAttribute("href", next === "light" ? "#i-sun" : "#i-moon");
+      $("themeToggle").setAttribute("aria-label", "切换到" + name);
+      setButtonText($("themeToggle"), name);
+    }
+
+    // 转场用的两张蒙版：一张是边缘渐隐的六边形，一张只留渐隐的那一圈。
+    // 画成小图再放大，每一帧只缩放，不用重新算；渐隐的宽度跟着六边形一起变大
+    const REVEAL = { pixels: 256, solid: 0.86, glow: 0.24, duration: 850 };
+
+    function revealMask(opacityAt) {
+      const side = REVEAL.pixels;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = side;
+      const context = canvas.getContext("2d");
+      const image = context.createImageData(side, side);
+      const slant = Math.cos(Math.PI / 6);
+      for (let row = 0; row < side; row++)
+        for (let column = 0; column < side; column++) {
+          const x = Math.abs((column + 0.5) / side * 2 - 1);
+          const y = Math.abs((row + 0.5) / side * 2 - 1);
+          // 尖角朝上的六边形：中心是 0，边上是 1
+          const distance = Math.max(x, x / 2 + y * slant) / slant;
+          const fade = Math.min(1, Math.max(0, (1 - distance) / (1 - REVEAL.solid)));
+          image.data[(row * side + column) * 4 + 3] = 255 * opacityAt(fade * fade * (3 - 2 * fade));
+        }
+      context.putImageData(image, 0, 0);
+      return "url(" + canvas.toDataURL() + ")";
+    }
+
+    let revealMasks = null; // 第一次切换时才画
+
+    // 新配色从切换按钮处以六边形展开；边上新旧两套半透明地融在一起，带一点强调色
+    function revealTheme() {
+      revealMasks = revealMasks || {
+        root: revealMask((shown) => shown),
+        "theme-edge": revealMask((shown) => 4 * shown * (1 - shown) * REVEAL.glow)
+      };
+      const button = $("themeToggle").getBoundingClientRect();
+      const x = button.left + button.width / 2;
+      const y = button.top + button.height / 2;
+      const farthest = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+      // 不渐隐的那部分的内切圆要盖到最远的角
+      const side = 2 * farthest / (Math.cos(Math.PI / 6) * REVEAL.solid);
+      return Object.entries(revealMasks).map(([layer, mask]) => {
+        const frame = (size) => ({ maskImage: mask, maskRepeat: "no-repeat", maskSize: size + "px " + size + "px",
+          maskPosition: (x - size / 2) + "px " + (y - size / 2) + "px" });
+        return document.documentElement.animate([frame(0), frame(side)],
+          { duration: REVEAL.duration, easing: "cubic-bezier(.5, 0, .3, 1)", fill: "both",
+            pseudoElement: "::view-transition-new(" + layer + ")" });
+      });
+    }
+
+    let themeTransition = null;
+
+    // 浏览器不支持转场，或系统设了“减少动态效果”时直接换
+    function switchTheme(theme) {
+      const change = () => {
+        showTheme(theme);
+        showThemeToggle();
+      };
+      if (!document.startViewTransition || !CSS.supports("mask-size", "1px") || prefersReducedMotion()) {
+        change();
+        return;
+      }
+      const root = document.documentElement;
+      const transition = document.startViewTransition(() => {
+        root.classList.add("theme-switching");
+        change();
+      });
+      let reveal = [];
+      // 连着点时前一次转场会被跳过，ready 因此落空：配色已经换好，不用处理
+      transition.ready.then(() => { reveal = revealTheme(); }, () => {});
+      transition.finished.finally(() => {
+        for (const animation of reveal) animation.cancel(); // 播完会停在最后一帧，不收掉会带进下一次
+        if (transition === themeTransition) root.classList.remove("theme-switching");
+      });
+      themeTransition = transition;
+    }
+
+    $("themeToggle").addEventListener("click", () => {
+      const theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      // 选的和系统一样就不记：以后接着跟随系统
+      try {
+        if (theme === systemTheme()) localStorage.removeItem(THEME_STORAGE);
+        else localStorage.setItem(THEME_STORAGE, theme);
+      } catch (error) { /* 记不住就只管这一次 */ }
+      switchTheme(theme);
+    });
+    systemLight.addEventListener("change", () => {
+      if (!chosenTheme()) switchTheme(systemTheme());
+    });
+    showThemeToggle();
     $("navToggle").addEventListener("click", () => setNavOpen(!navIsOpen(), false));
     // 编辑即重算：清掉该字段的错误，防抖后重新比较未保存改动
     function onEdit(event) {
