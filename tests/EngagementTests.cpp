@@ -4087,6 +4087,183 @@ TEST(EngagementKnowledgeTest, JudgeSeesKnowledgeBeforeMaterialAndRecordsIds)
     EXPECT_FALSE(recalled.contains("tools")) << "这一轮没调召回工具";
 }
 
+// ---- 一轮写进库的两行（#53）：每条分支逐字段写死 ----
+namespace
+{
+// 这一轮写下的决定与执行，随机编号除外。判定器的状态里有耗时与钟点，只留触发类型与认识编号
+std::string writtenRows(const affect::DecisionStore &store, std::int64_t now)
+{
+    const std::vector<affect::DecisionRecord> decisions = store.recentDecisions(10);
+    if (decisions.size() != 1U)
+        return std::to_string(decisions.size()) + " 条决定";
+    const affect::DecisionRecord &decision = decisions.front();
+    const std::vector<affect::ExecutionRecord> executions = store.executionsFor(decision.decisionId);
+    if (executions.size() != 1U)
+        return std::to_string(executions.size()) + " 条执行";
+    const affect::ExecutionRecord &execution = executions.front();
+    EXPECT_EQ(decision.createdAt, now);
+    EXPECT_EQ(execution.createdAt, now);
+    const nlohmann::json state = nlohmann::json::parse(decision.stateJson);
+    return decision.source + "|" + std::to_string(decision.groupId) + "|" + std::to_string(decision.userId) + "|" +
+           decision.triggerMessageId + "|" + decision.plan.action + "|" + decision.policyVersion + "|" +
+           decision.planVersion + "|" + decision.fallbackReason + "|" +
+           (state.empty() ? "{}" : state.value("trigger_kind", "") + state["knowledge_ids"].dump()) + "\n" +
+           execution.status + "|" + execution.actualText + "|" + execution.outboundMessageId + "|" +
+           execution.deviationReason + "|" + execution.recallJson;
+}
+
+// 接好记录器、判定器与账本的一个群
+struct RecordedHarness
+{
+    Harness harness;
+    affect::DecisionStore store{harness.directory.path() + "/affect.db"};
+    affect::DecisionRecorder recorder{store, harness.affect, [this] { return harness.now; }};
+    affect::KnowledgeLedger ledger{harness.directory.path() + "/affect.db", [this] { return harness.now; }};
+    std::string judgeOutput;
+    affect::JudgePolicy judge{[this](const std::string &, const std::string &) { return judgeOutput; },
+                              "judge-model"};
+
+    // plan 为空 = 没有策略
+    explicit RecordedHarness(const std::string &plan, bool enforce = false) : judgeOutput(plan)
+    {
+        seedLedger(ledger, harness.directory.path() + "/affect.db");
+        enableAffect(harness);
+        harness.setEnforce(enforce);
+        harness.service->setDecisionRecorder(&recorder);
+        harness.service->setKnowledgeLedger(&ledger);
+        if (!plan.empty())
+            harness.service->setPolicy(&judge);
+    }
+
+    std::string oneTurn(const std::vector<ChatResponse> &responses)
+    {
+        harness.service->onAtActivated(8823, "话题");
+        harness.feed(8823, "现场消息", harness.now);
+        harness.turnResponses = responses;
+        harness.service->runTurn(8823);
+        return writtenRows(store, harness.now);
+    }
+};
+
+const std::string kGiven = R"({"before":{"knowledge":[1,2,3]}})";
+
+std::string baselineRow(const std::string &action)
+{
+    return "engagement_turn|8823|0||" + action + "|baseline_v2.4.1|baseline_plan_v1||{}\n";
+}
+
+std::string judgeRow(const std::string &action, const std::string &fallback = {})
+{
+    return "engagement_turn|8823|0||" + action + "|judge_v2|judge_plan_v2|" + fallback + "|lull[1,2,3]\n";
+}
+
+const char *const kPlanToLeave =
+    R"({"schema_version":2,"action":"leave_topic","reply_to":null,"move":"","length":"short",)"
+    R"("occasion":"聊得差不多了","why":"测试","tool_policy":"none","allowed_tools":[]})";
+} // namespace
+
+// 没有策略时，实际做了什么就记什么
+TEST(EngagementWrittenRowsTest, WithoutAPolicyTheDecisionIsWhatSheDid)
+{
+    EXPECT_EQ(RecordedHarness("").oneTurn({sayResponse("接一句")}),
+              baselineRow("group_say") + "queued|接一句|||" + kGiven);
+    EXPECT_EQ(RecordedHarness("").oneTurn({passResponse()}), baselineRow("no_reply") + "skipped||||" + kGiven);
+    EXPECT_EQ(RecordedHarness("").oneTurn({leaveResponse("聊完了", "先撤了")}),
+              baselineRow("leave_topic") + "queued|先撤了|||" + kGiven);
+    EXPECT_EQ(RecordedHarness("").oneTurn({leaveResponse("聊完了")}),
+              baselineRow("leave_topic") + "skipped||||" + kGiven);
+    EXPECT_EQ(RecordedHarness("").oneTurn({sayResponse("  ")}), baselineRow("group_say") + "skipped||||" + kGiven);
+}
+
+// 影子期：决定那一行是计划，执行那一行是她实际做的，照没照做都只标 shadow
+TEST(EngagementWrittenRowsTest, ShadowPlanIsOnlyMarked)
+{
+    EXPECT_EQ(RecordedHarness(judgeReply("no_reply")).oneTurn({sayResponse("接一句")}),
+              judgeRow("no_reply") + "queued|接一句||shadow|" + kGiven);
+    EXPECT_EQ(RecordedHarness(judgeReply("no_reply")).oneTurn({passResponse()}),
+              judgeRow("no_reply") + "skipped|||shadow|" + kGiven);
+}
+
+// 计划生效：照做了什么都不标，没照做写实际做了什么，核对的偏差接在后面
+TEST(EngagementWrittenRowsTest, PlanInEffectMarksWhatDiffers)
+{
+    EXPECT_EQ(RecordedHarness(judgeReply("group_say"), true).oneTurn({sayResponse("接一句")}),
+              judgeRow("group_say") + "queued|接一句|||" + kGiven);
+    EXPECT_EQ(RecordedHarness(judgeReply("group_say"), true).oneTurn({passResponse()}),
+              judgeRow("group_say") + "skipped|||model_override:no_reply|" + kGiven);
+    EXPECT_EQ(RecordedHarness(planWithTools("inherit", "[]", "follow", "short"), true)
+                  .oneTurn({sayResponse(han(30)), sayResponse(han(40))}),
+              judgeRow("group_say") + "queued|" + han(40) + "||reply_check:length|" + kGiven);
+    EXPECT_EQ(RecordedHarness(kPlanToLeave, true).oneTurn({sayResponse(han(30)), sayResponse(han(40))}),
+              judgeRow("leave_topic") + "queued|" + han(40) + "||model_override:group_say;reply_check:length|" +
+                  kGiven);
+    EXPECT_EQ(RecordedHarness("不是 JSON", true).oneTurn({passResponse()}),
+              judgeRow("group_say", "judge_invalid:没有 JSON 对象") + "skipped|||model_override:no_reply|" + kGiven);
+}
+
+// 照计划不开口：没请求主模型，她什么也没拿到，材料里备好的条目不算
+TEST(EngagementWrittenRowsTest, PlannedSilenceWasGivenNothing)
+{
+    RecordedHarness recorded(judgeReply("no_reply"), true);
+    EXPECT_EQ(recorded.oneTurn({sayResponse("不该说")}), judgeRow("no_reply") + "skipped||||{}");
+    EXPECT_TRUE(recorded.harness.agentHistories.empty());
+}
+
+// 她自己翻出来的消息记在 tools 里
+TEST(EngagementWrittenRowsTest, WhatSheLookedUpIsRecorded)
+{
+    RecordedHarness recorded("");
+    Harness &harness = recorded.harness;
+    for (int index = 0; index < 32; ++index)
+        harness.feedRaw(8823, index == 0 ? "船新版本介绍" : "闲聊" + std::to_string(index), harness.now);
+    ChatResponse recall = sayResponse("");
+    recall.tool_calls = {{"rc-1", "recall_context", R"({"keywords":["船新"]})"}};
+    EXPECT_EQ(recorded.oneTurn({recall, sayResponse("是那个吗")}),
+              baselineRow("group_say") +
+                  R"(queued|是那个吗|||{"before":{"knowledge":[1,2,3]},"tools":{"group_messages":[1]}})");
+}
+
+// 没有出站口时话留在记录里，状态是没发
+TEST(EngagementWrittenRowsTest, WithoutASenderNothingIsQueued)
+{
+    Harness harness;
+    enableAffect(harness);
+    affect::DecisionStore store(harness.directory.path() + "/affect.db");
+    affect::DecisionRecorder recorder(store, harness.affect, [&harness] { return harness.now; });
+    EngagementService service(harness.identity, harness.store.get(), harness.affect, nullptr,
+                              [&harness] { return harness.now; });
+    service.setMainAgent([](const std::string &, const std::vector<ChatMessage> &, const std::vector<std::string> &,
+                            const std::string &) { return sayResponse("接一句"); });
+    service.setDecisionRecorder(&recorder);
+    service.onAtActivated(8823, "话题");
+    harness.feedRaw(8823, "现场消息", harness.now);
+    service.runTurn(8823);
+    EXPECT_EQ(writtenRows(store, harness.now), baselineRow("group_say") + "skipped|接一句|||{}");
+}
+
+// 记录的开关一轮开头定：想的时候才打开，这一轮不记；想的时候关掉，也不记。话都照发
+TEST(EngagementWrittenRowsTest, SwitchingRecordingMidTurnRecordsNothing)
+{
+    for (const bool startsOn : {false, true})
+    {
+        SCOPED_TRACE(startsOn ? "中途关掉" : "中途打开");
+        RecordedHarness recorded("");
+        Harness &harness = recorded.harness;
+        ASSERT_TRUE(recorded.store.open());
+        const auto switchTo = [&harness](bool on)
+        {
+            AffectOptions options = *harness.affect.get();
+            options.enabled = on;
+            harness.affect.set(options);
+        };
+        switchTo(startsOn);
+        harness.duringModelCall = [&switchTo, startsOn] { switchTo(!startsOn); };
+        EXPECT_EQ(recorded.oneTurn({sayResponse("接一句")}), "0 条决定");
+        EXPECT_EQ(harness.sender->texts, std::vector<std::string>{"接一句"});
+        EXPECT_FALSE(harness.sender->deliveries.front().correlation_id.empty());
+    }
+}
+
 // 计划 v2 生效：认识段在中性提问语与任务句之前；回复候选的发言者算在场，其余不在场的人不取
 TEST(EngagementKnowledgeTest, PlannedTurnPutsKnowledgeBeforeNeutralAsk)
 {
