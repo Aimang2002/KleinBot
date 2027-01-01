@@ -2,8 +2,6 @@
 #include "../utils/Utils.hpp"
 #include "../utils/TextSplit.h"
 #include "../utils/UniqueId.h"
-#include "../Asset/ImageAssetStore.h"
-#include "../Asset/ImagePlaceholder.h"
 #include "../Application/ReplyContextRouting.h"
 #include "../Perception/PerceptionChannel.h"
 #include "../Perception/GroupContextService.h"
@@ -24,9 +22,9 @@
 #include "../utils/StepGuard.h"
 #include "Message.h"
 #include "ConversationReach.h"
+#include "IncomingWords.h"
 #include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
-#include "../Application/InboundDescription.h"
 #include "../Port/RecallTrace.h"
 #include "../Port/ToolNames.h"
 #include <algorithm>
@@ -306,46 +304,11 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 
 	// 未命中命令 → LLM 对话 / 图像识别
 	const std::string triggerMessageId = messageIdOf(current_data);
-	std::string imagePlaceholder; // 没有图、或图没取到时为空
-	std::string inboundAssetId;
-	std::optional<ChatImageContent> currentImage;
 	const bool isGroup = current_data.message_type == "group";
 	LOG_INFO("入站消息：" + messageLabel(current_data) + "，" +
 			 log_text::charCount(current_data.plain_text));
-	if (!current_data.message_data_url.empty())
-	{
-		std::optional<ImageAsset> asset;
-		if (isGroup && this->sharedAssets != nullptr)
-		{
-			// 群聊（ADR-019）：图片进群资产库（24h，群内任何人可引用），不进发送者
-			// 个人库。观察路径通常已先入库，按消息 ID 复用，避免重复下载
-			asset = this->sharedAssets->findBySourceMessage(current_data.group_id,
-				current_data.message_id);
-			if (!asset)
-				asset = this->sharedAssets->importFromUrl(current_data.group_id,
-					current_data.message_data_url, current_data.message_id);
-		}
-		else
-		{
-			asset = this->imageAssetStore.importFromUrl(current_data.user_id,
-				current_data.message_data_url, 0);
-			if (asset)
-				inboundAssetId = asset->asset_id; // 仅个人库资产挂到会话消息上
-		}
-		if (asset)
-		{
-			imagePlaceholder = formatImagePlaceholder(asset->asset_id, "inbound");
-			const std::string base64 = this->imageAssetStore.readBase64(*asset);
-			currentImage = ChatImageContent{
-				asset->asset_id,
-				asset->mime_type.empty() ? "image/jpeg" : asset->mime_type,
-				base64};
-		}
-	}
-
-	// 空 user 消息会让模型答非所问（"没有收到你的消息内容"之类），图片没取到也不能当成没发：
-	// 整条消息如实写成一句，与群缓冲同一份规则
-	const std::string conversationText = describeForReply(current_data, imagePlaceholder);
+	IncomingWords incoming = readIncoming(current_data, this->imageAssetStore, this->sharedAssets);
+	const std::string conversationText = std::move(incoming.text);
 
 	// 群上下文注入（T7b）：内容层优先——按触发句相关性选择的原文块/摘要
 	// （并行话题、他人反驳由此天然入选）；空选时退回关键词热点注记（T7）。
@@ -444,7 +407,7 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 	{
 		question = {current_data.group_id, current_data.user_id,
 			!current_data.card.empty() ? current_data.card : current_data.nickname, triggerMessageId,
-			current_data.plain_text, conversationText, !imagePlaceholder.empty(), burstNote};
+			current_data.plain_text, conversationText, incoming.image.has_value(), burstNote};
 		if (this->personCards != nullptr && this->personCards->enabled())
 			this->personCards->ensure(current_data.user_id, this->clock());
 		continuousTurn = continuousAtReply(*affectNow).begin(question,
@@ -531,7 +494,7 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 	if (typingIndicator != nullptr && current_data.message_type != "group")
 		typingIndicator->begin(current_data.user_id);
 	ReplyExtras extras;
-	extras.currentImage = std::move(currentImage);
+	extras.currentImage = std::move(incoming.image);
 	extras.situationNote = situationNote;
 	extras.requestContext = std::move(material.requestContext);
 	extras.constraints = enforcedPolicy ? &constraints : nullptr;
@@ -601,8 +564,8 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 			if (!spoken.empty())
 				this->chatService.rememberTurn(scope, conversationText, spoken, chatReply.source_id);
 		}
-		if (!inboundAssetId.empty())
-			this->imageAssetStore.attachToConversation(current_data.user_id, inboundAssetId,
+		if (!incoming.personalAssetId.empty())
+			this->imageAssetStore.attachToConversation(current_data.user_id, incoming.personalAssetId,
 				chatReply.user_message_id);
 		// 本轮第一条出站才带引用+@：被点名时第一句回应引用原消息，
 		// 后续分条/多消息作为普通群消息直接发，避免每条都重复指向同一条 @
