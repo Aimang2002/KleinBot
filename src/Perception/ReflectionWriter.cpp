@@ -6,8 +6,10 @@
 #include "../Affect/KnowledgeGuard.h"
 #include "../Log/Log.h"
 #include "../Memory/GroupCard.h"
+#include "../utils/JsonRead.h"
 #include "../utils/UniqueId.h"
 
+#include <map>
 #include <set>
 #include <utility>
 
@@ -17,15 +19,33 @@ namespace
 {
 constexpr const char *kReadingSource = "self_reflection"; // 回想写下的读法在反馈表里的来源
 
-// 这些经历里已经有读法的：同一批经历重跑时不再写一份
-std::set<std::string> alreadyRead(const DecisionStore &store, const std::vector<std::string> &decisionIds)
+std::string readingText(const FeedbackRecord &feedback)
 {
-    std::set<std::string> read;
+    const nlohmann::json evidence = nlohmann::json::parse(feedback.evidenceJson, nullptr, false);
+    return evidence.is_object() ? json_read::valueOr(evidence, "reading", "") : std::string();
+}
+
+using ReadingsByDecision = std::map<std::string, std::set<std::string>>;
+
+// 回想给这些经历记过的读法：决策号 → 读法原文
+ReadingsByDecision recordedReadings(const DecisionStore &store, const std::vector<std::string> &decisionIds)
+{
+    ReadingsByDecision recorded;
     for (const std::string &id : decisionIds)
         for (const FeedbackRecord &feedback : store.feedbackFor(id))
             if (feedback.source == kReadingSource)
-                read.insert(id);
-    return read;
+                recorded[id].insert(readingText(feedback));
+    return recorded;
+}
+
+// 这条读法是不是不用再记。重新问过模型的，同一次经历记过就算，换了说法也不再记一份；
+// 只补写上次剩下的，要同一句才算：一次经历可以有几条读法，上次可能只写成了其中一条
+bool alreadyRecorded(const ReadingsByDecision &recorded, const ReflectionReading &reading, bool onlyLeftovers)
+{
+    const auto found = recorded.find(reading.decisionId);
+    if (found == recorded.end())
+        return false;
+    return !onlyLeftovers || found->second.count(reading.reading) != 0;
 }
 
 std::vector<std::string> asEvidence(const std::vector<std::string> &decisionIds)
@@ -127,7 +147,8 @@ std::vector<ReflectionReading> ReflectionWriter::writeReadings(const std::vector
                                                                const std::string &head, ReflectionReport &report)
 {
     std::vector<ReflectionReading> unwritten;
-    const std::set<std::string> read = alreadyRead(store, material.decisionIds);
+    const ReadingsByDecision recorded = recordedReadings(store, material.decisionIds);
+    const bool onlyLeftovers = !material.answer.empty(); // 模型上次就回了，这次只补写剩下的
     for (const ReflectionReading &reading : readings)
     {
         std::string reason;
@@ -137,7 +158,7 @@ std::vector<ReflectionReading> ReflectionWriter::writeReadings(const std::vector
             LOG_INFO(head + "一条读法没收（" + reason + "）");
             continue;
         }
-        if (read.count(reading.decisionId) != 0)
+        if (alreadyRecorded(recorded, reading, onlyLeftovers))
             continue;
         FeedbackRecord feedback;
         feedback.decisionId = reading.decisionId;

@@ -433,6 +433,54 @@ TEST(LearningWritePathTest, OnlyTheReadingThatFailedIsWrittenLater)
     EXPECT_NEAR(harness.strengthOf(comfort), 0.7, 1e-9);
 }
 
+// 一次经历有两条读法、只写成了一条：补写时写上剩下的那条，已经写成的不再记一份
+TEST(LearningWritePathTest, TheSecondReadingOfAnExperienceIsNotLostWhenOnlyTheFirstWasWritten)
+{
+    LearningHarness harness;
+    const std::string id = harness.experience(harness.now - kHour);
+    nlohmann::json second = LearningHarness::read(id);
+    second["reading"] = "后来话题就散了";
+    harness.reply = nlohmann::json{{"readings", {LearningHarness::read(id), second}}}.dump();
+    harness.ledgerDb.block("no_second", "INSERT ON affect_feedback", "instr(NEW.evidence_json, '话题就散了') > 0");
+    const affect::ReflectionReport failed = harness.process->service.runNow(kGroup, false);
+    EXPECT_EQ(failed.skipped, "结果没写进去");
+    EXPECT_EQ(failed.readings, 1u);
+
+    harness.ledgerDb.unblock("no_second");
+    harness.restart();
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    const affect::ReflectionReport landed = harness.process->service.replayDue();
+    EXPECT_TRUE(landed.skipped.empty()) << landed.skipped;
+    EXPECT_EQ(landed.readings, 1u);
+    EXPECT_EQ(harness.readingsOf(id), 2u);
+    EXPECT_EQ(harness.waiting(), 0u);
+}
+
+// 两条都没写成，补写时先写成一条、连积压也没更新就重启了：下次拿到的还是两条，只补没写成的那条
+TEST(LearningWritePathTest, AReadingWrittenDuringAnInterruptedRetryIsNotWrittenAgain)
+{
+    LearningHarness harness;
+    const std::string id = harness.experience(harness.now - kHour);
+    nlohmann::json second = LearningHarness::read(id);
+    second["reading"] = "后来话题就散了";
+    harness.reply = nlohmann::json{{"readings", {LearningHarness::read(id), second}}}.dump();
+    harness.ledgerDb.block("no_reading", "INSERT ON affect_feedback");
+    EXPECT_EQ(harness.process->service.runNow(kGroup, false).skipped, "结果没写进去");
+
+    harness.ledgerDb.unblock("no_reading");
+    harness.ledgerDb.block("no_second", "INSERT ON affect_feedback", "instr(NEW.evidence_json, '话题就散了') > 0");
+    harness.backlogDb.block("no_update", "UPDATE OF context_json ON learning_backlog");
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    EXPECT_EQ(harness.process->service.replayDue().readings, 1u);
+
+    harness.ledgerDb.unblock("no_second");
+    harness.backlogDb.unblock("no_update");
+    harness.restart();
+    harness.now += LearningBacklogRules::kRetryIntervalSeconds;
+    EXPECT_EQ(harness.process->service.replayDue().readings, 1u);
+    EXPECT_EQ(harness.readingsOf(id), 2u);
+}
+
 // 早先存下的请求：上下文里没有“当时用着的认识”与说话人，回答里还写着旧的 withdraw。重启之后补上，
 // 改写、放下、新增都写得进去；只有核对不了的检验不收
 TEST(LearningWritePathTest, AnOldStoredRequestIsStillWrittenAfterARestart)
