@@ -111,14 +111,14 @@ struct EngagementSession
     std::optional<TurnReason> wanted; // 还没开始的那一轮是为什么
     bool queued = false;              // 已经交出去、还没开始
     bool running = false;             // 正在想
-    // wanted 是 Address 时最近叫她的那句。她这时离场，就拿它重新开一段
+    // 正等着的那一声：最近叫她、还没轮到看的那句。会话这时收场，就拿它重新开一段
     struct Call
     {
         std::string text;
         std::string messageId;
         ContinuousContext::Mark contextMark = 0;
     };
-    std::optional<Call> lastCall;
+    std::optional<Call> waitingCall;
     // 当场察觉（经历层 E2，ADR-028）：她在本会话里最近一次开口的会话轮决策 id（记录器开着才有）。
     // 下一轮判定写下 reaction_to_last 时，那条读法记成这次决策的反馈（source=in_the_moment）；
     // 她经 @ 路径开口后清空——之后的反应是对那句 @ 回复的，不归这次决策
@@ -256,6 +256,7 @@ private:
         const std::uint64_t groupId;
         std::uint64_t sessionId = 0;
         std::optional<TurnReason> reason; // 空 = 还没领到
+        std::optional<EngagementSession::Call> call; // 随这一轮领走的那一声
         ContinuousContext::Mark contextMark = 0; // 读材料之前的忘记标记
         bool settled = false;             // 走到了写回会话那一步；没走到就是没成
 
@@ -285,6 +286,10 @@ private:
     bool runTurnOnce(TurnInProgress &progress);
     // 因为有人提到她的名字开一段会话；返回要不要交出去
     bool openNamedSessionLocked(std::uint64_t groupId, const EngagementSession::Call &call, std::int64_t now);
+    // 会话收场时还有人等着：那一声当作会话外提到她，按激活预算重新开一段；没人等着、退场期内不开。
+    // 离场与消息量到上限共用。返回要不要交出去
+    bool reopenForCallLocked(std::uint64_t groupId, const std::optional<EngagementSession::Call> &waiting,
+                             std::int64_t now);
     // 连续上下文现在的忘记标记；没接时为 0
     ContinuousContext::Mark contextMarkOf(std::uint64_t groupId) const;
     void createSessionLocked(std::uint64_t groupId, const std::string &topicLine,
@@ -293,8 +298,8 @@ private:
     // reason 可能是她自己写的话；这时由 reasonForLog 给日志用的说法，空 = reason 是程序写的，照记
     void endSessionLocked(EngagementSession &session, std::int64_t now,
                           std::string reason, bool forced, const std::string &reasonForLog = {});
-    // 离场的唯一实现（锁内）：记离场、按 stepBack 进入退场期、结束存活的会话。
-    // 还有人叫着她、又不是被请走：那一句当作会话外提到她，按激活预算重新开一段。返回要不要交出去
+    // 离场的唯一实现（锁内）：记离场、按 stepBack 进入退场期、结束存活的会话；还有人等着就
+    // reopenForCallLocked。返回要不要交出去
     bool leaveLocked(std::uint64_t groupId, std::int64_t now, bool stepBack,
                      const std::string &reason);
     affect::GroupPresence &presenceLocked(std::uint64_t groupId) { return presences[groupId]; }

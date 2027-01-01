@@ -2319,6 +2319,122 @@ TEST(EngagementCallTest, LeavingWhileCalledStillRespectsTheActivationBudget)
     EXPECT_EQ(harness.service->sessionOf(8823)->state, EngagementState::Ended);
 }
 
+// ===== 会话到了消息量上限：正等着的那一声不丢（#20 的尾巴）=====
+namespace
+{
+constexpr int kMessageCap = 300; // 同 kMaxSessionMessages
+
+// 群里一直有人说话，直到这一段到了上限
+void fillToCap(Harness &harness, std::uint64_t group = 8823)
+{
+    while (harness.service->sessionOf(group)->messagesSeen < kMessageCap)
+        harness.feed(group, "群聊", harness.now);
+}
+
+// 另开了一段，就是为了看那一句
+void expectReopenedFor(Harness &harness, const std::string &call)
+{
+    const auto session = harness.service->sessionOf(8823);
+    EXPECT_EQ(session->state, EngagementState::Active);
+    EXPECT_EQ(session->topicLine, call);
+    EXPECT_EQ(session->messagesSeen, 0);
+    EXPECT_EQ(harness.submittedTurns.size(), 1U);
+    harness.runQueued();
+    ASSERT_EQ(harness.agentHistories.size(), 1U) << "只看一次";
+    EXPECT_NE(harness.agentHistories.front().back().content.find("提到你的那句是：「" + call + "」"),
+              std::string::npos);
+}
+} // namespace
+
+// 那一轮已经在排队：排着的那个任务接着看新的一段，不多交一次
+TEST(EngagementMessageCapTest, PumpKeepsTheQueuedCall)
+{
+    CalledHarness harness;
+    fillToCap(harness);
+    harness.service->pump(harness.now);
+    expectReopenedFor(harness, "Klein 第一句");
+}
+
+// 队列满了没交出去：新的一段要由 pump 交
+TEST(EngagementMessageCapTest, PumpSubmitsTheCallTheQueueRefused)
+{
+    Harness harness;
+    harness.service->onAtActivated(8823, "话题");
+    harness.refusedSubmits = 1;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    ASSERT_TRUE(harness.submittedTurns.empty());
+    fillToCap(harness);
+    harness.service->pump(harness.now);
+    expectReopenedFor(harness, "Klein 在吗");
+}
+
+// pump 还没看到，排着的那一轮先开始了：它领走的那一声也要看
+TEST(EngagementMessageCapTest, TurnThatFindsTheCapKeepsItsCall)
+{
+    CalledHarness harness;
+    fillToCap(harness);
+    harness.submittedTurns.clear();
+    harness.service->runTurn(8823);
+    EXPECT_TRUE(harness.agentHistories.empty());
+    EXPECT_FALSE(harness.service->sessionOf(8823)->running);
+    expectReopenedFor(harness, "Klein 第一句");
+}
+
+// 提名字开的那一段，入场轮还没轮到就满了：开这一段的那一句也是正等着的一声
+TEST(EngagementMessageCapTest, NameEntryStillWaitingIsACallToo)
+{
+    Harness harness;
+    harness.feed(8823, "Klein 在吗", harness.now, true);
+    harness.now += 61; // 过了提名字的最小间隔
+    fillToCap(harness);
+    harness.service->pump(harness.now);
+    expectReopenedFor(harness, "Klein 在吗");
+}
+
+// 没人在等：照旧收场
+TEST(EngagementMessageCapTest, WithoutAWaitingCallItJustEnds)
+{
+    CalledHarness harness;
+    harness.runQueued(); // 那一声已经看过
+    fillToCap(harness);
+    harness.service->pump(harness.now);
+    EXPECT_EQ(harness.service->sessionOf(8823)->endReason, "forced: 消息量达上限");
+    EXPECT_TRUE(harness.submittedTurns.empty());
+}
+
+// 重新开一段照样受提名字的次数限制：刚因提名字开过，最小间隔还没到
+TEST(EngagementMessageCapTest, ReopeningRespectsTheActivationBudget)
+{
+    for (const bool seenByPump : {true, false})
+    {
+        SCOPED_TRACE(seenByPump ? "pump 收场" : "这一轮开始时收场");
+        Harness harness;
+        harness.feed(8823, "Klein 在吗", harness.now, true);
+        harness.runQueued();                                   // 入场轮沉默：收场
+        harness.service->onAtActivated(8823, "@Klein 来聊聊"); // 被 @ 又开了一段
+        harness.feed(8823, "Klein 第一句", harness.now, true);
+        fillToCap(harness);
+        if (seenByPump)
+            harness.service->pump(harness.now);
+        harness.runQueued();
+        EXPECT_EQ(harness.agentHistories.size(), 1U) << "只有入场那一轮";
+        EXPECT_EQ(harness.service->sessionOf(8823)->endReason, "forced: 消息量达上限");
+    }
+}
+
+// 被请走之后群里再热闹、再有人叫，也不开新的一段
+TEST(EngagementMessageCapTest, SentAwayStaysAway)
+{
+    CalledHarness harness;
+    fillToCap(harness);
+    harness.service->leaveTopic(8823, true, "被请走了");
+    harness.feed(8823, "Klein 人呢", harness.now, true);
+    harness.service->pump(harness.now);
+    harness.runQueued();
+    EXPECT_TRUE(harness.agentHistories.empty());
+    EXPECT_EQ(harness.service->sessionOf(8823)->state, EngagementState::Ended);
+}
+
 TEST(EngagementCallTest, CallWhileBeingSentAwayIsIgnored)
 {
     CalledHarness harness;

@@ -147,7 +147,7 @@ void EngagementService::onGroupMessage(const GroupMessageRecord &record, bool at
     if (!record.isSelf && !atMentioned &&
         (record.mentionsBot || replyToSelf(record)))
     {
-        session.lastCall = EngagementSession::Call{record.text, record.messageId, contextMarkOf(record.groupId)};
+        session.waitingCall = EngagementSession::Call{record.text, record.messageId, contextMarkOf(record.groupId)};
         const bool submit = wantTurnLocked(session, TurnReason::Address);
         lock.unlock();
         if (submit)
@@ -220,13 +220,18 @@ bool EngagementService::leaveLocked(std::uint64_t groupId, std::int64_t now, boo
     if (it == sessions.end() || it->second.state != EngagementState::Active)
         return false;
     EngagementSession &session = it->second;
-    const std::optional<EngagementSession::Call> unanswered =
-        session.wanted == TurnReason::Address ? session.lastCall : std::nullopt;
+    const std::optional<EngagementSession::Call> waiting = session.waitingCall;
     const std::string why = !reason.empty() ? reason : (stepBack ? "被请退开" : "离场");
     endSessionLocked(session, now, why, false, stepBack ? "被请退开" : "离场");
-    if (!unanswered || presenceLocked(groupId).withdrawn(now) || !allowNameActivationLocked(groupId, now))
+    return reopenForCallLocked(groupId, waiting, now);
+}
+
+bool EngagementService::reopenForCallLocked(std::uint64_t groupId, const std::optional<EngagementSession::Call> &waiting,
+                                            std::int64_t now)
+{
+    if (!waiting || presenceLocked(groupId).withdrawn(now) || !allowNameActivationLocked(groupId, now))
         return false;
-    return openNamedSessionLocked(groupId, *unanswered, now);
+    return openNamedSessionLocked(groupId, *waiting, now);
 }
 
 bool EngagementService::openNamedSessionLocked(std::uint64_t groupId, const EngagementSession::Call &call,
@@ -236,6 +241,7 @@ bool EngagementService::openNamedSessionLocked(std::uint64_t groupId, const Enga
     EngagementSession &session = sessions[groupId];
     // 听到这句之后被要求忘掉了：标记对不上，开始时就不会再用它
     session.contextMark = call.contextMark;
+    session.waitingCall = call;
     LOG_INFO("提名字激活会话：群 " + std::to_string(groupId) + "，提交入场轮");
     return wantTurnLocked(session, TurnReason::NameEntry);
 }
@@ -281,7 +287,8 @@ bool EngagementService::claimTurnLocked(EngagementSession &session, TurnInProgre
     turn.reason = std::max(turn.reason.value_or(TurnReason::Lull), session.wanted.value_or(TurnReason::Lull));
     turn.sessionId = session.id;
     session.wanted.reset();
-    session.lastCall.reset();
+    if (session.waitingCall)
+        turn.call = std::exchange(session.waitingCall, std::nullopt);
     session.running = true;
     return true;
 }
@@ -308,6 +315,8 @@ void EngagementService::pump(std::int64_t now)
         parts.continuity->expire(now);
     std::vector<std::uint64_t> dueTurns;
     std::vector<std::uint64_t> coldTriggers;
+    // 收场时还有人等着的群：另开一段会换掉 sessions 里的那一项，等遍历完再开
+    std::vector<std::pair<std::uint64_t, EngagementSession::Call>> cappedWithCall;
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto it = sessions.begin(); it != sessions.end();)
@@ -330,6 +339,8 @@ void EngagementService::pump(std::int64_t now)
             // 硬后盖：不依赖模型自觉（消息量上限 = 会话最多陪聊 300 条）
             if (session.messagesSeen >= kMaxSessionMessages)
             {
+                if (session.waitingCall)
+                    cappedWithCall.emplace_back(session.groupId, *session.waitingCall);
                 endSessionLocked(session, now, "消息量达上限", true);
                 ++it;
                 continue;
@@ -395,6 +406,10 @@ void EngagementService::pump(std::int64_t now)
             }
             ++it;
         }
+
+        for (const auto &[groupId, call] : cappedWithCall)
+            if (reopenForCallLocked(groupId, call, now))
+                dueTurns.push_back(groupId);
 
         // 冷启动检查：仅无存活会话的群（内部 60s 节流 + 武装期 + 频控）
         for (auto &[groupId, cold] : colds)
@@ -527,7 +542,7 @@ void EngagementService::setTools(const ToolRegistry *tools, std::vector<std::str
 std::optional<TurnStart> EngagementService::takeTurn(TurnInProgress &progress)
 {
     const std::uint64_t groupId = progress.groupId;
-    std::lock_guard<std::mutex> lock(mutex);
+    std::unique_lock<std::mutex> lock(mutex);
     auto it = sessions.find(groupId);
     if (it == sessions.end() || !claimTurnLocked(it->second, progress))
         return std::nullopt;
@@ -537,6 +552,10 @@ std::optional<TurnStart> EngagementService::takeTurn(TurnInProgress &progress)
     if (session.messagesSeen >= kMaxSessionMessages)
     {
         endSessionLocked(session, now, "消息量达上限", true);
+        const bool submit = reopenForCallLocked(groupId, progress.call, now);
+        lock.unlock();
+        if (submit)
+            submitQueuedTurn(groupId);
         return std::nullopt;
     }
     // 触发句、情绪基调、摘要是忘掉之前记的，不能再用
@@ -806,7 +825,7 @@ void EngagementService::endSessionLocked(EngagementSession &session, std::int64_
 {
     session.state = EngagementState::Ended;
     session.wanted.reset();
-    session.lastCall.reset();
+    session.waitingCall.reset();
     session.endTs = now;
     session.endReason = forced ? "forced: " + reason : reason;
     // 会话结束不再给冷启动上冷却（2026-11-21）：再进不进由她看现场定
