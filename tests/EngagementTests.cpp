@@ -622,7 +622,7 @@ TEST(EngagementSessionTest, FollowUpDoesNotConsumeLullHourlyCap)
     auto session = harness.service->sessionOf(8823);
     ASSERT_TRUE(session.has_value());
     EXPECT_EQ(session->followUpTurnsUsed, 1);
-    EXPECT_TRUE(session->recentTurnTs.empty()) << "追问轮不计 lull 每小时帽";
+    EXPECT_EQ(session->recentTurnTs.countAt(harness.now), 0U) << "追问轮不计 lull 每小时帽";
     harness.service->runTurn(8823); // pass
 
     // 窗口外：lull 照常工作并记入每小时帽
@@ -632,7 +632,7 @@ TEST(EngagementSessionTest, FollowUpDoesNotConsumeLullHourlyCap)
     harness.service->pump(harness.now);
     ASSERT_EQ(harness.submittedTurns.size(), 2U);
     session = harness.service->sessionOf(8823);
-    EXPECT_EQ(session->recentTurnTs.size(), 1U);
+    EXPECT_EQ(session->recentTurnTs.countAt(harness.now), 1U);
     EXPECT_EQ(session->followUpTurnsUsed, 1) << "lull 轮不动追问预算";
 }
 
@@ -2099,6 +2099,23 @@ TEST(EngagementColdTest, ColdPassDecidesNotToJoinAndNextSpikeIsEvaluatedAgain)
         flow.spike(12);
         EXPECT_GT(harness.agentHistories.size(), before) << "第 " << round + 2 << " 波应评估";
     }
+}
+
+// #19：热闹过一阵、她没加入，之后群里一句话也没有——安静下来不算又一波热度
+TEST(EngagementColdTest, QuietGroupIsNotEvaluatedAgain)
+{
+    Harness harness;
+    ColdFlow flow(harness);
+    flow.setMembers(100);
+    flow.warm(3, 4);
+    const std::size_t before = harness.agentHistories.size();
+    flow.spike(20); // 默认 pass：她选择不加入
+    ASSERT_EQ(harness.agentHistories.size(), before + 1);
+
+    harness.submittedTurns.clear();
+    for (const std::int64_t quietUntil = flow.now + 2 * 60 * 60; flow.now < quietUntil; flow.now += 3)
+        harness.service->pump(flow.now);
+    EXPECT_TRUE(harness.submittedTurns.empty()) << "没有新消息就没有新的热度";
 }
 
 TEST(EngagementColdTest, LearningStateSurvivesRestart)

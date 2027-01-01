@@ -59,6 +59,7 @@
 #include "../Port/BotIdentity.h"
 #include "../Port/CardNoteReach.h"
 #include "../utils/Live.h"
+#include "../utils/RecentTimes.h"
 #include "GroupContextStore.h"
 #include "GroupContinuity.h"
 #include "../../Library/nlohmann/json_fwd.hpp"
@@ -69,7 +70,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -112,7 +112,7 @@ struct EngagementSession
     int newMessagesSinceTurn = 0;    // lull 轮次触发的新消息门槛
     int messagesSeen = 0;            // 会话存活期间经过的群消息量（强制收场上限）
     int recallUsed = 0;              // 上下文召回预算（每会话 1 次）
-    std::deque<std::int64_t> recentTurnTs; // lull 轮次时刻（每小时帽；点名/入场/追问轮不计）
+    RecentTimes recentTurnTs{60 * 60}; // 最近一小时的 lull 轮次（每小时帽；点名/入场/追问轮不计）
     std::string moodLine;                  // 当前情绪基调一句话（每 N 个发言轮经 worker 更新）
     int turnsSinceMood = 0;                // 距上次情绪基调更新的发言轮数
     std::string digest;              // 已压缩部分的滚动摘要
@@ -307,11 +307,13 @@ private:
     };
     ContextRecall runContextRecall(const BotIdentity &bot, const std::vector<std::string> &keywords,
                                    std::uint64_t groupId, const std::vector<std::int64_t> &shownSeqs) const;
+    static constexpr std::int64_t kSpikeBucketSeconds = 10 * 60;   // 尖峰观察桶
+    static constexpr std::int64_t kNameActivationWindow = 60 * 60; // 提名字激活每小时上限的滑动窗口
     // 冷启动每群状态（纯内存，重启即失）
     struct ColdState
     {
-        std::deque<std::int64_t> recent; // 最近 10 分钟消息时间戳（尖峰检测）
-        std::deque<std::int64_t> hour;   // 最近 1 小时消息时间戳（基线学习）
+        RecentTimes recent{kSpikeBucketSeconds}; // 最近 10 分钟的消息（尖峰检测）
+        RecentTimes hour{60 * 60}; // 最近 1 小时的消息（基线学习）
         double hourlyEma = -1.0;         // 每小时消息数的 EMA；-1 = 未学习
         std::int64_t emaTs = 0;          // 上次 EMA 采样时刻
         std::int64_t armedTs = 0;        // 首条消息时刻（武装期起算）
@@ -337,7 +339,13 @@ private:
     std::map<std::uint64_t, EngagementSession> sessions;
     std::map<std::uint64_t, ColdState> colds;
     bool keepsColdState = true; // 冷启动状态写不写库；启动时没读成就不写。构造后不变
-    std::map<std::uint64_t, std::deque<std::int64_t>> nameActivationHistory; // 激活预算记账
+    // 激活预算记账
+    struct NameActivations
+    {
+        RecentTimes lastHour{kNameActivationWindow};
+        std::optional<std::int64_t> lastAt;
+    };
+    std::map<std::uint64_t, NameActivations> nameActivationHistory;
     std::map<std::uint64_t, affect::GroupPresence> presences; // 在场账本（ADR-024），会话锁保护
     MainAgent mainAgent;
     MainAgent plannedAgent;

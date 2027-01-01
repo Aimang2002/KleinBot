@@ -59,13 +59,10 @@ constexpr int kMoodUpdateEveryTurns = 3;          // 每隔 N 个发言轮经 wo
 // 提名字激活预算（资源护栏，不是行为规则：叫没叫她由她本人在入场轮判断）
 constexpr std::int64_t kNameActivationMinInterval = 60; // 提名字激活：每群最小间隔
 constexpr std::size_t kNameActivationHourlyCap = 6;     // 提名字激活：每群每小时上限
-constexpr std::int64_t kNameActivationWindow = 60 * 60; // 每小时上限的滑动窗口
-constexpr std::int64_t kLullFuseWindow = 60 * 60;   // lull 每小时帽的滑动窗口
 constexpr std::int64_t kRetentionSeconds = 2 * 60 * 60; // 结束后保留期
 
 // 冷启动自动介入（热度尖峰自决；真机再调的初值，零旋钮）
 constexpr std::int64_t kColdCheckInterval = 60;      // 冷启动检查节流
-constexpr std::int64_t kSpikeBucketSeconds = 600;    // 尖峰观察桶：10 分钟
 constexpr double kSpikeRatio = 3.0;                  // 桶计数 ≥ 基线×3 视为尖峰
 constexpr double kSpikeFloor = 6.0;                  // 绝对地板（防死群噪声）
 constexpr double kMemberFloorRatio = 0.03;           // 人数地板：人数 × 3%
@@ -263,16 +260,12 @@ void EngagementService::onGroupMessage(const GroupMessageRecord &record, bool at
         cold.emaTs = now;
         persistColdLocked(record.groupId);
     }
-    cold.recent.push_back(now);
-    cold.hour.push_back(now);
-    while (!cold.recent.empty() && now - cold.recent.front() > kSpikeBucketSeconds)
-        cold.recent.pop_front();
-    while (!cold.hour.empty() && now - cold.hour.front() > 3600)
-        cold.hour.pop_front();
+    cold.recent.add(now);
+    cold.hour.add(now);
     // 每小时采样一次基线 EMA（一小时消息数）
     if (now - cold.emaTs >= 3600)
     {
-        const double sample = static_cast<double>(cold.hour.size());
+        const double sample = static_cast<double>(cold.hour.countAt(now));
         cold.hourlyEma = cold.hourlyEma < 0 ? sample : cold.hourlyEma * 0.7 + sample * 0.3;
         cold.emaTs = now;
         persistColdLocked(record.groupId);
@@ -454,16 +447,13 @@ void EngagementService::pump(std::int64_t now)
 
             // lull 轮次：攒够新消息 + 突发归于安静 + 节流 + 每小时上限
             //（真机反馈 2026-09-18：跟得太勤、每个话头都接，是"人机味"第一来源）
-            while (!session.recentTurnTs.empty() &&
-                   now - session.recentTurnTs.front() >= kLullFuseWindow)
-                session.recentTurnTs.pop_front();
             if (!withdrawn && session.newMessagesSinceTurn >= kNewMessagesForTurn &&
                 now - session.lastActivityTs >= kLullSeconds &&
                 now - session.lastTurnTs >= kTurnCooldown &&
-                session.recentTurnTs.size() < kLullHourlyCap)
+                session.recentTurnTs.countAt(now) < kLullHourlyCap)
             {
                 session.newMessagesSinceTurn = 0;
-                session.recentTurnTs.push_back(now);
+                session.recentTurnTs.add(now);
                 dueTurns.push_back(session.groupId);
             }
             ++it;
@@ -538,15 +528,15 @@ bool EngagementService::coldCheckLocked(std::uint64_t groupId, ColdState &cold,
     const double baseline = expectedDaily / 144.0; // 折算到 10 分钟桶
     const double threshold = std::max({kSpikeFloor, members * kMemberFloorRatio,
                                        baseline * kSpikeRatio});
-    const double bucket = static_cast<double>(cold.recent.size());
-    if (bucket < threshold)
+    const std::size_t bucket = cold.recent.countAt(now);
+    if (static_cast<double>(bucket) < threshold)
         return false;
 
     cold.coldToday += 1;
     cold.lastEvaluation = now;
     persistColdLocked(groupId);
     LOG_INFO("冷启动尖峰命中：群 " + std::to_string(groupId) + "，10 分钟 " +
-             std::to_string(cold.recent.size()) + " 条 ≥ 阈值 " +
+             std::to_string(bucket) + " 条 ≥ 阈值 " +
              std::to_string(threshold) + "（基线 " + std::to_string(baseline) +
              "/桶，人数 " + std::to_string(static_cast<long>(members)) + "）");
     return true;
@@ -841,9 +831,7 @@ void EngagementService::runTurn(std::uint64_t groupId)
         card.secondsSinceLastTurn = session.lastTurnTs > 0 ? snapshotNow - session.lastTurnTs : -1;
         card.secondsSinceLastSpeech =
             session.lastSpeakTs > 0 ? snapshotNow - session.lastSpeakTs : -1;
-        card.lullTurnsThisHour = static_cast<int>(std::count_if(
-            session.recentTurnTs.begin(), session.recentTurnTs.end(),
-            [snapshotNow](std::int64_t at) { return snapshotNow - at < kLullFuseWindow; }));
+        card.lullTurnsThisHour = static_cast<int>(session.recentTurnTs.countAt(snapshotNow));
         if (session.contextMark != contextMark)
         {
             session.contextMark = contextMark;
@@ -1575,13 +1563,12 @@ bool EngagementService::replyToSelf(const GroupMessageRecord &record) const
 
 bool EngagementService::allowNameActivationLocked(std::uint64_t groupId, std::int64_t now)
 {
-    auto &history = nameActivationHistory[groupId];
-    if (!history.empty() && now - history.back() < kNameActivationMinInterval)
+    NameActivations &history = nameActivationHistory[groupId];
+    if (history.lastAt && now - *history.lastAt < kNameActivationMinInterval)
         return false;
-    while (!history.empty() && now - history.front() >= kNameActivationWindow)
-        history.pop_front();
-    if (history.size() >= kNameActivationHourlyCap)
+    if (history.lastHour.countAt(now) >= kNameActivationHourlyCap)
         return false;
-    history.push_back(now);
+    history.lastHour.add(now);
+    history.lastAt = now;
     return true;
 }
