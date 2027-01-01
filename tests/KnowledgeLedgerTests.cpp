@@ -802,6 +802,59 @@ TEST(KnowledgeGuardTest, RejectsLengthScopeEvidenceAndQuotesButKeepsTheRest)
         << reason;
 }
 
+// 结构上的每一种不合格都说得出自己的原因（上面只看收不收）
+TEST(KnowledgeGuardTest, EachStructuralProblemNamesItsOwnReason)
+{
+    LedgerHarness harness;
+    const affect::KnowledgeRunContext context = harness.reflection();
+    const affect::KnowledgeChange good = change("add", "habit", "k", "当有人问好时，我回一句");
+    const auto why = [&](const affect::KnowledgeChange &value, const affect::KnowledgeRunContext &where)
+    {
+        std::string reason;
+        EXPECT_FALSE(affect::KnowledgeGuard::check(value, where, reason));
+        return reason;
+    };
+
+    affect::KnowledgeRunContext stranger = context;
+    stranger.origin = "someone";
+    EXPECT_EQ(why(good, stranger), "来源只能是回想、教导或整理");
+
+    affect::KnowledgeChange value = good;
+    value.kind = "rule";
+    EXPECT_EQ(why(value, context), "kind 只能是 habit / style / group / person");
+
+    const std::string badKey = "key 不能为空、不能含空白、不超过 64 字节";
+    for (const std::string &key : {std::string(), std::string("a key"), std::string(65, 'k')})
+    {
+        value = good;
+        value.key = key;
+        EXPECT_EQ(why(value, context), badKey) << key;
+    }
+
+    value = good;
+    value.text = "当有人问好时，我\n回一句";
+    EXPECT_EQ(why(value, context), "正文只能是一行");
+
+    const std::string badSearch = "检索词只能是一行、不超过 120 个字";
+    value = good;
+    value.searchText = "问好\n招呼";
+    EXPECT_EQ(why(value, context), badSearch);
+    value.searchText = repeated("词", 121);
+    EXPECT_EQ(why(value, context), badSearch);
+    value.searchText = repeated("词", 120);
+    std::string reason;
+    EXPECT_TRUE(affect::KnowledgeGuard::check(value, context, reason)) << reason;
+
+    value = good;
+    value.evidence = {"message:1"};
+    EXPECT_EQ(why(value, context), "依据只能是 decision:<id> 或 feedback:<id>");
+
+    EXPECT_EQ(why(change("retire", "person", "p", "", kGroup), context),
+              "对人的认识要写明是谁，且只能是全局的或本群的");
+    EXPECT_EQ(why(change("retire", "person", "p", "", kOtherGroup, kAqing), context),
+              "对人的认识要写明是谁，且只能是全局的或本群的");
+}
+
 // 行为模板化（ADR-035）：新条目一律是全局的习惯，正文写成“当…时，我…”，必须写检索词；正文与检索词里
 // 不写群号、QQ 号、在场的人的昵称。按编号改写旧条目时也要写成模板，范围保持它自己的
 TEST(KnowledgeGuardTest, NewEntriesAreGlobalTemplatedHabitsWithSearchWords)
@@ -1495,6 +1548,44 @@ TEST(KnowledgeLedgerTest, FullScopeRejectsNewEntriesAndKeepsTheOldOnes)
     EXPECT_EQ(harness.ledger.apply({change("confirm", "habit", "here", "", kGroup)}, harness.reflection())
                   .written.size(),
               1U);
+}
+
+// 满了的时候还能整理：并掉的条目本来就占着名额就够放；占的是别处的名额就放不下
+TEST(KnowledgeLedgerTest, MergingIntoAFullScopeNeedsASourceThatFreesAPlace)
+{
+    LedgerHarness harness;
+    const std::string path = ledgerPath(harness);
+    std::int64_t global = 0;
+    for (std::size_t i = 0; i < affect::KnowledgeRules::kMaxActivePerScope; ++i)
+        global = seedLegacyKnowledge(path, "habit", 0, 0, "k" + std::to_string(i),
+                                     "第 " + std::to_string(i) + " 种情况照旧", harness.now);
+    const std::int64_t scoped =
+        seedLegacyKnowledge(path, "habit", kGroup, 0, "here", "这个群里晚上少说话", harness.now);
+
+    const auto refused = harness.ledger.apply({merge({scoped}, "当群里夜深了时，我少说几句")}, consolidation());
+    ASSERT_EQ(refused.rejected.size(), 1U);
+    EXPECT_EQ(refused.rejected.front().reason, "这一类认识已满 200 条，先整理再加");
+    EXPECT_EQ(harness.ledger.find(scoped)->status, "active") << "没合成就不动原来的";
+
+    const auto merged = harness.ledger.apply({merge({scoped, global}, "当群里夜深了时，我少说几句")}, consolidation());
+    ASSERT_TRUE(merged.rejected.empty()) << merged.rejected.front().reason;
+    EXPECT_EQ(harness.ledger.find(global)->status, "retired");
+}
+
+// 一次至多 40 条检验：多出来的不收，前面的照常记
+TEST(KnowledgeLedgerTest, ChecksBeyondTheLimitAreRefused)
+{
+    LedgerHarness harness;
+    const std::int64_t id =
+        harness.ledger.apply({change("add", "habit", "k", "当有人问好时，我回一句")}, harness.reflection()).written.front();
+    const std::vector<affect::KnowledgeChange> checks(affect::KnowledgeRules::kMaxChecksPerRun + 1,
+                                                      change("confirm", "habit", "k", ""));
+    const auto result = harness.ledger.apply(checks, harness.reflection());
+    EXPECT_EQ(result.written.size(), affect::KnowledgeRules::kMaxChecksPerRun);
+    ASSERT_EQ(result.rejected.size(), 1U);
+    EXPECT_EQ(result.rejected.front().index, affect::KnowledgeRules::kMaxChecksPerRun);
+    EXPECT_EQ(result.rejected.front().reason, "每次至多 40 条检验");
+    EXPECT_NEAR(harness.ledger.find(id)->strength, affect::KnowledgeRules::kMaxStrength, 1e-9);
 }
 
 // ---------- 按人、按群清除 ----------
