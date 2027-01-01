@@ -258,10 +258,10 @@ public:
 
 private:
     // 正在跑的一轮。析构时收尾：不论从哪个出口离开，包括抛异常，都不会一直停在“正在想”
-    struct TurnInProgress
+    struct TurnInProgress final : TurnSession
     {
         TurnInProgress(EngagementService &service, std::uint64_t groupId) : service(service), groupId(groupId) {}
-        ~TurnInProgress() { service.finishTurn(*this); }
+        ~TurnInProgress() override { service.finishTurn(*this); }
         TurnInProgress(const TurnInProgress &) = delete;
         TurnInProgress &operator=(const TurnInProgress &) = delete;
 
@@ -274,6 +274,7 @@ private:
 
         // 旧消息压成了摘要，记回会话；会话已经不是那一段了返回假
         bool keepDigest(const std::string &digest, std::int64_t compressedUpToSeq);
+        bool spendRecall() override;
     };
 
     // 记下想要一轮；返回要不要交出去（已经有一轮在等就不用，合在一起）
@@ -308,24 +309,9 @@ private:
     bool leaveLocked(std::uint64_t groupId, std::int64_t now, bool stepBack,
                      const std::string &reason);
     affect::GroupPresence &presenceLocked(std::uint64_t groupId) { return presences[groupId]; }
-    // correlationId：回执关联键（R0.2）；投递与自消息入库共用同一个，回执到达后
-    // 执行记录推进 sent/failed/unknown、自消息补上真实 message_id
-    void deliverMessage(std::uint64_t groupId, const OutboundMessage &message,
-                        const std::string &correlationId = {});
-    // 她的一条出站：先经 OutboundRecorder 入群缓冲，再投递（会话轮唯一出站路径）
-    void emitOutbound(std::uint64_t groupId, const OutboundMessage &message,
-                      const std::string &correlationId = {});
     bool replyToSelf(const GroupMessageRecord &record) const;
     // 提名字激活预算（资源护栏）：每群 60s 最小间隔 + 每小时上限；放行即记账
     bool allowNameActivationLocked(std::uint64_t groupId, std::int64_t now);
-    struct ContextRecall
-    {
-        std::string text;               // 回灌给模型的
-        std::vector<std::int64_t> seqs; // 召回到的消息（可追溯，ADR-039）
-        std::int64_t oldestAt = 0;      // 其中最早一条的时刻；0 = 一条也没有
-    };
-    ContextRecall runContextRecall(const BotIdentity &bot, const std::vector<std::string> &keywords,
-                                   std::uint64_t groupId, const std::vector<std::int64_t> &shownSeqs) const;
     static constexpr std::int64_t kSpikeBucketSeconds = 10 * 60;   // 尖峰观察桶
     static constexpr std::int64_t kNameActivationWindow = 60 * 60; // 提名字激活每小时上限的滑动窗口
     // 冷启动每群状态（纯内存，重启即失）

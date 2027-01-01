@@ -185,11 +185,27 @@ struct TurnRequest
     std::vector<ChatMessage> history;
 };
 
+struct TurnOutcome
+{
+    bool failed = false;   // 模型出错或停机：什么也不做
+    EngagementTurn turn;   // 说 / 沉默 / 离场
+    std::string deviation; // 结构核对的偏差，并入执行记录
+    RecallTrace lookedUp;  // 她在工具里查到的，重说那一趟的也算
+};
+
 // 写回会话之后还要在锁外做的
 struct TurnEffects
 {
-    bool speak = false;     // 把她这一轮的话发出去
+    bool speak = false;     // 把 TurnOutcome::turn.text 发出去
     std::string moodSpeech; // 非空 = 照这一句更新情绪基调
+};
+
+// 一轮中途要回头碰会话的几处。实现的一方各自加锁，并核对还是不是同一段会话
+class TurnSession
+{
+public:
+    virtual ~TurnSession() = default;
+    virtual bool spendRecall() = 0; // 用掉一次召回；没有次数了返回假
 };
 
 class GroupTurn
@@ -207,10 +223,20 @@ public:
     std::optional<TurnMaterial> prepare(const TurnSettings &settings, const TurnStart &start,
                                         TurnWindow window) const;
     TurnPlan plan(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material) const;
-    TurnRequest requestOf(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
-                          const TurnPlan &plan) const;
+    TurnOutcome ask(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                    const TurnPlan &plan, TurnSession &session) const;
+    // 她的一条出站：先入群缓冲，再投递（会话轮唯一出站路径）。correlationId 是回执关联键（R0.2），两边
+    // 共用同一个：回执到达后执行记录推进 sent/failed/unknown、自消息补上真实 message_id
+    void emitOutbound(std::uint64_t groupId, const OutboundMessage &message, const std::string &correlationId) const;
 
 private:
+    struct ContextRecall
+    {
+        std::string text;               // 回灌给模型的
+        std::vector<std::int64_t> seqs; // 召回到的消息（可追溯，ADR-039）
+        std::int64_t oldestAt = 0;      // 其中最早一条的时刻；0 = 一条也没有
+    };
+
     // 原文窗口（超长保头截断）+ 预算内直灌；超预算把最旧一段并进滚动摘要，只留原文尾巴
     TurnWindow packedWindow(const BotIdentity &bot, const TurnStart &start) const;
     // 连续上下文用的：最近 30 条，只用来定谁在场、统计说话方式、给判定器看，不进摘要
@@ -226,6 +252,21 @@ private:
     std::vector<OfferedTool> offeredTools() const;
     affect::SituationCard situationOf(const TurnSettings &settings, const TurnStart &start,
                                       const TurnMaterial &material) const;
+    TurnRequest requestOf(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                          const TurnPlan &plan) const;
+    ToolResult recallContext(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                             const ResponseToolCall &call, TurnSession &session,
+                             std::vector<GroupLookup> &lookups) const;
+    ContextRecall searchEarlier(const BotIdentity &bot, const std::vector<std::string> &keywords,
+                                std::uint64_t groupId, const std::vector<std::int64_t> &shownSeqs) const;
+    void sendToolOutput(std::uint64_t groupId, const std::string &toolName,
+                        const std::vector<OutboundMessage> &messages) const;
+    // 结构核对（经历层 E1“后核”）：她要说出口的那句不合格就重说一次。say = 照给定的历史再请求一趟
+    void checkSpoken(std::uint64_t groupId, const affect::BehaviorPlan &plan,
+                     const std::vector<ChatMessage> &history,
+                     const std::function<ToolLoopResult(std::vector<ChatMessage> &)> &say,
+                     TurnOutcome &outcome) const;
+
     const GroupTurnParts &parts;
 };
 

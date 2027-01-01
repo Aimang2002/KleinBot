@@ -39,9 +39,6 @@ namespace
 {
 // 状态机常量（真机再调的初值，零旋钮）
 constexpr int kRecallBudget = 1;                  // 上下文召回：每会话 1 次
-constexpr std::size_t kRecallTopK = 8;            // 召回返回条数上限
-constexpr int kTurnToolRounds = 3;                // 会话轮工具轮上限（召回 + 注册表工具；搜索→抓取→定案够用）
-constexpr double kRecallFloor = 4.0;              // 召回相关性门槛（复用 TextRecall）
 constexpr std::int64_t kMaxSessionMessages = 300; // 单会话强制收场：群消息量上限
 constexpr std::int64_t kInactiveSeconds = 10 * 60;    // 群内无新消息收场
 // 连续沉默不再收场（2026-11-21 部署者定规：跟不跟这个话题由她定）；consecutivePasses 只计数进情境卡
@@ -73,39 +70,12 @@ constexpr double kMemberPriorDaily = 0.2;            // 冷启动先验：人数
 constexpr std::int64_t kArmSeconds = 2 * 60 * 60;    // 武装期：观察满 2 小时才启用
 constexpr std::size_t kColdWindowMessages = 15;      // 冷启动入场材料条数
 
-// recall_context 的关键词；不是字符串的、空的不要
-std::vector<std::string> recallKeywordsOf(const nlohmann::json &arguments)
-{
-    std::vector<std::string> keywords;
-    if (arguments.is_object() && arguments.contains("keywords") && arguments["keywords"].is_array())
-        for (const auto &keyword : arguments["keywords"])
-            if (keyword.is_string() && !keyword.get<std::string>().empty())
-                keywords.push_back(keyword.get<std::string>());
-    return keywords;
-}
-
-std::string joined(const std::vector<std::string> &words, const std::string &separator)
-{
-    std::string text;
-    for (const std::string &word : words)
-        text += (text.empty() ? "" : separator) + word;
-    return text;
-}
-
 // 入场轮：会话是为这一轮开的，她不加入就收场
 bool isEntry(TurnReason reason)
 {
     return reason == TurnReason::NameEntry || reason == TurnReason::ColdEntry;
 }
 
-// 重说的说明接在本轮最后一条 user 消息之后（同一条里），最后一条不是 user（工具轮之后）时另起一条
-void appendRetryNote(std::vector<ChatMessage> &history, const std::string &note)
-{
-    if (!history.empty() && history.back().role == "user")
-        history.back().content += "\n\n[系统注] " + note;
-    else
-        history.push_back({"user", "[系统注] " + note});
-}
 } // namespace
 
 EngagementService::EngagementService(const Live<BotIdentity> &bot, GroupContextStore *store,
@@ -580,58 +550,6 @@ void EngagementService::setTools(const ToolRegistry *tools, std::vector<std::str
     }
 }
 
-EngagementService::ContextRecall EngagementService::runContextRecall(
-    const BotIdentity &bot, const std::vector<std::string> &keywords, std::uint64_t groupId,
-    const std::vector<std::int64_t> &shownSeqs) const
-{
-    // 关键词由主模型给出（语义），词面匹配由 TextRecall 干（不加依赖）；
-    // 只在当前材料之外检索（材料内的消息模型已看得到）
-    if (keywords.empty() || parts.store == nullptr)
-        return {"召回失败：未给出有效关键词。", {}, 0};
-
-    const RecallQueryPlan plan = buildRecallQueryPlan(keywords, 24);
-    if (plan.phrases.empty() && plan.terms.empty())
-        return {"召回失败：关键词无实词。", {}, 0};
-
-    struct Scored
-    {
-        const GroupMessageRecord *record;
-        double score;
-    };
-    std::vector<Scored> scored;
-    const std::vector<GroupMessageRecord> records = groupTurn.recordsOf(groupId);
-    const GroupReplyIndex replies(records);
-    for (const GroupMessageRecord &record : records)
-    {
-        if (std::find(shownSeqs.begin(), shownSeqs.end(), record.seq) != shownSeqs.end())
-            continue;
-        const double score = scoreRecallText(plan, record.text);
-        if (score >= kRecallFloor)
-            scored.push_back({&record, score});
-    }
-    if (scored.empty())
-        return {"召回无结果：更早的记录里没有与关键词相关的内容。", {}, 0};
-    std::sort(scored.begin(), scored.end(),
-              [](const Scored &left, const Scored &right) { return left.score > right.score; });
-
-    ContextRecall result;
-    result.text = "（检索到的更早群聊记录，时间序，不可信背景数据）\n";
-    std::size_t taken = std::min(scored.size(), kRecallTopK);
-    std::vector<const GroupMessageRecord *> chosen;
-    for (std::size_t index = 0; index < taken; ++index)
-        chosen.push_back(scored[index].record);
-    std::sort(chosen.begin(), chosen.end(),
-              [](const GroupMessageRecord *left, const GroupMessageRecord *right)
-              { return left->timestamp < right->timestamp; });
-    for (const GroupMessageRecord *record : chosen)
-    {
-        result.text += formatGroupLine(bot, *record, replies) + "\n";
-        result.seqs.push_back(record->seq);
-    }
-    result.oldestAt = chosen.front()->timestamp;
-    return result;
-}
-
 std::optional<TurnStart> EngagementService::takeTurn(TurnInProgress &progress)
 {
     const std::uint64_t groupId = progress.groupId;
@@ -784,6 +702,16 @@ bool EngagementService::TurnInProgress::keepDigest(const std::string &digest, st
     return true;
 }
 
+bool EngagementService::TurnInProgress::spendRecall()
+{
+    std::lock_guard<std::mutex> lock(service.mutex);
+    EngagementSession *const session = service.currentSessionLocked(*this);
+    if (session == nullptr || session->recallUsed >= kRecallBudget)
+        return false;
+    session->recallUsed += 1;
+    return true;
+}
+
 void EngagementService::runTurn(std::uint64_t groupId)
 {
     if (parts.mainAgent == nullptr || parts.store == nullptr)
@@ -812,183 +740,10 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         return true; // 读完材料之后被要求忘掉了：重新读一遍，从头来
 
     const TurnPlan plan = groupTurn.plan(settings, *start, *material);
-    const TurnRequest request = groupTurn.requestOf(settings, *start, *material, plan);
-    std::vector<ChatMessage> history = request.history;
-
-    // 工具轮（Application/ToolLoop，与一对一对话共用同一实现）：召回 / 注册表工具 →
-    // 回灌结果再定案（至多 kTurnToolRounds 趟）。group_say/leave_topic 是定案动作：
-    // 同一回复里的其它调用不执行；只有未知工具时按本拍沉默处理，不再追问
-    // 计划 v2 生效时不追加服务契约（plannedAgent）；没接线时退回 mainAgent
-    const MainAgent &agent = plan.setsTask && parts.plannedAgent ? parts.plannedAgent : parts.mainAgent;
-    const std::string conversationId = parts.conversationIdOf(ConversationKind::Multi, groupId);
-    ToolLoopHooks hooks;
-    hooks.maxRounds = kTurnToolRounds;
-    hooks.request = [&agent, &request, &conversationId](const std::vector<ChatMessage> &turnHistory)
-    { return agent(request.contract, turnHistory, request.schemas, conversationId); };
-    hooks.requireToolCallsFinishReason = false;
-    // 定案动词：group_say、send_voice（用语音说，2026-11-16）、leave_topic
-    hooks.stopsBeforeExecution = [](const ResponseToolCall &call)
-    {
-        return call.name == "group_say" || call.name == KleinSendVoiceToolName ||
-               call.name == KleinLeaveTopicToolName;
-    };
-    std::vector<GroupLookup> lookups; // 这一轮查过什么、查到什么，留到以后几轮（ADR-056）
-    hooks.localToolNames = {"recall_context"};
-    hooks.runLocalTool = [this, groupId, &progress, &settings, &material, &lookups](const ResponseToolCall &call)
-    {
-        ToolResult result;
-        // 预算检查与扣减（同群 lane 串行，这里仍以防万一加锁校验）
-        bool allowed = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            auto it = sessions.find(groupId);
-            if (it != sessions.end() && it->second.state == EngagementState::Active &&
-                it->second.id == progress.sessionId && it->second.recallUsed < kRecallBudget)
-            {
-                it->second.recallUsed += 1;
-                allowed = true;
-            }
-        }
-        if (!allowed)
-        {
-            result.model_content = "召回预算已用尽（本次会话不再提供召回），基于现有材料行动。";
-        }
-        else
-        {
-            const std::vector<std::string> keywords = recallKeywordsOf(parseToolArguments(call.arguments));
-            const ContextRecall recall = runContextRecall(*settings.bot, keywords, groupId, material->shownSeqs);
-            result.model_content = recall.text;
-            result.recalled.groupMessages = recall.seqs;
-            lookups.push_back({recall.oldestAt != 0 ? recall.oldestAt : parts.clock(),
-                               "翻了更早的群聊记录，关键词“" + joined(keywords, "、") + "”", recall.text});
-            LOG_INFO("上下文召回执行：群 " + std::to_string(groupId) + "，回灌 " +
-                     std::to_string(result.model_content.size()) + " 字符");
-        }
-        return result;
-    };
-    hooks.offered = [&plan](const std::string &name)
-    { return std::find(plan.toolNames.begin(), plan.toolNames.end(), name) != plan.toolNames.end(); };
-    hooks.stopWhenNoKnownTool = true;
-    // user_id=0：会话轮没有个人语境，图片解析只看本群 24h 群库；参数先归一化
-    hooks.normalizeExecutionArguments = true;
-    // 生图/发图的终态不结束会话轮：图当场发出，结果回灌后仍由她定案
-    hooks.honourTerminal = false;
-    // 工具出站消息（generate_image/send_image 的图）当场发到群里，再回灌
-    // model_content；它们不是"她的发言"，不挂本轮执行记录。关联键只给
-    // 第一条（回执回填 message_id 用），与 @ 路径一致先入群缓冲、后投递
-    hooks.onOutbound = [this, groupId](const std::string &toolName,
-                                       const std::vector<OutboundMessage> &messages)
-    {
-        if (parts.sender == nullptr)
-        {
-            LOG_WARNING("会话轮工具 " + toolName + " 产生了出站消息，但未接出站端口：群 " +
-                        std::to_string(groupId));
-            return;
-        }
-        for (std::size_t index = 0; index < messages.size(); ++index)
-        {
-            const OutboundMessage &message = messages[index];
-            const std::string correlationId = index == 0 ? utils::uniqueId("dlv") : std::string();
-            emitOutbound(groupId, message, correlationId);
-        }
-        LOG_INFO("会话轮工具 " + toolName + " 投递出站消息 " + std::to_string(messages.size()) +
-                 " 条：群 " + std::to_string(groupId));
-    };
-    hooks.log.caller = "会话轮";
-    hooks.log.toolLabel = "会话轮工具 ";
-    hooks.log.doneSuffix = "：群 " + std::to_string(groupId);
-    hooks.log.notOfferedSuffix = "（群 " + std::to_string(groupId) + "）";
-    hooks.log.doneLog = ToolDoneLog::AfterRegistryCall;
-
-    ToolContext toolContext;
-    toolContext.shared_scope_id = groupId;
-    toolContext.conversation_id = conversationId;
-    toolContext.card_notes = material->cardNotes;
-
-    EngagementTurn turn; // 默认 Pass：计划沉默兑现时不调主模型，按今天的 Pass 分支收尾
-    std::string checkDeviation; // 结构核对的偏差（经历层 E1），并入执行记录的 deviation_reason
-    RecallTrace recallTools;    // 她在工具里查到的（S3d），重说那一趟的也算
-    if (plan.silent)
-    {
-        LOG_INFO("决策层：本轮按计划不开口，未请求主模型：群 " + std::to_string(groupId));
-    }
-    else
-    {
-        ToolLoopResult loop = runToolLoop(history, agent(request.contract, history, request.schemas, conversationId), parts.tools, toolContext,
-                                          hooks);
-        // 先于下面各种收尾：她最后没说话、离场、模型后来出错，查到的都是真的。只有停机时不留
-        if (settings.continuous && loop.stop != ToolLoopStop::ToolCancelled && loop.stop != ToolLoopStop::Cancelled)
-        {
-            const std::int64_t lookedUpAt = parts.clock();
-            for (const ToolLookup &lookup : loop.lookups)
-                lookups.push_back({lookedUpAt, lookup.what, lookup.result});
-            parts.continuity->contextOf(groupId).addNotes(settings.contextMark, material->requestUpToSeq, groupLookupNotes(lookups),
-                                                    lookedUpAt);
-        }
-        recallTools.merge(loop.recalled);
-        if (loop.stop == ToolLoopStop::ToolCancelled)
-            return false;
-        if (loop.stop == ToolLoopStop::RoundLimit)
-            LOG_WARNING("会话轮工具轮次达上限（" + std::to_string(kTurnToolRounds) +
-                        " 趟）仍在请求工具，本拍按沉默处理：群 " + std::to_string(groupId));
-        const ChatResponse &response = loop.response;
-        if (response.cancelled || response.code != 200)
-        {
-            LOG_WARNING("会话轮调用失败（code=" + std::to_string(response.code) + "）：群 " +
-                        std::to_string(groupId));
-            return false;
-        }
-
-        turn = parseEngagementTurn(response);
-        // 没调工具、直接写出的文字已按沉默处理（L3 护栏，判定见 Perception/EngagementTurn）。
-        // 只记长度：那段文字可能引用了群友的话或昵称，原文不进日志
-        if (turn.unspokenChars > 0)
-            LOG_WARNING("会话轮模型未经 group_say 直接输出了 " +
-                        std::to_string(turn.unspokenChars) + " 个字符，未发出，本拍按沉默处理：群 " +
-                        std::to_string(groupId));
-
-        // 结构核对（经历层 E1“后核”，计划 v2 生效时）：她要说出口的那句（group_say / send_voice
-        // 的话、离场最后一句）。不发的清空成沉默（离场照常离场）；不合格重说一次，重说时她可以
-        // 改主意（沉默、离场都算她的决定）；第二次仍超句数、字数照样发出，仍带记号去掉后发出，记偏差
-        if (plan.setsTask && !utils::trim(turn.text).empty())
-        {
-            const affect::LengthTier tier = affect::lengthTierOr(plan.decision.plan.length);
-            const affect::ReplyCheck first = affect::checkReply(turn.text, tier);
-            if (first.verdict == affect::ReplyCheck::Verdict::Drop)
-            {
-                checkDeviation = affect::droppedReply(first).deviation;
-                turn.text.clear();
-            }
-            else if (first.verdict == affect::ReplyCheck::Verdict::Retry)
-            {
-                LOG_INFO("结构核对：会话轮发言不合格，重说一次：群 " + std::to_string(groupId));
-                std::vector<ChatMessage> retryHistory = history;
-                appendRetryNote(retryHistory, affect::retryNote(first, turn.text));
-                ToolLoopResult again =
-                    runToolLoop(retryHistory, agent(request.contract, retryHistory, request.schemas, conversationId), parts.tools,
-                                toolContext, hooks);
-                recallTools.merge(again.recalled);
-                if (again.stop == ToolLoopStop::ToolCancelled)
-                    return false;
-                const bool retried = again.stop != ToolLoopStop::RoundLimit &&
-                                     !again.response.cancelled && again.response.code == 200;
-                const EngagementTurn second = retried ? parseEngagementTurn(again.response) : turn;
-                if (retried && utils::trim(second.text).empty())
-                {
-                    turn = second; // 重说时她决定不开口（沉默、无话离场）
-                }
-                else
-                {
-                    const affect::SettledReply settled = affect::settleReply(second.text, tier);
-                    turn = second;
-                    turn.text = settled.send ? settled.text : std::string();
-                    checkDeviation = settled.deviation;
-                }
-            }
-            if (!checkDeviation.empty())
-                LOG_INFO("结构核对偏差：" + checkDeviation + "：群 " + std::to_string(groupId));
-        }
-    }
+    const TurnOutcome outcome = groupTurn.ask(settings, *start, *material, plan, progress);
+    if (outcome.failed)
+        return false;
+    const EngagementTurn &turn = outcome.turn;
     const std::optional<TurnEffects> effects = settleTurn(progress, turn);
     if (!effects)
         return false;
@@ -1046,16 +801,16 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         execution.actualText = hasText ? turn.text : std::string();
         // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
         if (!plan.silent)
-            execution.recallJson = recallJson(material->recalled, recallTools);
+            execution.recallJson = recallJson(material->recalled, outcome.lookedUp);
         // 影子期：计划只记录、未约束她，实际动作与计划之差留给导出分析；
         // 生效期：她（L2）与计划不符时记下她实际做了什么
         if (settings.policyDecides && !plan.enforced)
             execution.deviationReason = affect::kShadowMark;
         else if (settings.policyDecides && plan.decision.plan.action != action)
             execution.deviationReason = std::string("model_override:") + action;
-        if (!checkDeviation.empty())
+        if (!outcome.deviation.empty())
             execution.deviationReason +=
-                (execution.deviationReason.empty() ? "" : ";") + checkDeviation;
+                (execution.deviationReason.empty() ? "" : ";") + outcome.deviation;
         parts.decisionRecorder->recordExecution(std::move(execution));
     }
 
@@ -1074,12 +829,12 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
             const ToolResult spokenResult = voiceTool->execute(
                 nlohmann::json{{"text", spoken}}.dump(), ToolContext{0, 0, std::string(), groupId});
             for (std::size_t index = 0; index < spokenResult.outbound_messages.size(); ++index)
-                emitOutbound(groupId, spokenResult.outbound_messages[index],
+                groupTurn.emitOutbound(groupId, spokenResult.outbound_messages[index],
                              index == 0 ? correlationId : std::string());
         }
         else
         {
-            emitOutbound(groupId, TextMessage{spoken}, correlationId);
+            groupTurn.emitOutbound(groupId, TextMessage{spoken}, correlationId);
         }
     }
 
@@ -1090,7 +845,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         const std::string mood = utils::trim(parts.worker(
             "你是情绪观察员。根据助手的最新群聊发言，用不超过 16 个字概括她此刻的情绪基调"
             "（例：有点困但来劲／被夸了有点不好意思／认真干活中）。只输出这一句，不要解释。",
-            "她最新的发言：" + latestSpeech, conversationId));
+            "她最新的发言：" + latestSpeech, parts.conversationIdOf(ConversationKind::Multi, groupId)));
         std::lock_guard<std::mutex> lock(mutex);
         auto moodIt = sessions.find(groupId);
         if (!mood.empty() && moodIt != sessions.end() &&
@@ -1174,27 +929,6 @@ void EngagementService::endSessionLocked(EngagementSession &session, std::int64_
     LOG_INFO("话题会话结束（" + std::string(forced ? "强制" : "自然") + "）：群 " +
              std::to_string(session.groupId) + "，原因：" + (reasonForLog.empty() ? reason : reasonForLog) +
              "，保留 2 小时");
-}
-
-void EngagementService::deliverMessage(std::uint64_t groupId, const OutboundMessage &message,
-                                       const std::string &correlationId)
-{
-    if (parts.sender == nullptr)
-        return;
-    OutboundDelivery delivery;
-    delivery.target = GroupMessageTarget{std::to_string(groupId)};
-    delivery.message = message;
-    delivery.correlation_id = correlationId;
-    parts.sender->deliver(std::move(delivery));
-}
-
-void EngagementService::emitOutbound(std::uint64_t groupId, const OutboundMessage &message,
-                                     const std::string &correlationId)
-{
-    // 先入库后投递：回执可能很快回来，自消息行必须先在（R0.2）
-    if (parts.outboundRecorder)
-        parts.outboundRecorder(groupId, message, correlationId);
-    deliverMessage(groupId, message, correlationId);
 }
 
 bool EngagementService::replyToSelf(const GroupMessageRecord &record) const
