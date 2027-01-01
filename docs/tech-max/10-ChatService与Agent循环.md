@@ -40,6 +40,8 @@ flowchart TD
     Q --> R([返回 ChatReply text+outbound+user_message_id])
 ```
 
+`reply` 本身只把几段串起来，每段一个函数，前一段的产物按值交给后一段：`storeQuestion`（记下问题）→ `prepare`（准备请求，只有这里往请求里加东西，先后就写在这一个函数里）→ `askWithTools`（第一次请求、图片降级、工具循环）→ `checkedWords`（结构核对，计划 v2 生效时）→ `storeAnswer`（存历史、送去提取长期记忆）。
+
 ### 1.1 这次回复的边界：`ConversationScope`（ADR-048）
 
 `reply` 的第一个参数，定义在 `src/ChatService/ConversationScope.h`，由 `Message` 填好。`ChatService` 只照着用，不推断字段之间的关系，也不知道这是什么场合。

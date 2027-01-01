@@ -21,6 +21,10 @@
 #include <vector>
 
 class MemoryService;
+namespace affect
+{
+struct SettledReply;
+}
 struct ReplyConstraints;
 
 // 一次回复的结果（#25）。她的话和程序的状况分开给，调用方看状态，不用看文字猜
@@ -163,6 +167,34 @@ public:
     void setContextDigestWorker(DigestWorker worker) { this->digestWorker = std::move(worker); }
 
 private:
+    // reply() 的几段，前一段的产物交给后一段：记下问题 → 准备请求 → 请求并跑工具 → 核对 → 存下答复
+    struct StoredQuestion;
+    struct PreparedRequest;
+    struct AskedModel;
+    StoredQuestion storeQuestion(const ConversationScope &scope, const std::string &text) const;
+    // 空 = 模型没注册
+    std::optional<PreparedRequest> prepare(const ConversationScope &scope, const std::string &text,
+                                           const StoredQuestion &question, ReplyExtras extras) const;
+    AskedModel askWithTools(PreparedRequest prepared, const ToolContext &context) const;
+    affect::SettledReply checkedWords(const ChatCallBundle &call, const std::string &lengthTier,
+                                      const std::string &words, std::string &finishReason) const;
+    void storeAnswer(const ConversationScope &scope, const std::string &text, const StoredQuestion &question,
+                     const std::string &words, const std::vector<std::string> &annotations) const;
+
+    // 准备请求时用的
+    std::string currentDigest(const ConversationScope &scope, const ChatCallBundle &call) const;
+    std::vector<std::string> offeredToolsFor(const ConversationScope &scope,
+                                             const ReplyConstraints *constraints) const;
+    void offerTools(ChatRequest &request, const std::vector<std::string> &names) const;
+    void appendTurnNotes(ChatRequest &request, CurrentImageRoute imageRoute, const std::string &tailNote,
+                         const ReplyConstraints *constraints) const;
+    RecallTrace attachMemory(ChatRequest &request, const ConversationScope &scope, const std::string &text,
+                             const StoredQuestion &question, bool historyIsReady) const;
+    // 请求模型时用的
+    static ToolContext toolContextFor(const ConversationScope &scope, const std::string &text,
+                                      const StoredQuestion &question, const std::string &modelName);
+    ChatResponse askFirst(ChatCallBundle &call, CurrentImageRoute imageRoute) const;
+
     Dock &dock;
     UserSessionService &userSession;
     const ModelRegistry &models;

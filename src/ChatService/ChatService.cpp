@@ -36,289 +36,388 @@ std::string scopeLabel(const ConversationScope &scope)
 }
 } // namespace
 
-ChatReply ChatService::reply(const ConversationScope &scope, const std::string &text, ReplyExtras extras)
+// 对方这句话记在哪
+struct ChatService::StoredQuestion
 {
-    const ReplyConstraints *const constraints = extras.constraints;
-    const bool historyIsReady = extras.readyHistory.has_value();
-    ChatReply resultReply;
-    // 1. 增量追加用户这句（内存 + SQLite 同步落盘）：上下文对所有用户开放。
-    // 只落用户原文；请求级临时上下文（群背景）不经过本函数持久化。
-    const int64_t userMessageId =
-        scope.historyOf ? this->userSession.appendMessage(*scope.historyOf, "user", text, scope.id) : 0;
-    resultReply.user_message_id = userMessageId;
-    resultReply.source_id = scope.historyOf ? userMessageId : this->memoryService.latestSourceId();
+    int64_t rowId = 0;    // 会话历史里的行号；没留历史时为 0
+    int64_t sourceId = 0; // 记进长期记忆时的来源；没留历史时是借来的
     // 长期记忆按说话人找原文、按说话人撤回：历史记在别人名下、或没留历史时，这个行号对说话人来说不是自己的行
-    const bool rowsBelongToSpeaker = scope.historyOf == scope.speaker;
+    bool belongsToSpeaker = false;
+};
 
-    // 2. 构造请求包（USS 负责裁切、查模型、拼超参数）
-    auto bundleOpt = this->userSession.buildChatRequest(
-        RequestSources{scope.historyOf, scope.personaOf}, true,
-        constraints == nullptr || constraints->serviceContract);
-    if (!bundleOpt)
-    {
-        LOG_ERROR("ChatService::reply 模型未注册，user_id=" + std::to_string(scope.personaOf));
-        return failedReply(std::move(resultReply), ReplyFailure::ModelNotRegistered);
-    }
-    auto &bundle = *bundleOpt;
-    if (historyIsReady)
-    {
-        // 下面各处都往最后一条 user 消息上加东西：另起一条接住，现成的那份就不会被改
-        bundle.request.history = std::move(*extras.readyHistory);
-        bundle.request.history.push_back({"user", {}});
-    }
-    else if (!scope.historyOf)
-        bundle.request.history.push_back({"user", text}); // 不带历史时，当前这句由这里放进请求
+// 可以发出去的请求
+struct ChatService::PreparedRequest
+{
+    ChatCallBundle call;
+    std::vector<std::string> offeredTools; // 工具表、使用规则、工具循环的开放名单都是这一份
+    CurrentImageRoute imageRoute = CurrentImageRoute::None;
+    RecallTrace recalled; // 自动召回真放进请求的
+};
 
-    // 滚动摘要（2026-11-08）：锚点这一轮前移时，把移出窗口的原文在锁外交杂务模型
-    // 合并进摘要；失败或未注入 worker 时保留旧摘要，被移出的那段丢弃（此前行为）
-    std::string contextDigest = bundle.digest_before;
-    if (scope.historyOf && !bundle.evicted_lines.empty() && this->digestWorker)
-    {
-        const std::string merged = mergeDigest(this->digestWorker, kPrivateChatDigestSystem,
-                                               contextDigest, bundle.evicted_lines, scope.id);
-        if (!merged.empty())
-        {
-            contextDigest = merged;
-            this->userSession.setContextDigest(*scope.historyOf, contextDigest);
-        }
-        else
-        {
-            LOG_WARNING("私聊上下文摘要合并失败（杂务模型无返回）：保留旧摘要，移出窗口的原文丢弃");
-        }
-    }
+// 工具循环跑完之后
+struct ChatService::AskedModel
+{
+    ToolLoopResult loop;
+    ChatCallBundle call; // 请求此时的样子，工具来回都在里面；不合格重说时接着它
+};
 
-    // 请求级临时上下文只修改请求副本，不写会话历史、不参与召回/提取
-    if (!extras.requestContext.empty() &&
-        !appendTransientUserContext(bundle.request, extras.requestContext))
-        LOG_WARNING("请求上下文注入失败：请求中没有 user 消息");
+namespace
+{
+// 这一轮的答复，还没核对
+struct Answer
+{
+    std::string words;
+    std::string finishReason;
+    bool fromTool = false; // 工具的终态结果就是答复，不是她的话
+};
 
-    // 单轮情境注记紧跟服务契约：行为约束归 system，先于后续工具规则注入
-    if (!extras.situationNote.empty())
-        bundle.request.system_prompt += extras.situationNote;
-    // 计划的分寸注记（R1.c）紧跟情境注记；无约束时不改动
-    if (constraints != nullptr)
-        bundle.request.system_prompt += planNote(*constraints);
+Answer answerOf(const ToolLoopResult &loop)
+{
+    const bool fromTool = loop.stop == ToolLoopStop::Terminal;
+    return {fromTool ? loop.terminal_content : loop.response.content, loop.response.finish_reason, fromTool};
+}
 
-    const CurrentImageRoute imageRoute = routeCurrentImage(
-        bundle.request, bundle.model, bundle.model_name, std::move(extras.currentImage));
+bool wasCancelled(const ToolLoopResult &loop)
+{
+    return loop.stop == ToolLoopStop::Cancelled || loop.stop == ToolLoopStop::ToolCancelled;
+}
 
-    // 3. 塞入可用工具。使用规则由各工具自带（Tool::usageGuidance），经 composeToolGuidance
-    // 按固定顺序组装：生产工具集下与此前手写的规则文本逐字节一致（system 前缀缓存稳定）
-    // 计划收窄（R1.c）：工具表、使用规则与下方工具循环的开放名单用同一份过滤结果
-    //（规则不提没开放的工具，免得诱导调用后被拒、白耗一趟工具轮）
-    // 可用工具（Tool::available，如联网工具的启用开关）在这里取一次，工具表与使用规则用同一份
-    // 工具适用场合（Tool::offeredIn）：群里被 @ 时才有 leave_topic 这类只在群里有意义的工具；
-    // 管理员私聊里才有认识账本的工具（ADR-028）
-    std::vector<std::string> offeredToolNames =
-        this->tools.namesIn(venueOf(scope.sharedScopeId, scope.speaker, managerId));
-    if (constraints != nullptr)
-        offeredToolNames = filterToolNames(offeredToolNames, constraints->toolPolicy,
-                                           constraints->allowedTools);
-    bundle.request.tools.clear();
-    for (const std::string &name : offeredToolNames)
-        if (const std::optional<std::string> schema = this->tools.schemaFor(name))
-            bundle.request.tools.push_back(*schema);
-    bundle.request.system_prompt += composeToolGuidance(
-        this->tools, offeredToolNames, GuidanceScene::Conversation, {localDateIsoOf(this->clock())});
-    // 每轮互斥的路由指令必须注入消息尾部而不是 system：
-    // system 位于前缀最前端，图片/文本交替会反复作废整个前缀缓存
-    if (imageRoute == CurrentImageRoute::NativeMultimodal)
-        appendNoteIfAny(bundle.request, imageNotes.attached);
-    else if (imageRoute == CurrentImageRoute::ToolFallback)
-        appendNoteIfAny(bundle.request, imageNotes.notAttached);
-    // 调用方给的当轮尾部注记（R2.2 连发：后面还有哪几条、会各自单独回复）
-    appendNoteIfAny(bundle.request, extras.tailNote);
-    // 计划 v2 的本轮任务句（经历层 E1）：每轮都变，同样只进请求副本的尾部
-    if (constraints != nullptr && !constraints->taskNote.empty())
-        appendContextNote(bundle.request, constraints->taskNote);
-
-    RecallTrace automaticTrace;
-    const std::string automaticRecall = this->memoryService.recallForMessage(
-        scope.speaker, text, userMessageId, &automaticTrace, scope.automaticReach);
-    if (!automaticRecall.empty())
-    {
-        if (historyIsReady ? attachRecallAsBackground(bundle.request, automaticRecall)
-                           : attachRecallContext(bundle.request, automaticRecall))
-            resultReply.recalled = automaticTrace; // 真放进请求了才算她拿到（S3d）
-        else
-            LOG_WARNING("自动召回证据注入失败：请求中没有 user 消息");
-    }
-    // 早前对话摘要与召回证据同一注入点，后注入以位于召回块之前；只改请求副本
-    if (!contextDigest.empty() && !attachDigestContext(bundle.request, contextDigest))
-        LOG_WARNING("早前对话摘要注入失败：请求中没有 user 消息");
-    // 没有只这一次用的东西，就不留空的一条：现成的历史原样发出，下一次才能接着用它的缓存
-    if (historyIsReady && bundle.request.history.back().content.empty() &&
-        bundle.request.history.back().images.empty())
-        bundle.request.history.pop_back();
-
-    // 4. 调用 LLM + 工具调用循环
-    LOG_INFO("请求模型：" + scopeLabel(scope));
-    bundle.request.usage_label = extras.usageLabel;
-    bundle.request.conversation_id = scope.id;
-    ChatResponse response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
-    if (response.cancelled)
-        return resultReply;
-    if (imageRoute == CurrentImageRoute::NativeMultimodal &&
-        response.multimodal_unsupported)
-    {
-        const std::size_t removedImages = removeRequestImages(bundle.request);
-        LOG_WARNING("当前主模型接口明确拒绝多模态内容，已移除 " +
-                    std::to_string(removedImages) + " 张图片，改由看图工具查看");
-        appendNoteIfAny(bundle.request, imageNotes.takenBack);
-        response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
-        if (response.cancelled)
-            return resultReply;
-    }
-
-    // 往后的各轮：工具结果之后、轮数到顶的收尾、不合格重说
-    bundle.request.usage_label = followUpUsageLabel(extras.usageLabel);
-    // 工具循环（Application/ToolLoop，与话题会话轮共用同一实现）：≤max_tool_rounds 轮，
-    // 超限时追加收尾注再请求一次；terminal/出站消息结束循环
-    ToolLoopHooks hooks;
-    hooks.maxRounds = max_tool_rounds;
-    hooks.request = [this, &bundle](const std::vector<ChatMessage> &)
-    { return this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request); };
-    hooks.permitted = [this, &scope](const Tool &tool)
-    { return !tool.requiresAdmin() || scope.speaker == managerId; };
-    // 开放名单恒与工具表同一份：模型点了这一场合没给它的工具（如群里点认识账本）按“未开放”拒绝
-    hooks.offered = [&offeredToolNames](const std::string &name)
-    {
-        return std::find(offeredToolNames.begin(), offeredToolNames.end(), name) !=
-               offeredToolNames.end();
-    };
-    hooks.onRoundLimit = [this, &bundle](std::vector<ChatMessage> &history)
-    {
-        // 到达轮次上限不丢弃证据：让模型基于已有结果收尾作答
-        LOG_WARNING("工具调用轮次超过上限，基于已有证据收尾作答");
-        // 收尾指令作为 user 消息追加在尾部，tools 表原样保留：
-        // 清空 tools 会改动前缀最前端，使该请求的全量历史缓存作废
-        ChatMessage wrapUpNote;
-        wrapUpNote.role = "user";
-        wrapUpNote.content =
-            "[系统注] 工具调用轮次已达上限，不得再调用任何工具。"
-            "必须基于对话中已有的工具证据直接回答用户最初的问题，"
-            "证据不足时明确说明具体缺了什么，不要请用户重试。";
-        history.push_back(std::move(wrapUpNote));
-        return this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
-    };
-    ToolContext toolContext;
-    toolContext.user_id = scope.speaker;
-    toolContext.user_message_id = userMessageId;
-    toolContext.user_text = text;
-    toolContext.shared_scope_id = scope.sharedScopeId;
-    toolContext.conversation_id = scope.id;
-    toolContext.recall_reach = scope.toolReach;
-    toolContext.has_source_rows = rowsBelongToSpeaker;
-    toolContext.borrowed_source_id = rowsBelongToSpeaker ? 0 : resultReply.source_id;
-    toolContext.model_name = bundle.model_name;
-    toolContext.user_images_by_id_only = scope.speakerImagesByIdOnly;
-    toolContext.readable_cards = scope.readableCards;
-    toolContext.whole_cards = scope.wholeCards;
-    toolContext.card_notes = scope.cardNotes;
-    toolContext.echo_whole_cards = scope.echoWholeCards;
-    toolContext.reminder_place_of = scope.reminderPlaceOf;
-    ToolLoopResult loop = runToolLoop(bundle.request.history, std::move(response), &this->tools,
-                                      toolContext, hooks);
-    resultReply.outbound_messages = std::move(loop.outbound_messages);
-    resultReply.toolRecalled = loop.recalled;
-    if (loop.stop == ToolLoopStop::Cancelled || loop.stop == ToolLoopStop::ToolCancelled)
-        return resultReply;
-    resultReply.lookups = std::move(loop.lookups);
-    resultReply.toolsSawPersonal = loop.personal;
+std::optional<ReplyFailure> failureOf(const ToolLoopResult &loop)
+{
     if (loop.stop == ToolLoopStop::RoundLimit)
     {
         LOG_WARNING("收尾请求仍然要求调用工具，强制结束");
-        return failedReply(std::move(resultReply), ReplyFailure::ToolRoundsExhausted);
+        return ReplyFailure::ToolRoundsExhausted;
     }
-    response = std::move(loop.response);
-    const std::vector<std::string> &contextAnnotations = loop.context_annotations;
-    const bool terminalToolResult = loop.stop == ToolLoopStop::Terminal;
-    const bool suppressTerminalTextReply = loop.suppress_text_reply;
-    const std::string &terminalToolContent = loop.terminal_content;
-
-    // 5. 错误处理
-    if (response.code != 200 && !terminalToolResult)
+    if (loop.response.code != 200 && loop.stop != ToolLoopStop::Terminal)
     {
-        LOG_ERROR("模型服务报错：" + service_failure::forLog(response.code, response.error_message));
-        return failedReply(std::move(resultReply), ReplyFailure::ModelServiceError);
+        LOG_ERROR("模型服务报错：" + service_failure::forLog(loop.response.code, loop.response.error_message));
+        return ReplyFailure::ModelServiceError;
     }
+    return std::nullopt;
+}
 
-    std::string LLM_content = terminalToolResult ? terminalToolContent : response.content;
-    if (LLM_content.empty())
-    {
-        // HTTP 200 的返回里也可能带着错误对象（见 Port/LLMPort.h）
-        LOG_WARNING("模型没给内容：" + service_failure::forLog(response.code, response.error_message));
-        resultReply.status = ReplyStatus::NoContent;
-        return resultReply;
-    }
-
-    // 结构核对（经历层 E1“后核”，计划 v2 生效时）：落库之前核对她这句，不合格重说一次。
-    // 重说的请求是副本：她那句作为 assistant 消息，再追加一条说明哪里不合格的 user 消息，工具表
-    // 不动（前缀缓存）；第二次要工具、失败或没有文字时按第一次的文字下结论。工具的终态结果不是她的话，不核对
-    const bool checking = constraints != nullptr && !constraints->lengthTier.empty();
-    // 最后用的那句话的结束原因：重说成功后以第二次的为准
-    std::string finishReason = response.finish_reason;
-    if (checking && !terminalToolResult)
-    {
-        const affect::SettledReply settled = affect::checkWithRetry(
-            LLM_content, affect::lengthTierOr(constraints->lengthTier),
-            [this, &bundle, &LLM_content, &finishReason](const std::string &note) -> std::optional<std::string>
-            {
-                LOG_INFO("结构核对：回复不合格，重说一次");
-                ChatRequest retry = bundle.request;
-                retry.history.push_back({"assistant", LLM_content});
-                retry.history.push_back({"user", "[系统注] " + note});
-                const ChatResponse again =
-                    this->dock.RequestChat(bundle.model, bundle.model_name, retry);
-                if (again.cancelled || again.code != 200 || !again.tool_calls.empty() ||
-                    utils::trim(again.content).empty())
-                    return std::nullopt;
-                finishReason = again.finish_reason;
-                return again.content;
-            });
-        resultReply.checkDeviation = settled.deviation;
-        if (!settled.deviation.empty())
-            LOG_INFO("结构核对偏差：" + settled.deviation);
-        if (!settled.send)
-            return resultReply; // 不发（Silent）：不落 assistant 消息
-        LLM_content = settled.text;
-    }
-
-    // 5. 增量追加助手回复（内存 + SQLite 同步落盘），并入长期记忆提取队列
-    if (scope.historyOf)
-    {
-        std::string persistedAssistantContent = LLM_content;
-        for (const auto &annotation : contextAnnotations)
-            persistedAssistantContent += "\n" + annotation;
-        const int64_t assistantMessageId = this->userSession.appendMessage(
-            *scope.historyOf, "assistant", persistedAssistantContent, scope.id);
-        this->memoryService.enqueueTurn(scope.speaker, text, LLM_content, userMessageId, assistantMessageId,
-                                        scope.id, rowsBelongToSpeaker);
-    }
-
-    // 6. 回答被截断或拦下：她的话保持原样，这件事另外带出去
-    std::optional<ReplyNotice> notice;
+// 回答被截断或拦下：她的话保持原样，这件事另外带出去
+std::optional<ReplyNotice> noticeOf(const std::string &finishReason)
+{
     if (finishReason == "length")
     {
         LOG_WARNING("该模型的回答长度超出了管理员设定的最大限制...");
-        notice = ReplyNotice::Truncated;
+        return ReplyNotice::Truncated;
     }
-    else if (finishReason == "content_filter")
+    if (finishReason == "content_filter")
     {
         LOG_WARNING("该模型的回答内容被AI morality filter拦截...");
-        notice = ReplyNotice::ContentFiltered;
+        return ReplyNotice::ContentFiltered;
+    }
+    return std::nullopt;
+}
+
+ChatMessage wrapUpNote()
+{
+    // 收尾指令作为 user 消息追加在尾部，tools 表原样保留：
+    // 清空 tools 会改动前缀最前端，使该请求的全量历史缓存作废
+    return {"user", "[系统注] 工具调用轮次已达上限，不得再调用任何工具。"
+                    "必须基于对话中已有的工具证据直接回答用户最初的问题，"
+                    "证据不足时明确说明具体缺了什么，不要请用户重试。"};
+}
+} // namespace
+
+ChatReply ChatService::reply(const ConversationScope &scope, const std::string &text, ReplyExtras extras)
+{
+    const ReplyConstraints *const constraints = extras.constraints;
+    const StoredQuestion question = storeQuestion(scope, text);
+    ChatReply result;
+    result.user_message_id = question.rowId;
+    result.source_id = question.sourceId;
+
+    std::optional<PreparedRequest> prepared = prepare(scope, text, question, std::move(extras));
+    if (!prepared)
+        return failedReply(std::move(result), ReplyFailure::ModelNotRegistered);
+    result.recalled = prepared->recalled;
+
+    LOG_INFO("请求模型：" + scopeLabel(scope));
+    const ToolContext toolContext = toolContextFor(scope, text, question, prepared->call.model_name);
+    const AskedModel asked = askWithTools(std::move(*prepared), toolContext);
+    const ToolLoopResult &loop = asked.loop;
+    result.outbound_messages = loop.outbound_messages;
+    result.toolRecalled = loop.recalled;
+    if (wasCancelled(loop))
+        return result;
+    result.lookups = loop.lookups;
+    result.toolsSawPersonal = loop.personal;
+    if (const std::optional<ReplyFailure> failure = failureOf(loop))
+        return failedReply(std::move(result), *failure);
+
+    Answer answer = answerOf(loop);
+    if (answer.words.empty())
+    {
+        // HTTP 200 的返回里也可能带着错误对象（见 Port/LLMPort.h）
+        LOG_WARNING("模型没给内容：" + service_failure::forLog(loop.response.code, loop.response.error_message));
+        result.status = ReplyStatus::NoContent;
+        return result;
     }
 
-    LOG_INFO("模型回复：" + scopeLabel(scope) + "，" + log_text::charCount(LLM_content));
-    if (!suppressTerminalTextReply)
+    // 结构核对（经历层 E1“后核”，计划 v2 生效时）：落库之前核对她这句
+    if (constraints != nullptr && !constraints->lengthTier.empty() && !answer.fromTool)
     {
-        resultReply.status = ReplyStatus::Spoke;
-        resultReply.text = LLM_content;
-        // 只有空白等于没说话，不单独发一条提示
-        if (!utils::trim(LLM_content).empty())
-            resultReply.notice = notice;
+        const affect::SettledReply settled =
+            checkedWords(asked.call, constraints->lengthTier, answer.words, answer.finishReason);
+        result.checkDeviation = settled.deviation;
+        if (!settled.send)
+            return result; // 不发（Silent）：不落 assistant 消息
+        answer.words = settled.text;
     }
-    return resultReply;
+
+    storeAnswer(scope, text, question, answer.words, loop.context_annotations);
+
+    const std::optional<ReplyNotice> notice = noticeOf(answer.finishReason);
+    LOG_INFO("模型回复：" + scopeLabel(scope) + "，" + log_text::charCount(answer.words));
+    if (loop.suppress_text_reply)
+        return result;
+    result.status = ReplyStatus::Spoke;
+    result.text = answer.words;
+    // 只有空白等于没说话，不单独发一条提示
+    if (!utils::trim(answer.words).empty())
+        result.notice = notice;
+    return result;
+}
+
+ChatService::StoredQuestion ChatService::storeQuestion(const ConversationScope &scope, const std::string &text) const
+{
+    // 只落用户原文：请求级临时上下文（群背景）不经过这里
+    StoredQuestion question;
+    if (scope.historyOf)
+        question.rowId = this->userSession.appendMessage(*scope.historyOf, "user", text, scope.id);
+    question.sourceId = scope.historyOf ? question.rowId : this->memoryService.latestSourceId();
+    question.belongsToSpeaker = scope.historyOf == scope.speaker;
+    return question;
+}
+
+// 各段的先后就是请求里的先后，也决定前缀缓存能不能接上，不要调换
+std::optional<ChatService::PreparedRequest> ChatService::prepare(const ConversationScope &scope,
+                                                                 const std::string &text,
+                                                                 const StoredQuestion &question,
+                                                                 ReplyExtras extras) const
+{
+    const ReplyConstraints *const constraints = extras.constraints;
+    // USS 负责裁切、查模型、拼超参数
+    std::optional<ChatCallBundle> bundle =
+        this->userSession.buildChatRequest(RequestSources{scope.historyOf, scope.personaOf}, true,
+                                           constraints == nullptr || constraints->serviceContract);
+    if (!bundle)
+    {
+        LOG_ERROR("ChatService::reply 模型未注册，user_id=" + std::to_string(scope.personaOf));
+        return std::nullopt;
+    }
+    PreparedRequest prepared;
+    prepared.call = std::move(*bundle);
+    ChatRequest &request = prepared.call.request;
+    request.usage_label = extras.usageLabel;
+    request.conversation_id = scope.id;
+
+    const bool historyIsReady = extras.readyHistory.has_value();
+    if (historyIsReady)
+    {
+        // 下面各处都往最后一条 user 消息上加东西：另起一条接住，现成的那份就不会被改
+        request.history = std::move(*extras.readyHistory);
+        request.history.push_back({"user", {}});
+    }
+    else if (!scope.historyOf)
+        request.history.push_back({"user", text}); // 不带历史时，当前这句由这里放进请求
+    const std::string digest = currentDigest(scope, prepared.call);
+
+    if (!extras.requestContext.empty() && !appendTransientUserContext(request, extras.requestContext))
+        LOG_WARNING("请求上下文注入失败：请求中没有 user 消息");
+    // 单轮情境注记紧跟服务契约：行为约束归 system，先于后续工具规则注入。计划的分寸注记（R1.c）跟在它后面
+    request.system_prompt += extras.situationNote;
+    if (constraints != nullptr)
+        request.system_prompt += planNote(*constraints);
+
+    prepared.imageRoute = routeCurrentImage(request, prepared.call.model, prepared.call.model_name,
+                                            std::move(extras.currentImage));
+    prepared.offeredTools = offeredToolsFor(scope, constraints);
+    offerTools(request, prepared.offeredTools);
+
+    appendTurnNotes(request, prepared.imageRoute, extras.tailNote, constraints);
+    prepared.recalled = attachMemory(request, scope, text, question, historyIsReady);
+    // 早前对话摘要与召回证据同一注入点，后注入以位于召回块之前；只改请求副本
+    if (!digest.empty() && !attachDigestContext(request, digest))
+        LOG_WARNING("早前对话摘要注入失败：请求中没有 user 消息");
+    // 没有只这一次用的东西，就不留空的一条：现成的历史原样发出，下一次才能接着用它的缓存
+    if (historyIsReady && request.history.back().content.empty() && request.history.back().images.empty())
+        request.history.pop_back();
+    return prepared;
+}
+
+// 滚动摘要（2026-11-08）：锚点这一轮前移时，把移出窗口的原文在锁外交杂务模型合并进摘要；
+// 失败时保留旧摘要，被移出的那段丢弃
+std::string ChatService::currentDigest(const ConversationScope &scope, const ChatCallBundle &call) const
+{
+    if (!scope.historyOf || call.evicted_lines.empty() || !this->digestWorker)
+        return call.digest_before;
+    const std::string merged = mergeDigest(this->digestWorker, kPrivateChatDigestSystem, call.digest_before,
+                                           call.evicted_lines, scope.id);
+    if (merged.empty())
+    {
+        LOG_WARNING("私聊上下文摘要合并失败（杂务模型无返回）：保留旧摘要，移出窗口的原文丢弃");
+        return call.digest_before;
+    }
+    this->userSession.setContextDigest(*scope.historyOf, merged);
+    return merged;
+}
+
+// 先按场合（Tool::offeredIn）与可用性取，再按计划收窄（R1.c）
+std::vector<std::string> ChatService::offeredToolsFor(const ConversationScope &scope,
+                                                      const ReplyConstraints *constraints) const
+{
+    const std::vector<std::string> names =
+        this->tools.namesIn(venueOf(scope.sharedScopeId, scope.speaker, managerId));
+    if (constraints == nullptr)
+        return names;
+    return filterToolNames(names, constraints->toolPolicy, constraints->allowedTools);
+}
+
+// 工具表与使用规则用同一份名单：规则不提没开放的工具，免得诱导调用后被拒、白耗一趟工具轮
+void ChatService::offerTools(ChatRequest &request, const std::vector<std::string> &names) const
+{
+    request.tools.clear();
+    for (const std::string &name : names)
+        if (const std::optional<std::string> schema = this->tools.schemaFor(name))
+            request.tools.push_back(*schema);
+    request.system_prompt += composeToolGuidance(this->tools, names, GuidanceScene::Conversation,
+                                                 {localDateIsoOf(this->clock())});
+}
+
+// 每轮都变的话放在消息尾部而不是 system：system 在前缀最前端，一变整个前缀缓存就作废
+void ChatService::appendTurnNotes(ChatRequest &request, CurrentImageRoute imageRoute, const std::string &tailNote,
+                                  const ReplyConstraints *constraints) const
+{
+    if (imageRoute == CurrentImageRoute::NativeMultimodal)
+        appendNoteIfAny(request, imageNotes.attached);
+    else if (imageRoute == CurrentImageRoute::ToolFallback)
+        appendNoteIfAny(request, imageNotes.notAttached);
+    appendNoteIfAny(request, tailNote);
+    if (constraints != nullptr)
+        appendNoteIfAny(request, constraints->taskNote); // 计划 v2 的本轮任务句（经历层 E1）
+}
+
+// 自动召回。返回真放进请求的条目：没放进去就不算她拿到（S3d）
+RecallTrace ChatService::attachMemory(ChatRequest &request, const ConversationScope &scope, const std::string &text,
+                                      const StoredQuestion &question, bool historyIsReady) const
+{
+    RecallTrace trace;
+    const std::string evidence =
+        this->memoryService.recallForMessage(scope.speaker, text, question.rowId, &trace, scope.automaticReach);
+    if (evidence.empty())
+        return {};
+    if (historyIsReady ? attachRecallAsBackground(request, evidence) : attachRecallContext(request, evidence))
+        return trace;
+    LOG_WARNING("自动召回证据注入失败：请求中没有 user 消息");
+    return {};
+}
+
+ToolContext ChatService::toolContextFor(const ConversationScope &scope, const std::string &text,
+                                        const StoredQuestion &question, const std::string &modelName)
+{
+    ToolContext context;
+    context.user_id = scope.speaker;
+    context.user_message_id = question.rowId;
+    context.user_text = text;
+    context.shared_scope_id = scope.sharedScopeId;
+    context.conversation_id = scope.id;
+    context.recall_reach = scope.toolReach;
+    context.has_source_rows = question.belongsToSpeaker;
+    context.borrowed_source_id = question.belongsToSpeaker ? 0 : question.sourceId;
+    context.model_name = modelName;
+    context.user_images_by_id_only = scope.speakerImagesByIdOnly;
+    context.readable_cards = scope.readableCards;
+    context.whole_cards = scope.wholeCards;
+    context.card_notes = scope.cardNotes;
+    context.echo_whole_cards = scope.echoWholeCards;
+    context.reminder_place_of = scope.reminderPlaceOf;
+    return context;
+}
+
+// 第一次请求。接口明确不收图片时撤掉图片再问一次
+ChatResponse ChatService::askFirst(ChatCallBundle &call, CurrentImageRoute imageRoute) const
+{
+    ChatResponse response = this->dock.RequestChat(call.model, call.model_name, call.request);
+    if (response.cancelled || imageRoute != CurrentImageRoute::NativeMultimodal || !response.multimodal_unsupported)
+        return response;
+    const std::size_t removedImages = removeRequestImages(call.request);
+    LOG_WARNING("当前主模型接口明确拒绝多模态内容，已移除 " + std::to_string(removedImages) +
+                " 张图片，改由看图工具查看");
+    appendNoteIfAny(call.request, imageNotes.takenBack);
+    return this->dock.RequestChat(call.model, call.model_name, call.request);
+}
+
+// 请求模型并跑工具循环（Application/ToolLoop，与话题会话轮共用同一实现）
+ChatService::AskedModel ChatService::askWithTools(PreparedRequest prepared, const ToolContext &context) const
+{
+    ChatCallBundle call = std::move(prepared.call);
+    ChatResponse first = askFirst(call, prepared.imageRoute);
+    // 往后的各轮：工具结果之后、轮数到顶的收尾、不合格重说
+    call.request.usage_label = followUpUsageLabel(call.request.usage_label);
+
+    ToolLoopHooks hooks;
+    hooks.maxRounds = max_tool_rounds;
+    hooks.request = [this, &call](const std::vector<ChatMessage> &)
+    { return this->dock.RequestChat(call.model, call.model_name, call.request); };
+    hooks.permitted = [this, &context](const Tool &tool)
+    { return !tool.requiresAdmin() || context.user_id == managerId; };
+    // 模型点了这一场合没给它的工具（如群里点认识账本）按“未开放”拒绝
+    hooks.offered = [&offered = prepared.offeredTools](const std::string &name)
+    { return std::find(offered.begin(), offered.end(), name) != offered.end(); };
+    hooks.onRoundLimit = [this, &call](std::vector<ChatMessage> &history)
+    {
+        // 到达轮次上限不丢弃证据：让模型基于已有结果收尾作答
+        LOG_WARNING("工具调用轮次超过上限，基于已有证据收尾作答");
+        history.push_back(wrapUpNote());
+        return this->dock.RequestChat(call.model, call.model_name, call.request);
+    };
+    ToolLoopResult loop = runToolLoop(call.request.history, std::move(first), &this->tools, context, hooks);
+    return {std::move(loop), std::move(call)};
+}
+
+// 核对她这句，不合格重说一次。重说的请求是副本：她那句作为 assistant 消息，再追加一条说明哪里不合格的
+// user 消息，工具表不动（前缀缓存）；第二次要工具、失败或没有文字时按第一次的文字下结论。
+// finishReason：重说成功后换成第二次的
+affect::SettledReply ChatService::checkedWords(const ChatCallBundle &call, const std::string &lengthTier,
+                                               const std::string &words, std::string &finishReason) const
+{
+    affect::SettledReply settled = affect::checkWithRetry(
+        words, affect::lengthTierOr(lengthTier),
+        [this, &call, &words, &finishReason](const std::string &note) -> std::optional<std::string>
+        {
+            LOG_INFO("结构核对：回复不合格，重说一次");
+            ChatRequest retry = call.request;
+            retry.history.push_back({"assistant", words});
+            retry.history.push_back({"user", "[系统注] " + note});
+            const ChatResponse again = this->dock.RequestChat(call.model, call.model_name, retry);
+            if (again.cancelled || again.code != 200 || !again.tool_calls.empty() ||
+                utils::trim(again.content).empty())
+                return std::nullopt;
+            finishReason = again.finish_reason;
+            return again.content;
+        });
+    if (!settled.deviation.empty())
+        LOG_INFO("结构核对偏差：" + settled.deviation);
+    return settled;
+}
+
+// 她的话连同工具留下的注记写进历史，再送去提取长期记忆（那里只要她的话）
+void ChatService::storeAnswer(const ConversationScope &scope, const std::string &text, const StoredQuestion &question,
+                              const std::string &words, const std::vector<std::string> &annotations) const
+{
+    if (!scope.historyOf)
+        return;
+    std::string stored = words;
+    for (const std::string &annotation : annotations)
+        stored += "\n" + annotation;
+    const int64_t rowId = this->userSession.appendMessage(*scope.historyOf, "assistant", stored, scope.id);
+    this->memoryService.enqueueTurn(scope.speaker, text, words, question.rowId, rowId, scope.id,
+                                    question.belongsToSpeaker);
 }
 
 std::string ChatService::toolGuidance(GuidanceScene scene, ToolVenue venue) const
