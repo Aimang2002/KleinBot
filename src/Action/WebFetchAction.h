@@ -43,6 +43,10 @@ public:
     {
         return webFetchUsageGuidance(scene);
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return webFetchGuidancePlace(scene);
+    }
     std::string lookedUp(const nlohmann::json &arguments) const override;
 
 private:

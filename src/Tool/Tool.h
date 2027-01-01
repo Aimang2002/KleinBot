@@ -1,6 +1,7 @@
 #ifndef TOOL_H
 #define TOOL_H
 
+#include <optional>
 #include <string>
 #include <vector>
 #include "ToolContext.h"
@@ -59,9 +60,12 @@ public:
     virtual bool offeredIn(ToolVenue) const { return true; }
 
     // 工具自带的使用规则（何时该用我、用完怎么做），由 Application/ToolGuidance 的
-    // composeToolGuidance 按场景、按固定顺序拼进 system prompt；没有规则返回空串。
+    // composeToolGuidance 按场景拼进 system prompt；没有规则返回空串。
     // 文本必须稳定（只随 context 里的日期等运行时锚点变化）：它位于前缀缓存最前端
     virtual std::string usageGuidance(GuidanceScene, const GuidanceContext &) const { return {}; }
+
+    // 使用规则排在第几（先后都列在 Action/GuidanceOrder.h）。不声明的按开放顺序接在最后
+    virtual std::optional<GuidancePlace> guidancePlace(GuidanceScene) const { return std::nullopt; }
 
     // 这次调用查的是什么，一句话（如“上网搜了‘X’”），args 同 execute。给了，这句话和查到的结果就会留到
     // 以后几轮（ADR-056）；默认为空 = 不留。只有查资料的工具才给：结果会被一直看到，不能是别人不能知道的

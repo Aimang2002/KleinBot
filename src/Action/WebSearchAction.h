@@ -23,6 +23,10 @@ public:
     {
         return webSearchUsageGuidance(scene, context);
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return webSearchGuidancePlace(scene);
+    }
     std::string lookedUp(const nlohmann::json &arguments) const override;
 
 private:

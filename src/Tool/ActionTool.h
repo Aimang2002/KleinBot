@@ -26,6 +26,10 @@ public:
     {
         return action.usageGuidance(scene, context);
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return action.guidancePlace(scene);
+    }
     std::string lookedUp(const std::string &args) const override { return action.lookedUp(parseToolArguments(args)); }
 
     ToolResult execute(const std::string &args, const ToolContext &context) override

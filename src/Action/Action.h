@@ -7,6 +7,7 @@
 #include "../Port/UsageGuidance.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,8 @@ public:
     virtual bool managerPrivateOnly() const { return false; }
     // 暴露为工具时的使用规则（经 ActionTool::usageGuidance 转出，语义同 Tool::usageGuidance）
     virtual std::string usageGuidance(GuidanceScene, const GuidanceContext &) const { return {}; }
+    // 使用规则排在第几（经 ActionTool::guidancePlace 转出，语义同 Tool::guidancePlace）
+    virtual std::optional<GuidancePlace> guidancePlace(GuidanceScene) const { return std::nullopt; }
     // 暴露为工具时这次调用查的是什么（经 ActionTool::lookedUp 转出，语义同 Tool::lookedUp）：默认为空 = 不留
     virtual std::string lookedUp(const nlohmann::json &) const { return {}; }
 };

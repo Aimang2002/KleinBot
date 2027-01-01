@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -141,13 +142,15 @@ public:
     SearchResponse search(const SearchRequest &) override { return {}; }
 };
 
-// 依赖重（MemoryService / UserSessionService）的工具用替身注册：名字一致，规则取自
-// 真实类的静态规则文本（真实类的 usageGuidance 同样只转发它）
+// 依赖重（MemoryService / UserSessionService）的工具用替身注册：名字一致，规则与位置取自
+// 真实类的静态函数（真实类的 usageGuidance、guidancePlace 同样只转发它们）
 class GuidanceStubTool : public Tool
 {
 public:
-    GuidanceStubTool(std::string toolName, std::function<std::string(GuidanceScene)> guidance)
-        : toolName(std::move(toolName)), guidance(std::move(guidance)) {}
+    using PlaceIn = std::function<std::optional<GuidancePlace>(GuidanceScene)>;
+
+    GuidanceStubTool(std::string toolName, std::function<std::string(GuidanceScene)> guidance, PlaceIn placeIn = {})
+        : toolName(std::move(toolName)), guidance(std::move(guidance)), placeIn(std::move(placeIn)) {}
 
     std::string name() const override { return toolName; }
     std::string description() const override { return "stub"; }
@@ -156,14 +159,19 @@ public:
     {
         return guidance ? guidance(scene) : std::string();
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return placeIn ? placeIn(scene) : std::nullopt;
+    }
     ToolResult execute(const std::string &, const ToolContext &) override { return {}; }
 
 private:
     std::string toolName;
     std::function<std::string(GuidanceScene)> guidance;
+    PlaceIn placeIn;
 };
 
-// 与 main.cpp 相同的注册顺序（组装顺序与注册顺序无关，由 composeToolGuidance 的布局决定）。
+// 与 main.cpp 相同的注册顺序（组装顺序与注册顺序无关，由各工具声明的位置决定）。
 // 联网两个工具与 main.cpp 一样始终注册（L2.a 稳定外壳），withWeb 只决定它们的活值开关
 class ProductionTools
 {
@@ -188,12 +196,14 @@ public:
         registry.registerTool(std::make_unique<ActionTool>(currentModel));
         registry.registerTool(std::make_unique<GuidanceStubTool>(
             "recall_conversation",
-            [](GuidanceScene scene) { return RecallConversationTool::guidanceText(scene); }));
+            [](GuidanceScene scene) { return RecallConversationTool::guidanceText(scene); },
+            RecallConversationTool::placeIn));
         registry.registerTool(std::make_unique<GenerateImageTool>(images));
         registry.registerTool(std::make_unique<InspectImageTool>(dock, assets, ModelEndpointOptions{}));
         registry.registerTool(std::make_unique<SendImageTool>(assets));
         registry.registerTool(std::make_unique<GuidanceStubTool>(
-            "send_voice", [](GuidanceScene scene) { return SendVoiceTool::guidanceText(scene); }));
+            "send_voice", [](GuidanceScene scene) { return SendVoiceTool::guidanceText(scene); },
+            SendVoiceTool::placeIn));
         registry.registerTool(std::make_unique<ActionTool>(admin));
         if (withReminders)
         {
@@ -374,6 +384,43 @@ TEST(ToolGuidanceTest, ToolsOutsideTheLayoutAppendInOfferedOrderAndIdenticalText
     // 对话场景：固定前导与固定非工具句总在，布局外的工具接在最后
     EXPECT_EQ(composeToolGuidance(registry, {"alpha", "zeta"}, GuidanceScene::Conversation, kContext),
               "\n\n不要把重置对话、重置上下文、设置人格或还原人格转换为工具调用。A。");
+}
+
+// 加一个工具、声明一个中间的位置，就排到中间；先后只看声明，与登记、开放的顺序无关
+TEST(ToolGuidanceTest, NewToolWithADeclaredPlaceGoesInTheMiddle)
+{
+    ProductionTools tools(true, true);
+    ASSERT_TRUE(tools.ready());
+    tools.registry.registerTool(std::make_unique<GuidanceStubTool>(
+        "weather", [](GuidanceScene) { return std::string("问天气时调用 weather。"); },
+        [](GuidanceScene scene)
+        {
+            return GuidancePlace{scene == GuidanceScene::Conversation ? conversation_order::kWebSearch + 1
+                                                                      : group_turn_order::kImages + 1};
+        }));
+
+    const std::string conversation = std::string(kGoldenConversationCore) +
+                                     goldenConversationWebSearch("2026-10-31") + "问天气时调用 weather。" +
+                                     kGoldenConversationWebFetch + kGoldenConversationReminder;
+    std::vector<std::string> offered = tools.registry.names();
+    EXPECT_EQ(composeToolGuidance(tools.registry, offered, GuidanceScene::Conversation, kContext), conversation);
+    std::reverse(offered.begin(), offered.end());
+    EXPECT_EQ(composeToolGuidance(tools.registry, offered, GuidanceScene::Conversation, kContext), conversation);
+
+    EXPECT_EQ(composeToolGuidance(tools.registry, {"weather", "klein_web_fetch", "send_image", "klein_web_search"},
+                                  GuidanceScene::GroupTurn, kContext),
+              std::string(kImageToolNote) + "问天气时调用 weather。" + goldenGroupTurnWebNote(true, true));
+}
+
+// 会话轮里 send_voice 没有排位置：接在联网那组之后，那组的结尾在它前面
+TEST(ToolGuidanceTest, ToolWithoutAPlaceInTheGroupTurnFollowsTheWebGroup)
+{
+    ProductionTools tools(true, true);
+    ASSERT_TRUE(tools.ready());
+    EXPECT_EQ(composeToolGuidance(tools.registry, {"send_voice", "klein_web_search", "inspect_image"},
+                                  GuidanceScene::GroupTurn, kContext),
+              std::string(kImageToolNote) + goldenGroupTurnWebNote(true, false) +
+                  SendVoiceTool::guidanceText(GuidanceScene::GroupTurn));
 }
 
 // 会话轮开放的工具（main.cpp 的 setTools 名单）里，只有查资料的三个把结果留到以后几轮（ADR-056）。

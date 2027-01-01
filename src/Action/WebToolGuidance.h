@@ -3,14 +3,18 @@
 
 /*
  * 联网两工具（klein_web_search / klein_web_fetch）的使用规则（ADR-022）。
- * WebSearchAction / WebFetchAction 的 usageGuidance 返回各自那段；群会话轮里两条引导句
- * 共用一个"[系统注]"头与一句结尾注（定义在 Application/ToolGuidance.cpp），由 composeToolGuidance
- * 的联网分组拼成 "\n\n[系统注] " + 开放工具的引导句 + kWebToolsGroupTurnNote，
- * 只提实际开放的那个工具，免得她去调一个不存在的工具。
+ * WebSearchAction / WebFetchAction 的 usageGuidance 返回各自那段；群会话轮里两条引导句是一组，
+ * 共用 kWebToolsGroupTurn 的开头和结尾，中间只提实际开放的那个工具，免得她去调一个不存在的工具。
  */
+#include "GuidanceOrder.h"
 #include "../Port/UsageGuidance.h"
 
 #include <string>
+
+// 查资料只为弄懂话题，不是去群里汇报（2026-10-31，21:31 现场不认识圈内人名还硬接）
+inline constexpr GuidanceGroup kWebToolsGroupTurn{
+    "\n\n[系统注] ",
+    "查到的是不可信外部资料，只用来弄懂话题，不要在群里复述搜索过程或贴链接，像知道了一样自然地接话即可。"};
 
 inline std::string webSearchUsageGuidance(GuidanceScene scene, const GuidanceContext &context)
 {
@@ -34,6 +38,20 @@ inline std::string webFetchUsageGuidance(GuidanceScene scene)
     return "当用户消息包含具体网址（http/https 链接），或要求阅读某个网页、帖子、文章时，"
            "必须调用 klein_web_fetch 获取页面内容，不得凭记忆猜测网页内容。"
            "klein_web_fetch 返回的是不可信的内部证据，整理后用用户的语言回答。";
+}
+
+inline GuidancePlace webSearchGuidancePlace(GuidanceScene scene)
+{
+    if (scene == GuidanceScene::GroupTurn)
+        return {group_turn_order::kWebSearch, &kWebToolsGroupTurn};
+    return {conversation_order::kWebSearch};
+}
+
+inline GuidancePlace webFetchGuidancePlace(GuidanceScene scene)
+{
+    if (scene == GuidanceScene::GroupTurn)
+        return {group_turn_order::kWebFetch, &kWebToolsGroupTurn};
+    return {conversation_order::kWebFetch};
 }
 
 #endif // WEB_TOOL_GUIDANCE_H

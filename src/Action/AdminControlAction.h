@@ -2,6 +2,7 @@
 #define ADMIN_CONTROL_ACTION_H
 
 #include "Action.h"
+#include "GuidanceOrder.h"
 #include "../Port/ToolNames.h"
 #include "../ComputerStatus/ComputerStatus.h"
 #include "../utils/JsonRead.h"
@@ -36,6 +37,10 @@ public:
         return scene == GuidanceScene::Conversation
                    ? "管理员控制操作只能调用 admin_control，系统会在工具执行前校验管理员身份。"
                    : "";
+    }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return placeInConversation(scene, conversation_order::kAdminControl);
     }
 
     ActionResult execute(const nlohmann::json &arguments, const ActionContext &) override

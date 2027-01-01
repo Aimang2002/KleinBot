@@ -42,6 +42,10 @@ public:
     {
         return imageToolsUsageGuidance(scene);
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return imageToolsGuidancePlace(scene);
+    }
 
     std::string lookedUp(const std::string &args) const override
     {

@@ -2,6 +2,7 @@
 #define GET_CURRENT_MODEL_ACTION_H
 
 #include "Action.h"
+#include "GuidanceOrder.h"
 #include "../Port/ToolNames.h"
 #include <functional>
 
@@ -25,6 +26,10 @@ public:
     std::string usageGuidance(GuidanceScene scene, const GuidanceContext &) const override
     {
         return scene == GuidanceScene::Conversation ? "当用户询问当前模型时调用 get_current_model；" : "";
+    }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return placeInConversation(scene, conversation_order::kGetCurrentModel);
     }
 
     ActionResult execute(const nlohmann::json &, const ActionContext &context) override

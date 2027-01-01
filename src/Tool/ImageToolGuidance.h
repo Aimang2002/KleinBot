@@ -6,6 +6,7 @@
  * 规则讲的是三者如何配合，因此三个工具返回同一段文本；composeToolGuidance 对相同文本
  * 去重，任一图片工具开放即出现一次。
  */
+#include "../Action/GuidanceOrder.h"
 #include "../Port/UsageGuidance.h"
 
 #include <string>
@@ -30,6 +31,11 @@ inline std::string imageToolsUsageGuidance(GuidanceScene scene)
            "需要看清细节（文字、人物、局部、第二张/那张图）时调用 inspect_image 并带上 asset_id；"
            "不确定是哪张就省略 asset_id，系统会取最近一张。"
            "generate_image 会直接把图发到群里，send_image 可以重发群里 24 小时内的图，调用成功后不必再描述那张图。";
+}
+
+inline GuidancePlace imageToolsGuidancePlace(GuidanceScene scene)
+{
+    return {scene == GuidanceScene::GroupTurn ? group_turn_order::kImages : conversation_order::kImages};
 }
 
 #endif // IMAGE_TOOL_GUIDANCE_H

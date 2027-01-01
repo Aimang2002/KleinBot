@@ -31,6 +31,10 @@ public:
     {
         return imageToolsUsageGuidance(scene);
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override
+    {
+        return imageToolsGuidancePlace(scene);
+    }
 
     ToolResult execute(const std::string &args, const ToolContext &ctx) override
     {

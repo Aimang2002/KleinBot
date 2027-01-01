@@ -3,6 +3,7 @@
 
 #include "Tool.h"
 #include "ToolArgumentParser.h"
+#include "../Action/GuidanceOrder.h"
 #include "../Log/Log.h"
 #include "../Port/ToolNames.h"
 #include "../utils/JsonRead.h"
@@ -60,6 +61,7 @@ public:
     {
         return guidanceText(scene);
     }
+    std::optional<GuidancePlace> guidancePlace(GuidanceScene scene) const override { return placeIn(scene); }
 
     // 规则文本（静态，金样测试直接取用）
     static std::string guidanceText(GuidanceScene scene)
@@ -69,6 +71,12 @@ public:
                    "没有明确要求就用 group_say。";
         return "只有对方明确要求你用语音说话时才调用 send_voice，把要说的话放进 text；"
                "其余情况都用文字回复。";
+    }
+
+    // 位置同样静态给出，理由同上。会话轮里没有排位置，接在最后
+    static std::optional<GuidancePlace> placeIn(GuidanceScene scene)
+    {
+        return placeInConversation(scene, conversation_order::kSendVoice);
     }
 
     ToolResult execute(const std::string &args, const ToolContext &) override

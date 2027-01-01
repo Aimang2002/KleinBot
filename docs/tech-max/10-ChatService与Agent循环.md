@@ -73,7 +73,7 @@ flowchart TD
 
 ## 3. 系统提示词的组装规则（工具自带规则 + composeToolGuidance，掌握 Agent 行为的关键）
 
-`bundle.request.system_prompt` = 用户人格（soul.md 或 #设置人格）+ `composeToolGuidance(tools, tools.names(), GuidanceScene::Conversation, {本地日期})`（`src/Application/ToolGuidance.h/.cpp`，ADR-022）。规则文本由各工具自带（`Tool::usageGuidance`，ActionTool 转发 `Action::usageGuidance`，见[卷09 §3](09-Action与Tool体系.md)），ChatService 不再按工具名 if；组装器按固定顺序拼接（顺序清单写在 `ToolGuidance.h` 头注释），生产工具集下结果与重构前手写的文本**逐字节一致**（`tests/ToolGuidanceTests.cpp` 以重构前的原文作金样）。按内容等价于下表各段：
+`bundle.request.system_prompt` = 用户人格（soul.md 或 #设置人格）+ `composeToolGuidance(tools, tools.names(), GuidanceScene::Conversation, {本地日期})`（`src/Application/ToolGuidance.h/.cpp`，ADR-022）。规则文本由各工具自带（`Tool::usageGuidance`，ActionTool 转发 `Action::usageGuidance`，见[卷09 §3](09-Action与Tool体系.md)），ChatService 不再按工具名 if；组装器按各工具声明的位置拼接（先后列在 `src/Action/GuidanceOrder.h`，见[卷09 §3](09-Action与Tool体系.md)），生产工具集下结果与重构前手写的文本**逐字节一致**（`tests/ToolGuidanceTests.cpp` 以重构前的原文作金样）。按内容等价于下表各段：
 
 | 触发条件 | 追加内容要点 |
 | --- | --- |
@@ -223,7 +223,7 @@ Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-han
 | `src/Application/RecallContextInjection.h/.cpp` | attachRecallContext / attachDigestContext（前插）/ appendContextNote（尾插） |
 | `src/Application/ContextDigest.h/.cpp` | mergeDigest（私聊与群会话轮共用的滚动摘要合并） |
 | `src/Application/ToolLoop.h/.cpp` | 工具循环唯一实现（对话 + 会话轮共用，ADR-022） |
-| `src/Application/ToolGuidance.h/.cpp` | composeToolGuidance：按固定顺序组装工具自带的使用规则 |
+| `src/Application/ToolGuidance.h/.cpp` | composeToolGuidance：按工具声明的位置组装它们自带的使用规则 |
 | `src/Port/ToolNames.h` | 全部工具名常量（唯一定义处，2026-11-01） |
 | `src/utils/LocalDate.h/.cpp` | `localDateIsoOf`（某时刻的本地日期，系统提示里的日期锚点；时刻取自 `ChatService` 构造时给的时钟，默认系统时间）；`currentLocalDateIso`（系统时间的本地日期）；`localTimeOf`（线程安全的本地时间，全仓取本地时间的唯一入口，ADR-026、#44） |
 | `src/Port/BotIdentity.h` / `src/utils/MessageExecutionOptions.h` | 身份与调度参数结构 |

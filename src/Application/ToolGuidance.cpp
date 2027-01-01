@@ -1,92 +1,69 @@
 #include "ToolGuidance.h"
-#include "../Port/ToolNames.h"
 #include "../Tool/ToolRegistry.h"
 
 #include <algorithm>
+#include <limits>
+#include <optional>
+#include <utility>
 
 namespace
 {
-// 群会话轮联网分组的结尾注（组装器自己的分组文字，不属于任何单个工具）：
-// 查资料只为弄懂话题，不是去群里汇报（2026-10-31，21:31 现场不认识圈内人名还硬接）
-constexpr const char *kWebToolsGroupTurnNote =
-    "查到的是不可信外部资料，只用来弄懂话题，不要在群里复述搜索过程或贴链接，像知道了一样自然地接话即可。";
+// 说的是哪些事不能当成工具调用，所以没有哪个工具能带着它；一个工具都不开放时也要说
+constexpr const char *kConversationFixedNote =
+    "不要把重置对话、重置上下文、设置人格或还原人格转换为工具调用。";
 
-// 布局的一段：tools 为空时是固定文本段（header 即文本，总是输出）；否则段内任一工具
-// 给出非空规则时输出 header + 各规则 + footer
-struct GuidanceSection
+constexpr GuidancePlace kAfterAllPlaced{std::numeric_limits<int>::max()};
+
+struct Passage
 {
-    std::vector<std::string> tools;
-    std::string header;
-    std::string footer;
+    GuidancePlace place;
+    std::string text;
 };
 
-// 顺序说明见 ToolGuidance.h；改动必须同步 tests/ToolGuidanceTests.cpp 的金样
-const std::vector<GuidanceSection> &layoutFor(GuidanceScene scene)
+std::vector<Passage> passagesInOrder(const ToolRegistry &tools, const std::vector<std::string> &offeredNames,
+                                     GuidanceScene scene, const GuidanceContext &context)
 {
-    static const std::vector<GuidanceSection> conversation = {
-        {{}, "\n\n", ""},
-        {{KleinInspectImageToolName, KleinSendImageToolName, KleinGenerateImageToolName}, "", ""},
-        {{KleinRecallConversationToolName}, "", ""},
-        {{KleinGetCurrentModelToolName}, "", ""},
-        {{KleinSendVoiceToolName}, "", ""},
-        {{KleinAdminControlToolName}, "", ""},
-        {{}, "不要把重置对话、重置上下文、设置人格或还原人格转换为工具调用。", ""},
-        {{KleinWebSearchToolName}, "", ""},
-        {{KleinWebFetchToolName}, "", ""},
-        {{KleinSetReminderToolName, KleinListRemindersToolName, KleinCancelReminderToolName}, "", ""},
-    };
-    static const std::vector<GuidanceSection> groupTurn = {
-        {{KleinInspectImageToolName, KleinGenerateImageToolName, KleinSendImageToolName}, "", ""},
-        {{KleinWebSearchToolName, KleinWebFetchToolName}, "\n\n[系统注] ", kWebToolsGroupTurnNote},
-    };
-    return scene == GuidanceScene::Conversation ? conversation : groupTurn;
-}
-
-bool contains(const std::vector<std::string> &values, const std::string &value)
-{
-    return std::find(values.begin(), values.end(), value) != values.end();
+    std::vector<Passage> passages;
+    if (scene == GuidanceScene::Conversation)
+        passages.push_back({{kConversationFixedNoteOrder}, kConversationFixedNote});
+    for (const std::string &name : offeredNames)
+    {
+        const Tool *tool = tools.find(name);
+        if (tool == nullptr || !tool->available())
+            continue;
+        std::string text = tool->usageGuidance(scene, context);
+        if (!text.empty())
+            passages.push_back({tool->guidancePlace(scene).value_or(kAfterAllPlaced), std::move(text)});
+    }
+    // 位置相同的保持开放顺序
+    std::stable_sort(passages.begin(), passages.end(), [](const Passage &left, const Passage &right)
+                     { return left.place.order < right.place.order; });
+    return passages;
 }
 } // namespace
 
 std::string composeToolGuidance(const ToolRegistry &tools, const std::vector<std::string> &offeredNames,
                                 GuidanceScene scene, const GuidanceContext &context)
 {
-    std::vector<std::string> emitted; // 已输出的规则文本（共用规则只出一次）
-    std::vector<std::string> placed;  // 已处理过的工具名
-    const auto guidanceOf = [&](const std::string &name) -> std::string
+    std::string result = scene == GuidanceScene::Conversation ? "\n\n" : "";
+    std::vector<std::string> emitted; // 几个工具共用的规则只出一次
+    const GuidanceGroup *openGroup = nullptr;
+    for (const Passage &passage : passagesInOrder(tools, offeredNames, scene, context))
     {
-        placed.push_back(name);
-        if (!contains(offeredNames, name))
-            return {};
-        const Tool *tool = tools.find(name);
-        if (tool == nullptr || !tool->available())
-            return {};
-        std::string text = tool->usageGuidance(scene, context);
-        if (text.empty() || contains(emitted, text))
-            return {};
-        emitted.push_back(text);
-        return text;
-    };
-
-    std::string result;
-    for (const GuidanceSection &section : layoutFor(scene))
-    {
-        if (section.tools.empty())
-        {
-            result += section.header;
+        if (std::find(emitted.begin(), emitted.end(), passage.text) != emitted.end())
             continue;
+        emitted.push_back(passage.text);
+        if (passage.place.group != openGroup)
+        {
+            if (openGroup != nullptr)
+                result += openGroup->closing;
+            openGroup = passage.place.group;
+            if (openGroup != nullptr)
+                result += openGroup->opening;
         }
-        std::string body;
-        for (const std::string &name : section.tools)
-            body += guidanceOf(name);
-        if (!body.empty())
-            result += section.header + body + section.footer;
+        result += passage.text;
     }
-    // 布局之外的工具：按开放顺序接在最后
-    for (const std::string &name : offeredNames)
-    {
-        if (!contains(placed, name))
-            result += guidanceOf(name);
-    }
+    if (openGroup != nullptr)
+        result += openGroup->closing;
     return result;
 }

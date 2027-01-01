@@ -49,7 +49,7 @@ struct ActionResult {
 };
 ```
 
-`Action` 另有虚函数 `usageGuidance(GuidanceScene, const GuidanceContext&) const`（默认空串）：暴露为工具时的使用规则，经 `ActionTool::usageGuidance` 原样转出（语义见 §3）。`lookedUp(arguments)`（默认空串）同样由 `ActionTool` 转出。
+`Action` 另有虚函数 `usageGuidance(GuidanceScene, const GuidanceContext&) const`（默认空串）：暴露为工具时的使用规则，经 `ActionTool::usageGuidance` 原样转出（语义见 §3）。`guidancePlace(scene)`（默认不声明）与 `lookedUp(arguments)`（默认空串）同样由 `ActionTool` 转出。
 
 注意 `ActionResult::terminal` 默认 true（业务动作通常一步完成），而 **ToolResult::terminal 默认 false**（工具结果一般还要回灌模型）——适配时 ActionTool 显式传递。
 
@@ -79,7 +79,9 @@ inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.e
 
 **适用场合（ADR-024，2026-11-16）**：`ToolContext.h` 定义 `enum class ToolVenue` 与 `venueOf`（`shared_scope_id` 非 0 即群聊，与 ADR-019 同一判据）；`Tool` 新增虚函数 `offeredIn(ToolVenue)`（默认真，与 `available()` 正交：`available` 看配置开关，场合看这次对话发生在哪），`ToolRegistry::namesIn(venue)` 给出当前可用且适用于该场合的名字。`ChatService::reply` 按 `venueOf(sharedScopeId, user_id, managerId)` 取工具表，`ChatService::toolNames()` 改为 `toolNamesIn(ToolVenue)`。`leave_topic` 覆写为只在群聊开放；`update_group_card`（ADR-036，§6.18）同样只在群聊开放。经历层 E2（ADR-028）起场合有三种：`ToolVenue { Private, Group, ManagerPrivate }`，群聊之外、对方是 `bot.manager_id` 时 `venueOf` 给 `ManagerPrivate`；`Action` 新增虚函数 `managerPrivateOnly()`（默认假），`ActionTool::offeredIn` 对它为真的 Action 只在 `ManagerPrivate` 开放（认识账本三工具、`reflect_now`、`tidy_guidance` 与 `query_model_usage`，§6.15、§6.16、§6.20）。
 
-**工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`tidy_guidance`、`update_person_card`、`update_group_card`、`query_model_usage` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 按固定顺序拼接（只取既开放又已注册的工具；相同文本只出一次；布局外的新工具按开放顺序接在最后），ChatService（Conversation）与EngagementService（GroupTurn）共用，不再按工具名 if。新工具只需实现 `usageGuidance`。
+**工具自带使用规则（ADR-022，2026-10-31）**：`Tool::usageGuidance(GuidanceScene, const GuidanceContext&) const` 默认返回空串；`GuidanceScene{Conversation, GroupTurn}` 与 `GuidanceContext{localDate}` 定义在 `src/Port/UsageGuidance.h`（Tool 与 Action 两层共用）。每个工具给出自己在两种场景下"何时该用我"的文本：图片三工具共用 `src/Tool/ImageToolGuidance.h` 的同一段（组装时去重）；联网两工具的文本在 `src/Action/WebToolGuidance.h`（对话场景的搜索规则带运行时本地日期锚点）；`set_reminder` 承载提醒三工具的规则；`recall_conversation`、`get_current_model`、`admin_control`、`leave_topic` 各一句（对话场景；`leave_topic` 只在群里被 @ 时开放，§6.14），`send_voice` 两个场景各一句（§6.3）；账本三工具、`reflect_now`、`tidy_guidance`、`update_person_card`、`update_group_card`、`query_model_usage` 没有使用规则，描述只讲机制；`get_time` 无规则。`src/Application/ToolGuidance` 的 `composeToolGuidance(registry, offeredNames, scene, context)` 负责拼接（只取既开放又已注册的工具；相同文本只出一次），ChatService（Conversation）与 EngagementService（GroupTurn）共用，不再按工具名 if。
+
+**规则排在第几也由工具声明**：`Tool::guidancePlace(scene)` 返回 `GuidancePlace{order, group}`（定义在 `src/Port/UsageGuidance.h`），组装器按 `order` 从小到大排，里面没有任何工具名。各工具的先后集中列在 `src/Action/GuidanceOrder.h`，两种场景各一份，工具引用里面的常量；没有声明的按开放顺序接在最后（对话场景的 `leave_topic`、会话轮的 `send_voice`）。几个工具共用一个开头和结尾时指向同一个 `GuidanceGroup`，位置要挨着，现在只有会话轮里的联网两工具（`kWebToolsGroupTurn`，在 `src/Action/WebToolGuidance.h`）。对话场景另有一句不属于任何工具的固定文字，说重置与人格类命令不能当成工具调用，一个工具都不开放时也输出，所以留在组装器里，它的位置是 `kConversationFixedNoteOrder`。这些位置与工具的登记顺序无关：登记顺序决定请求里工具表的顺序。新工具只需实现 `usageGuidance`；想排在中间，再在 `GuidanceOrder.h` 加一个位置并声明。
 
 **查到的留不留（ADR-056）**：`Tool::lookedUp(args)` 返回一句“这次查的是什么”（如“上网搜了‘X’”），默认空串 = 不留。给了的，工具循环把这句话和回灌的结果放进 `ToolLoopResult::lookups`，群聊的连续上下文打开时，话题会话轮与群里被 @ 的回复把它留到以后几轮；私聊不用。被 @ 的那一轮只要有一个结果的 `ToolResult::personal` 为真，或召回到不是群里说的话，就一样都不留。只有 `inspect_image`、`klein_web_search`、`klein_web_fetch` 给。结果里可能有别人不能知道的，就不要给。
 
@@ -344,9 +346,10 @@ ToolResult{
 | `src/Action/ChatUsage.h/.cpp` | 最近几天私聊、群聊每天的用量，工具与面板共用 |
 | `src/Tool/ReadPersonCardTool.h` | `read_person_card`：看一个人的卡片，不是说话人的只给别人能知道的（ADR-050、ADR-052） |
 | `src/Tool/UpdateGroupCardTool.h` | `update_group_card`：写群卡（只在群聊开放，ADR-036） |
-| `src/Port/UsageGuidance.h` | GuidanceScene / GuidanceContext |
-| `src/Tool/ImageToolGuidance.h` / `src/Action/WebToolGuidance.h` | 图片三工具、联网两工具的共用规则文本 |
-| `src/Application/ToolGuidance.h/.cpp` | composeToolGuidance（固定顺序组装） |
+| `src/Port/UsageGuidance.h` | GuidanceScene / GuidanceContext / GuidancePlace / GuidanceGroup |
+| `src/Action/GuidanceOrder.h` | 各工具使用规则的先后，两种场景各一份 |
+| `src/Tool/ImageToolGuidance.h` / `src/Action/WebToolGuidance.h` | 图片三工具、联网两工具的规则文本与位置；联网那组的开头和结尾 |
+| `src/Application/ToolGuidance.h/.cpp` | composeToolGuidance（按工具声明的位置组装） |
 | `src/Application/InboundCoalescer.h/.cpp` | 私聊入站连发合并 + `burstFollowUpNote`（非工具；编排小件，见[卷07 §4](07-消息调度与路由.md#4-与主循环的配合回顾卷03-8)） |
 | `src/Application/ContextDigest.h/.cpp` | mergeDigest 滚动摘要合并（非工具；Application 层与 ToolLoop 同属编排小件，见[卷12 §4](12-用户会话与上下文.md#4-buildchatrequesttoken-水位裁切与滚动摘要)） |
 | `src/Tool/ActionTool.h` | Action→Tool 通用适配 |
