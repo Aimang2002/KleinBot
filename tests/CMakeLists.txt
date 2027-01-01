@@ -60,6 +60,7 @@ add_executable(kleinbot_tests
     ModelHealthTests.cpp
     ModelReferenceCheckTests.cpp
     LearningBacklogTests.cpp
+    LearningWritePathTests.cpp
     WriteQualityTests.cpp
     TraceabilityTests.cpp
     RecallBenchTests.cpp
