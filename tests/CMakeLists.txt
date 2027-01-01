@@ -79,6 +79,7 @@ add_executable(kleinbot_tests
     PersonCardTests.cpp
     PlatformTests.cpp
     ReflectionDumpTests.cpp
+    ReflectionPlaceTests.cpp
     ReflectionTests.cpp
     ReplayDumpTests.cpp
     ReceiptHealthSinkTests.cpp

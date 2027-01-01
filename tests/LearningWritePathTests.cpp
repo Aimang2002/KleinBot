@@ -554,6 +554,27 @@ TEST(LearningWritePathTest, ReflectingOnTheSameExperienceAgainDoesNotCountItTwic
     EXPECT_EQ(harness.readingsOf(id), 1u);
 }
 
+// 同一批经历重新问了一遍模型，这次换了个说法：一次经历已经有读法了，不再记一份
+TEST(LearningWritePathTest, AskingAgainWithOtherWordsDoesNotAddAnotherReading)
+{
+    LearningHarness harness;
+    harness.learn({kComfort});
+    const std::string id = harness.experience(harness.now - kHour);
+    nlohmann::json answer{{"readings", {LearningHarness::read(id)}}};
+    harness.reply = answer.dump();
+    harness.ledgerDb.block("no_progress", "UPDATE ON perception_meta");
+    EXPECT_EQ(harness.process->service.runNow(kGroup, false).readings, 1u);
+    harness.ledgerDb.unblock("no_progress");
+    harness.restart();
+
+    answer["readings"][0]["reading"] = "大家顺着聊下去了";
+    harness.reply = answer.dump();
+    const affect::ReflectionReport again = harness.process->service.runNow(kGroup, false);
+    ASSERT_TRUE(again.ran) << "进度没存下，会再看一遍";
+    EXPECT_EQ(again.readings, 0u);
+    EXPECT_EQ(harness.readingsOf(id), 1u);
+}
+
 // 结果写成了、进度没写进去，这时进程重启：游标还在老地方，同一批经历会再看一遍，同样不能记两次
 TEST(LearningWritePathTest, ALostCursorAcrossARestartDoesNotCountTheSameCheckTwice)
 {
