@@ -1119,3 +1119,436 @@ TEST(HealthAggregatorTest, RetiredSubjectStartsFreshWhenItReturns)
     ASSERT_EQ(again.size(), 1U) << "旧的冷却随对象一起清掉了，凑够阈值就报";
     EXPECT_EQ(again[0].kind, HealthEventKind::Alert);
 }
+
+namespace
+{
+void reportSuccesses(HealthAggregator &aggregator, const std::string &subject, int count)
+{
+    for (int i = 0; i < count; ++i)
+        aggregator.report(okSignal(subject));
+}
+} // namespace
+
+// 窗口的边界：正好满一个窗口的样本还算，多一秒就不算
+TEST(HealthAggregatorTest, SampleExactlyOneWindowOldStillCounts)
+{
+    HealthProfileRegistry registry;
+    registry.registerProfile(makeProfile());
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 1);
+    now = 1001;
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 2);
+    EXPECT_TRUE(aggregator.collect(1301).empty()) << "最早那次已经过期，只剩两次";
+
+    HealthAggregator onEdge(registry, [&now] { return now; });
+    now = 1000;
+    reportFailures(onEdge, "m1", HealthSeverity::NeedsAttention, 3);
+    const std::vector<HealthEvent> events = onEdge.collect(1300);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].windowFailures, 3);
+}
+
+// 两类各用各的窗口：样本队列按较长的那个保留，短的那类不把窗口外的算进来
+TEST(HealthAggregatorTest, EachClassUsesItsOwnWindow)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.attentionWindowSeconds = 100;
+    profile.transientWindowSeconds = 500;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3, 401, "权限被拒");
+    reportFailures(aggregator, "m1", HealthSeverity::Transient, 8, 429, "限流");
+    const std::vector<HealthEvent> events = aggregator.collect(1101);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].severity, HealthSeverity::Transient);
+    EXPECT_EQ(events[0].windowSeconds, 500);
+    EXPECT_EQ(events[0].firstFailureAt, 1000);
+    EXPECT_EQ(events[0].collectedAt, 1101);
+
+    // 反过来，长窗口是“需要处理”那一类
+    HealthProfile other = makeProfile("other");
+    other.attentionWindowSeconds = 500;
+    other.transientWindowSeconds = 100;
+    registry.registerProfile(other);
+    for (int i = 0; i < 8; ++i)
+    {
+        HealthSignal attention = failedSignal("x", HealthSeverity::NeedsAttention, 401);
+        HealthSignal transient = failedSignal("x", HealthSeverity::Transient, 429);
+        attention.sourceId = transient.sourceId = "other";
+        aggregator.report(attention);
+        aggregator.report(transient);
+    }
+    const std::vector<HealthEvent> second = aggregator.collect(1101);
+    ASSERT_EQ(second.size(), 1U);
+    EXPECT_EQ(second[0].sourceId, "other");
+    EXPECT_EQ(second[0].severity, HealthSeverity::NeedsAttention);
+    EXPECT_EQ(second[0].windowSeconds, 500);
+}
+
+// 临时故障三个条件的边界：次数差一次、比例正好、持续时长差一秒
+TEST(HealthAggregatorTest, TransientThresholdsAreInclusive)
+{
+    HealthProfileRegistry registry;
+    registry.registerProfile(makeProfile()); // 8 次、80%、持续 60 秒
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "seven", HealthSeverity::Transient, 7);
+    reportFailures(aggregator, "eighty-percent", HealthSeverity::Transient, 8);
+    reportSuccesses(aggregator, "eighty-percent", 2);
+
+    EXPECT_TRUE(aggregator.collect(1059).empty());
+    const std::vector<HealthEvent> events = aggregator.collect(1060);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].subject, "eighty-percent");
+    EXPECT_EQ(events[0].windowAttempts, 10);
+}
+
+// 持续时长只约束临时故障。上报与 collect 各自取时间，collect 的时刻可能早一秒：
+// “需要处理”照样立刻报
+TEST(HealthAggregatorTest, AttentionFiresEvenWhenCollectClockLagsBehind)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.transientMinDurationSeconds = 0;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    reportFailures(aggregator, "m1", HealthSeverity::Transient, 8);
+    const std::vector<HealthEvent> events = aggregator.collect(999);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].severity, HealthSeverity::NeedsAttention);
+}
+
+// 没有留下首次失败时刻时按“现在”算，不拿 -1 去做减法
+TEST(HealthAggregatorTest, MissingFirstFailureFallsBackToNow)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.attentionMinFailures = 0; // 一次都没失败也报，才走得到这里
+    profile.attentionMinRatio = 0.0;
+    profile.transientMinFailures = 0;
+    profile.transientMinRatio = 0.0;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    aggregator.report(okSignal("m1"));
+    const std::vector<HealthEvent> events = aggregator.collect(1100);
+    ASSERT_EQ(events.size(), 1U) << "临时故障的持续时长从 0 起算，还不够";
+    EXPECT_EQ(events[0].severity, HealthSeverity::NeedsAttention);
+    EXPECT_EQ(events[0].firstFailureAt, 1100);
+}
+
+// 安静期与最短中断的边界：差一秒不恢复；中断正好够长就报出来
+TEST(HealthAggregatorTest, RecoveryBoundariesAreInclusive)
+{
+    HealthProfileRegistry registry;
+    registry.registerProfile(makeProfile()); // 安静期 60，最短中断 60
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    ASSERT_EQ(aggregator.collect(1000).size(), 1U);
+    now = 1010;
+    reportSuccesses(aggregator, "m1", 3);
+    EXPECT_TRUE(aggregator.collect(1059).empty());
+    const std::vector<HealthEvent> events = aggregator.collect(1060);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].kind, HealthEventKind::Recovery);
+    EXPECT_EQ(events[0].outageSeconds, 60);
+}
+
+TEST(HealthAggregatorTest, OutageOneSecondTooShortIsNotReported)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.recoveryQuietSeconds = 0;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    ASSERT_EQ(aggregator.collect(1000).size(), 1U);
+    now = 1010;
+    reportSuccesses(aggregator, "m1", 3);
+    EXPECT_TRUE(aggregator.collect(1059).empty());
+    EXPECT_TRUE(aggregator.collect(1060).empty()) << "状态在 1059 已经清掉，不会再补报";
+}
+
+// 恢复事件交代的是报警那时的规模，不是现在窗口里的
+TEST(HealthAggregatorTest, RecoveryCarriesTheAlertSnapshot)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.attentionWindowSeconds = 200;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    HealthSignal failed = failedSignal("m1", HealthSeverity::NeedsAttention, 401, "权限被拒");
+    failed.hint = "请检查密钥";
+    for (int i = 0; i < 3; ++i)
+        aggregator.report(failed);
+    reportSuccesses(aggregator, "m1", 1);
+    ASSERT_EQ(aggregator.collect(1005).size(), 1U);
+
+    now = 1100;
+    reportSuccesses(aggregator, "m1", 3);
+    const std::vector<HealthEvent> events = aggregator.collect(1100);
+    ASSERT_EQ(events.size(), 1U);
+    const HealthEvent &event = events[0];
+    EXPECT_EQ(event.kind, HealthEventKind::Recovery);
+    EXPECT_EQ(event.sourceId, "model");
+    EXPECT_EQ(event.subject, "m1");
+    EXPECT_EQ(event.displayName, "模型");
+    EXPECT_EQ(event.severity, HealthSeverity::NeedsAttention);
+    EXPECT_EQ(event.code, 401);
+    EXPECT_EQ(event.detail, "权限被拒");
+    EXPECT_EQ(event.hint, "请检查密钥");
+    EXPECT_EQ(event.windowFailures, 3);
+    EXPECT_EQ(event.windowAttempts, 4);
+    EXPECT_EQ(event.windowSeconds, 200);
+    EXPECT_EQ(event.firstFailureAt, 1000);
+    EXPECT_EQ(event.collectedAt, 1100);
+    EXPECT_EQ(event.outageSeconds, 100);
+}
+
+// 报警还挂着时又报一次：中断仍从第一次报警的起点算，快照换成最近一次的，
+// 恢复所需的连续成功从最近一次报警之后重新数
+TEST(HealthAggregatorTest, RepeatedAlertKeepsTheIncidentStart)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.alertCooldownSeconds = 100;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    ASSERT_EQ(aggregator.collect(1000).size(), 1U);
+
+    // 隔了不止一个窗口又坏：首次失败换成新的，但报警一直没恢复过
+    now = 1400;
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 5);
+    reportSuccesses(aggregator, "m1", 3);
+    const std::vector<HealthEvent> repeated = aggregator.collect(1400);
+    ASSERT_EQ(repeated.size(), 1U);
+    EXPECT_EQ(repeated[0].kind, HealthEventKind::Alert);
+    EXPECT_EQ(repeated[0].firstFailureAt, 1400);
+
+    now = 1500;
+    reportSuccesses(aggregator, "m1", 2);
+    EXPECT_TRUE(aggregator.collect(1500).empty()) << "报警之前的 3 次成功不算";
+    reportSuccesses(aggregator, "m1", 1);
+    const std::vector<HealthEvent> recovered = aggregator.collect(1500);
+    ASSERT_EQ(recovered.size(), 1U);
+    EXPECT_EQ(recovered[0].kind, HealthEventKind::Recovery);
+    EXPECT_EQ(recovered[0].outageSeconds, 500);
+    EXPECT_EQ(recovered[0].windowFailures, 5);
+    EXPECT_EQ(recovered[0].windowAttempts, 8);
+    EXPECT_EQ(recovered[0].firstFailureAt, 1400);
+}
+
+// 恢复只丢这一类的失败样本：成功样本留着，仍算进之后的分母
+TEST(HealthAggregatorTest, RecoveryKeepsSuccessSamples)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.alertCooldownSeconds = 10;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    ASSERT_EQ(aggregator.collect(1000).size(), 1U);
+    now = 1100;
+    reportSuccesses(aggregator, "m1", 3);
+    ASSERT_EQ(aggregator.collect(1100).size(), 1U);
+
+    now = 1110;
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    const std::vector<HealthEvent> again = aggregator.collect(1110);
+    ASSERT_EQ(again.size(), 1U);
+    EXPECT_EQ(again[0].windowFailures, 3);
+    EXPECT_EQ(again[0].windowAttempts, 6);
+}
+
+// 同一轮里两类都够条件：先“需要处理”再“临时故障”；对象按名字排
+TEST(HealthAggregatorTest, EventsComeInSubjectThenSeverityOrder)
+{
+    HealthProfileRegistry registry;
+    registry.registerProfile(makeProfile());
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    for (const char *subject : {"b", "a"})
+    {
+        reportFailures(aggregator, subject, HealthSeverity::Transient, 8);
+        reportFailures(aggregator, subject, HealthSeverity::NeedsAttention, 3);
+    }
+    const std::vector<HealthEvent> events = aggregator.collect(1100);
+    ASSERT_EQ(events.size(), 4U);
+    EXPECT_EQ(events[0].subject, "a");
+    EXPECT_EQ(events[0].severity, HealthSeverity::NeedsAttention);
+    EXPECT_EQ(events[1].subject, "a");
+    EXPECT_EQ(events[1].severity, HealthSeverity::Transient);
+    EXPECT_EQ(events[2].subject, "b");
+    EXPECT_EQ(events[3].subject, "b");
+}
+
+// 压制临时故障：同一轮刚报出的“需要处理”就算挂着；它一恢复，同一轮就能报临时故障
+TEST(HealthAggregatorTest, SuppressionFollowsAttentionWithinTheSameRound)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.suppressTransientWhileAttention = true;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    reportFailures(aggregator, "m1", HealthSeverity::Transient, 20);
+    const std::vector<HealthEvent> first = aggregator.collect(1100);
+    ASSERT_EQ(first.size(), 1U);
+    EXPECT_EQ(first[0].severity, HealthSeverity::NeedsAttention);
+
+    now = 1200;
+    reportSuccesses(aggregator, "m1", 3);
+    const std::vector<HealthEvent> second = aggregator.collect(1200);
+    ASSERT_EQ(second.size(), 2U);
+    EXPECT_EQ(second[0].kind, HealthEventKind::Recovery);
+    EXPECT_EQ(second[0].severity, HealthSeverity::NeedsAttention);
+    EXPECT_EQ(second[1].kind, HealthEventKind::Alert);
+    EXPECT_EQ(second[1].severity, HealthSeverity::Transient);
+}
+
+// 压制只拦新的临时报警：已经挂着的照常恢复，哪怕“需要处理”还没好
+TEST(HealthAggregatorTest, SuppressionDoesNotBlockTransientRecovery)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.suppressTransientWhileAttention = true;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::Transient, 8);
+    ASSERT_EQ(aggregator.collect(1060).size(), 1U);
+    now = 1070;
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    ASSERT_EQ(aggregator.collect(1070).size(), 1U);
+
+    now = 1100;
+    reportSuccesses(aggregator, "m1", 3);
+    aggregator.report(failedSignal("m1", HealthSeverity::NeedsAttention));
+    const std::vector<HealthEvent> events = aggregator.collect(1100);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].kind, HealthEventKind::Recovery);
+    EXPECT_EQ(events[0].severity, HealthSeverity::Transient);
+}
+
+// 闲置上限为 0 的来源永远跟踪下去
+TEST(HealthAggregatorTest, ZeroStaleLimitKeepsSubjectsForever)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.staleSubjectSeconds = 0;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    aggregator.report(okSignal("m1"));
+    EXPECT_TRUE(aggregator.collect(1000 + 365 * 86400).empty());
+    EXPECT_TRUE(aggregator.hasSubject("model", "m1"));
+}
+
+// “不再跟踪”的事件：只有临时故障挂着时写临时故障，两类都挂着时写需要处理，只出一条
+TEST(HealthAggregatorTest, RetiredEventDescribesWhatWasAlerting)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.staleSubjectSeconds = 3600;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "both", HealthSeverity::Transient, 8);
+    reportFailures(aggregator, "both", HealthSeverity::NeedsAttention, 3);
+    reportFailures(aggregator, "transient", HealthSeverity::Transient, 8);
+    ASSERT_EQ(aggregator.collect(1100).size(), 3U);
+
+    const std::vector<HealthEvent> events = aggregator.collect(4700);
+    ASSERT_EQ(events.size(), 2U);
+    EXPECT_EQ(events[0].kind, HealthEventKind::Retired);
+    EXPECT_EQ(events[0].sourceId, "model");
+    EXPECT_EQ(events[0].subject, "both");
+    EXPECT_EQ(events[0].displayName, "模型");
+    EXPECT_EQ(events[0].severity, HealthSeverity::NeedsAttention);
+    EXPECT_EQ(events[0].collectedAt, 4700);
+    EXPECT_EQ(events[0].outageSeconds, 3700);
+    EXPECT_EQ(events[1].kind, HealthEventKind::Retired);
+    EXPECT_EQ(events[1].subject, "transient");
+    EXPECT_EQ(events[1].severity, HealthSeverity::Transient);
+    EXPECT_EQ(aggregator.trackedSubjectCount(), 0U);
+}
+
+// 闲置到期时只要有一类能恢复，就先报那一类的恢复；另一类留到下一轮再说“不再跟踪”
+TEST(HealthAggregatorTest, StaleSubjectRecoversOneClassBeforeRetiringTheOther)
+{
+    for (const HealthSeverity recovering : {HealthSeverity::NeedsAttention, HealthSeverity::Transient})
+    {
+        const HealthSeverity stillBroken = recovering == HealthSeverity::NeedsAttention
+                                               ? HealthSeverity::Transient
+                                               : HealthSeverity::NeedsAttention;
+        HealthProfileRegistry registry;
+        HealthProfile profile = makeProfile();
+        profile.staleSubjectSeconds = 3600;
+        registry.registerProfile(profile);
+        std::int64_t now = 1000;
+        HealthAggregator aggregator(registry, [&now] { return now; });
+
+        reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 8);
+        reportFailures(aggregator, "m1", HealthSeverity::Transient, 8);
+        ASSERT_EQ(aggregator.collect(1060).size(), 2U);
+        now = 1100;
+        reportSuccesses(aggregator, "m1", 3);
+        aggregator.report(failedSignal("m1", stillBroken));
+
+        const std::vector<HealthEvent> recovered = aggregator.collect(4700);
+        ASSERT_EQ(recovered.size(), 1U);
+        EXPECT_EQ(recovered[0].kind, HealthEventKind::Recovery);
+        EXPECT_EQ(recovered[0].severity, recovering);
+
+        const std::vector<HealthEvent> retired = aggregator.collect(4701);
+        ASSERT_EQ(retired.size(), 1U);
+        EXPECT_EQ(retired[0].kind, HealthEventKind::Retired);
+        EXPECT_EQ(retired[0].severity, stillBroken);
+    }
+}
+
+// 连续成功够数但安静期还没到，不算“能恢复”：闲置到期照样不再跟踪
+TEST(HealthAggregatorTest, StaleSubjectInsideQuietPeriodIsRetired)
+{
+    HealthProfileRegistry registry;
+    HealthProfile profile = makeProfile();
+    profile.staleSubjectSeconds = 100;
+    profile.recoveryQuietSeconds = 1000;
+    registry.registerProfile(profile);
+    std::int64_t now = 1000;
+    HealthAggregator aggregator(registry, [&now] { return now; });
+
+    reportFailures(aggregator, "m1", HealthSeverity::NeedsAttention, 3);
+    ASSERT_EQ(aggregator.collect(1000).size(), 1U);
+    reportSuccesses(aggregator, "m1", 3);
+    const std::vector<HealthEvent> events = aggregator.collect(1100);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events[0].kind, HealthEventKind::Retired);
+}

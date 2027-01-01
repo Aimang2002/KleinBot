@@ -754,3 +754,352 @@ TEST(OutreachOutboxTest, PersonaWaitsInTheQueueWhileTheExecutorIsFull)
     ASSERT_EQ(sender.deliveries.size(), 1U);
     EXPECT_EQ(textOf(sender.deliveries[0]), "渲染:早安");
 }
+
+namespace
+{
+std::size_t countOf(const std::string &text, const std::string &part)
+{
+    std::size_t count = 0;
+    std::size_t at = text.find(part);
+    while (at != std::string::npos)
+    {
+        ++count;
+        at = text.find(part, at + part.size());
+    }
+    return count;
+}
+
+// 跑一轮 flush，返回这期间打到控制台的日志
+std::string flushAndCaptureLog(OutreachOutbox &outbox, std::int64_t now)
+{
+    testing::internal::CaptureStdout();
+    outbox.flush(now);
+    return testing::internal::GetCapturedStdout();
+}
+
+// 投 count 条计入每小时上限的消息并发出，占掉这么多名额
+void useRateSlots(OutreachOutbox &outbox, const std::string &sourceId, std::size_t count,
+                  std::int64_t now)
+{
+    for (std::size_t i = 0; i < count; ++i)
+        outbox.post(makeNotice(sourceId, "fill" + std::to_string(i), "fill"));
+    outbox.flush(now);
+}
+
+// 发送时调用给定的函数，用来观察“正在发送”那一刻出口的状态
+class CallbackSender final : public MessageSenderPort
+{
+public:
+    void deliver(OutboundDelivery delivery) override
+    {
+        if (onDeliver)
+            onDeliver();
+        deliveries.push_back(std::move(delivery));
+    }
+
+    std::function<void()> onDeliver;
+    std::vector<OutboundDelivery> deliveries;
+};
+} // namespace
+
+// 冷却的边界：差一秒还挡着，正好到点就放行
+TEST(OutreachOutboxTest, CooldownEndsExactlyAtItsLength)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("s", OutreachVoice::System, 60));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+
+    outbox.post(makeNotice("s", "topic", "first"));
+    outbox.flush(1000);
+    outbox.post(makeNotice("s", "topic", "too early"));
+    outbox.flush(1059);
+    EXPECT_EQ(sender.deliveries.size(), 1U);
+
+    outbox.post(makeNotice("s", "topic", "on time"));
+    outbox.flush(1060);
+    ASSERT_EQ(sender.deliveries.size(), 2U);
+    EXPECT_EQ(textOf(sender.deliveries[1]), "on time");
+}
+
+// 冷却为 0 就是不去重：同一轮里主题相同的两条都发，冷却表里也不留条目
+TEST(OutreachOutboxTest, ZeroCooldownNeverDropsRepeats)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("s"));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+
+    outbox.post(makeNotice("s", "topic", "a"));
+    outbox.post(makeNotice("s", "topic", "b"));
+    outbox.flush(1000);
+    EXPECT_EQ(sender.deliveries.size(), 2U);
+    EXPECT_EQ(outbox.cooldownEntryCount(), 0U);
+}
+
+// 两种去重各记各的调试日志
+TEST(OutreachOutboxTest, DroppedRepeatsAreLoggedWithTheReason)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("s", OutreachVoice::System, 60));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+
+    outbox.post(makeNotice("s", "topic", "a"));
+    outbox.post(makeNotice("s", "topic", "b"));
+    const std::string sameRound = flushAndCaptureLog(outbox, 1000);
+    outbox.post(makeNotice("s", "topic", "c"));
+    const std::string onCooldown = flushAndCaptureLog(outbox, 1001);
+    EXPECT_EQ(sender.deliveries.size(), 1U);
+#ifdef DEBUG
+    EXPECT_EQ(countOf(sameRound, "DEBUG: 主动消息去重：同一轮重复的来源 s topic=topic"), 1U) << sameRound;
+    EXPECT_EQ(countOf(onCooldown, "DEBUG: 主动消息去重：来源 s 的 topic=topic 仍在冷却期内"), 1U)
+        << onCooldown;
+#endif
+}
+
+// 队列为空时不去问收件人；没有收件人只提示一次
+TEST(OutreachOutboxTest, RecipientIsAskedOnlyWhenThereIsSomethingToSend)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("s"));
+    RecordingSender sender;
+    int asked = 0;
+    OutreachOutbox outbox(registry, sender,
+                          [&asked]() -> std::optional<OutboundTarget>
+                          {
+                              ++asked;
+                              return std::nullopt;
+                          });
+
+    outbox.flush(1000);
+    EXPECT_EQ(asked, 0);
+
+    const std::string notice = "INFO: 当前没有收件人，主动消息丢弃（本次运行只提示一次）";
+    outbox.post(makeNotice("s", "t", "a"));
+    EXPECT_EQ(countOf(flushAndCaptureLog(outbox, 1001), notice), 1U);
+    outbox.post(makeNotice("s", "t", "b"));
+    EXPECT_EQ(countOf(flushAndCaptureLog(outbox, 1002), notice), 0U);
+    EXPECT_EQ(asked, 2);
+}
+
+// 没给收件人函数等于没有收件人
+TEST(OutreachOutboxTest, MissingRecipientFunctionMeansNoRecipient)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("s"));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, {});
+
+    outbox.post(makeNotice("s", "t", "a"));
+    outbox.flush(1000);
+    EXPECT_TRUE(sender.deliveries.empty());
+}
+
+// 合并批次只占一个名额，不论里面有几条
+TEST(OutreachOutboxTest, MergedBatchUsesOneRateSlot)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("merge", OutreachVoice::System, 0, true, true));
+    registry.registerSource(makeSource("single", OutreachVoice::System, 0, false, true));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+
+    outbox.post(makeNotice("merge", "m1", "M1"));
+    outbox.post(makeNotice("merge", "m2", "M2"));
+    outbox.post(makeNotice("merge", "m3", "M3"));
+    outbox.flush(1000);
+    ASSERT_EQ(sender.deliveries.size(), 1U);
+    EXPECT_EQ(textOf(sender.deliveries[0]), "M1\nM2\nM3");
+
+    // 剩下的名额正好比上限少一个
+    useRateSlots(outbox, "single", OutreachOutbox::kMaxRateLimitedPerHour, 1001);
+    EXPECT_EQ(sender.deliveries.size(), OutreachOutbox::kMaxRateLimitedPerHour);
+}
+
+// 合并批次里只要有一条计入上限，整批就一起等名额；都不计入则不受上限约束
+TEST(OutreachOutboxTest, MergedBatchWaitsWhenAnyOfItIsRateLimited)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("single", OutreachVoice::System, 0, false, true));
+    registry.registerSource(makeSource("merge-free", OutreachVoice::System, 0, true, false));
+    registry.registerSource(makeSource("merge-limited", OutreachVoice::System, 0, true, true));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+    useRateSlots(outbox, "single", OutreachOutbox::kMaxRateLimitedPerHour, 1000);
+    sender.deliveries.clear();
+
+    outbox.post(makeNotice("merge-free", "f1", "F1"));
+    outbox.post(makeNotice("merge-free", "f2", "F2"));
+    outbox.flush(1010);
+    ASSERT_EQ(sender.deliveries.size(), 1U);
+    EXPECT_EQ(textOf(sender.deliveries[0]), "F1\nF2");
+
+    outbox.post(makeNotice("merge-free", "f3", "F3"));
+    outbox.post(makeNotice("merge-limited", "l1", "L1"));
+    outbox.post(makeNotice("merge-free", "f4", "F4"));
+    outbox.flush(1020);
+    EXPECT_EQ(sender.deliveries.size(), 1U);
+
+    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds);
+    ASSERT_EQ(sender.deliveries.size(), 2U);
+    EXPECT_EQ(textOf(sender.deliveries[1]), "F3\nL1\nF4");
+}
+
+// 合并批次里的每个主题都各自进入冷却
+TEST(OutreachOutboxTest, EveryTopicInAMergedBatchGoesOnCooldown)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("merge", OutreachVoice::System, 60, true));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+
+    outbox.post(makeNotice("merge", "m1", "M1"));
+    outbox.post(makeNotice("merge", "m2", "M2"));
+    outbox.flush(1000);
+    EXPECT_EQ(outbox.cooldownEntryCount(), 2U);
+
+    outbox.post(makeNotice("merge", "m1", "again"));
+    outbox.post(makeNotice("merge", "m2", "again"));
+    outbox.flush(1001);
+    EXPECT_EQ(sender.deliveries.size(), 1U);
+}
+
+// 每小时上限的窗口边界：差一秒名额还没空出，正好一小时就空出
+TEST(OutreachOutboxTest, RateSlotReturnsExactlyAfterTheWindow)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("limited", OutreachVoice::System, 0, false, true));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+    useRateSlots(outbox, "limited", OutreachOutbox::kMaxRateLimitedPerHour + 1, 1000);
+    ASSERT_EQ(sender.deliveries.size(), OutreachOutbox::kMaxRateLimitedPerHour);
+
+    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds - 1);
+    EXPECT_EQ(sender.deliveries.size(), OutreachOutbox::kMaxRateLimitedPerHour);
+    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds);
+    EXPECT_EQ(sender.deliveries.size(), OutreachOutbox::kMaxRateLimitedPerHour + 1);
+}
+
+// 名额用满只告警一次，之后每轮记调试日志；名额空出过再用满，重新告警
+TEST(OutreachOutboxTest, RateLimitWarnsOncePerExhaustion)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("limited", OutreachVoice::System, 0, false, true));
+    registry.registerSource(makeSource("merge", OutreachVoice::System, 0, true, true));
+    RecordingSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+    const std::string limit = std::to_string(OutreachOutbox::kMaxRateLimitedPerHour);
+    const std::string warning = "WARNING: 主动消息已达到全局每小时上限（" + limit + " 条），本次 ";
+    useRateSlots(outbox, "limited", OutreachOutbox::kMaxRateLimitedPerHour, 1000);
+
+    // 合并批次按里面的条数算，不算作一条
+    outbox.post(makeNotice("merge", "m1", "M1"));
+    outbox.post(makeNotice("merge", "m2", "M2"));
+    outbox.post(makeNotice("limited", "s", "S"));
+    const std::string first = flushAndCaptureLog(outbox, 1001);
+    EXPECT_EQ(countOf(first, warning + "3 条留到名额空出后再发"), 1U) << first;
+
+    const std::string second = flushAndCaptureLog(outbox, 1002);
+    EXPECT_EQ(countOf(second, "WARNING"), 0U) << second;
+#ifdef DEBUG
+    EXPECT_EQ(countOf(second, "DEBUG: 主动消息仍有 3 条在等全局名额"), 1U) << second;
+#endif
+
+    const std::int64_t nextHour = 1000 + OutreachOutbox::kRateWindowSeconds;
+    for (std::size_t i = 0; i < OutreachOutbox::kMaxRateLimitedPerHour; ++i)
+        outbox.post(makeNotice("limited", "more" + std::to_string(i), "more"));
+    const std::string third = flushAndCaptureLog(outbox, nextHour);
+    EXPECT_EQ(countOf(third, warning + "2 条留到名额空出后再发"), 1U) << third;
+}
+
+// 等名额的与等渲染的混在一起：放回队列时按投递顺序，日志里各报各的条数
+TEST(OutreachOutboxTest, NoticesWaitingForSlotAndRendererKeepPostOrder)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("limited", OutreachVoice::System, 0, false, true));
+    registry.registerSource(makeSource("persona", OutreachVoice::Persona));
+    RecordingSender sender;
+    ManualExecutor executor;
+    OutreachOutbox outbox(registry, sender, fixedRecipient(), renderPrompt, kStartedAt, executor.submitter());
+    useRateSlots(outbox, "limited", OutreachOutbox::kMaxRateLimitedPerHour, 1000);
+    sender.deliveries.clear();
+
+    executor.full = true;
+    outbox.post(makeNotice("persona", "p1", "P1"));
+    outbox.post(makeNotice("limited", "s1", "S1"));
+    outbox.post(makeNotice("persona", "p2", "P2"));
+    outbox.post(makeNotice("limited", "s2", "S2"));
+    const std::string log = flushAndCaptureLog(outbox, 1001);
+    EXPECT_TRUE(sender.deliveries.empty());
+    EXPECT_EQ(countOf(log, "本次 2 条留到名额空出后再发"), 1U) << log;
+#ifdef DEBUG
+    EXPECT_EQ(countOf(log, "DEBUG: 渲染执行器已满，2 条主动消息下一轮再试"), 1U) << log;
+#endif
+
+    // 不经渲染的先发出；两条 Persona 按投递顺序交给执行器
+    executor.full = false;
+    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds);
+    ASSERT_EQ(sender.deliveries.size(), 2U);
+    EXPECT_EQ(textOf(sender.deliveries[0]), "S1");
+    EXPECT_EQ(textOf(sender.deliveries[1]), "S2");
+    executor.runAll();
+    ASSERT_EQ(sender.deliveries.size(), 4U);
+    EXPECT_EQ(textOf(sender.deliveries[2]), "渲染:P1");
+    EXPECT_EQ(textOf(sender.deliveries[3]), "渲染:P2");
+}
+
+// 发送在锁外：发送途中可以再投递、可以读状态；这时投进来的留到下一轮，排在延后的消息后面。
+// System 消息交给发送通道之后才开始冷却
+TEST(OutreachOutboxTest, SendingHoldsNoLockAndCooldownStartsAfterwards)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("s", OutreachVoice::System, 60));
+    registry.registerSource(makeSource("limited", OutreachVoice::System, 0, false, true));
+    CallbackSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+    useRateSlots(outbox, "limited", OutreachOutbox::kMaxRateLimitedPerHour, 1000);
+    sender.deliveries.clear();
+
+    std::vector<std::size_t> cooldownsWhileSending;
+    sender.onDeliver = [&]
+    {
+        cooldownsWhileSending.push_back(outbox.cooldownEntryCount());
+        if (cooldownsWhileSending.size() == 1)
+            outbox.post(makeNotice("limited", "new", "发送途中投的"));
+    };
+    outbox.post(makeNotice("s", "t1", "a"));
+    outbox.post(makeNotice("limited", "old", "延后的"));
+    outbox.post(makeNotice("s", "t2", "b"));
+    outbox.flush(1001);
+    EXPECT_EQ(sender.deliveries.size(), 2U);
+    EXPECT_EQ(cooldownsWhileSending, (std::vector<std::size_t>{0, 1}));
+
+    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds);
+    ASSERT_EQ(sender.deliveries.size(), 4U);
+    EXPECT_EQ(textOf(sender.deliveries[2]), "延后的");
+    EXPECT_EQ(textOf(sender.deliveries[3]), "发送途中投的");
+}
+
+// Persona 相反：交给执行器之前冷却就已经记上，交出去时也不持锁
+TEST(OutreachOutboxTest, PersonaCooldownStartsBeforeHandingOver)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("persona", OutreachVoice::Persona, 3600));
+    RecordingSender sender;
+    OutreachOutbox *self = nullptr;
+    std::size_t cooldownsAtHandOver = 0;
+    OutreachOutbox outbox(registry, sender, fixedRecipient(), renderPrompt, kStartedAt,
+                          [&](std::function<void()> task)
+                          {
+                              cooldownsAtHandOver = self->cooldownEntryCount();
+                              task();
+                              return true;
+                          });
+    self = &outbox;
+
+    outbox.post(makeNotice("persona", "p", "早安"));
+    outbox.flush(1000);
+    EXPECT_EQ(cooldownsAtHandOver, 1U);
+    EXPECT_EQ(sender.deliveries.size(), 1U);
+}
