@@ -9,7 +9,7 @@
 #include "../Affect/PlanTask.h"
 #include "../Affect/ReplyCheck.h"
 #include "../Affect/SituationCard.h"
-#include "../Application/EngagementTurn.h"
+#include "EngagementTurn.h"
 #include "../Application/ReplyConstraints.h"
 #include "../Application/ToolGuidance.h"
 #include "../Application/ToolLoop.h"
