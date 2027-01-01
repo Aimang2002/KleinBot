@@ -105,6 +105,7 @@ add_executable(kleinbot_tests
     StorageIntegrationTests.cpp
     TaskSchedulerTests.cpp
     StoredTextTests.cpp
+    TestDatabaseSync.cpp
     TextSplitTests.cpp
     TimerLoopTests.cpp
     TokenUsageTests.cpp
