@@ -3,6 +3,7 @@
 // 离线回放的请求导出（tools/replay）：导出的必须就是真实装配拼出来的那一份。
 // 不调模型；固定题库里的每个场景都要导得出来。
 
+#include "ScopedTimeZone.h"
 #include "FakeJoinedGroups.h"
 
 #include "../tools/replay/AtReplyDump.h"
@@ -939,6 +940,8 @@ TEST(PrivateReplyDumpTest, EverythingInTheSceneReachesTheRequest)
 
 TEST(PrivateReplyDumpTest, StyleAndScopeFollowTheLedger)
 {
+    // 带不带说话方式按概率定，种子里有这一轮的时刻；题里写的是本地时间，不定时区就会跟着机器变
+    const ScopedTimeZone beijing("Asia/Shanghai");
     const std::string styled = questionText(dumpPrivate(privateScene("private-05-catchphrase")));
     EXPECT_NE(styled.find("我在句尾带个“捏”"), std::string::npos) << styled;
 

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "ScopedTimeZone.h"
 #include "Asset/ImagePlaceholder.h"
 #include "Perception/GroupLineFormat.h"
 
@@ -12,30 +13,6 @@
 
 namespace
 {
-// 测试内固定时区（TZ + tzset），结束时恢复原值
-class ScopedTimeZone
-{
-public:
-    explicit ScopedTimeZone(const char *zone)
-    {
-        if (const char *current = std::getenv("TZ"))
-            previous = std::string(current);
-        setenv("TZ", zone, 1);
-        tzset();
-    }
-    ~ScopedTimeZone()
-    {
-        if (previous)
-            setenv("TZ", previous->c_str(), 1);
-        else
-            unsetenv("TZ");
-        tzset();
-    }
-
-private:
-    std::optional<std::string> previous;
-};
-
 // 2026-11-16 15:49 北京时间起，每条隔一分钟
 constexpr std::int64_t kAt1549 = 1794815340;
 

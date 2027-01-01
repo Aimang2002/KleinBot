@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "ScopedTimeZone.h"
 #include "Affect/FactsCard.h"
 
 #include <cstdlib>
@@ -11,30 +12,6 @@
 
 namespace
 {
-// 测试内固定时区（TZ + tzset），结束时恢复原值
-class ScopedTimeZone
-{
-public:
-    explicit ScopedTimeZone(const char *zone)
-    {
-        if (const char *current = std::getenv("TZ"))
-            previous = std::string(current);
-        setenv("TZ", zone, 1);
-        tzset();
-    }
-    ~ScopedTimeZone()
-    {
-        if (previous)
-            setenv("TZ", previous->c_str(), 1);
-        else
-            unsetenv("TZ");
-        tzset();
-    }
-
-private:
-    std::optional<std::string> previous;
-};
-
 class FactsDirectory
 {
 public:

@@ -5,8 +5,11 @@
 #include "../Library/httplib/httplib.h"
 #include "../Library/nlohmann/json.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
+#include <optional>
+#include <random>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -63,6 +66,44 @@ VoiceOptions optionsFor(int port, const std::string &reference)
     return options;
 }
 
+// 语音写进系统临时目录下的 kleinbot/：同一台机器上正在跑的程序也用它，几个测试同时跑还会撞名。测试期间换成自己的一份
+class OwnTempDirectory
+{
+public:
+    OwnTempDirectory()
+        : directory(std::filesystem::temp_directory_path() /
+                    ("klein-voice-test-" + std::to_string(std::random_device{}()) + std::to_string(std::random_device{}())))
+    {
+        std::filesystem::create_directories(directory);
+        if (const char *current = std::getenv(kVariable))
+            previous = std::string(current);
+        set(directory.string());
+    }
+    ~OwnTempDirectory()
+    {
+        set(previous.value_or(""));
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+
+private:
+#if defined(_WIN32)
+    static constexpr const char *kVariable = "TMP";
+    static void set(const std::string &value) { _putenv_s(kVariable, value.c_str()); }
+#else
+    static constexpr const char *kVariable = "TMPDIR";
+    static void set(const std::string &value)
+    {
+        if (value.empty())
+            unsetenv(kVariable);
+        else
+            setenv(kVariable, value.c_str(), 1);
+    }
+#endif
+    const std::filesystem::path directory;
+    std::optional<std::string> previous;
+};
+
 void removeAudio(const std::string &path)
 {
     std::error_code error;
@@ -74,6 +115,7 @@ void removeAudio(const std::string &path)
 // 下一次合成就发往新地址、带新参数，之前那次不受影响
 TEST(VoiceLiveConfigTest, NextSynthesisUsesReplacedOptions)
 {
+    const OwnTempDirectory temporary;
     FakeTtsServer first;
     FakeTtsServer second;
     ASSERT_GT(first.port, 0);
@@ -138,6 +180,7 @@ ToolContext anyContext()
 // 服务回了错误：响应体不是音频，不能当语音发出去；失败一律返回空串、服务记为不可用
 TEST(VoiceServiceTest, ErrorStatusIsAFailureNotAnAudioFile)
 {
+    const OwnTempDirectory temporary;
     FailingTtsServer failing;
     ASSERT_GT(failing.port, 0);
     Live<VoiceOptions> options(optionsFor(failing.port, "参考"));
@@ -148,6 +191,7 @@ TEST(VoiceServiceTest, ErrorStatusIsAFailureNotAnAudioFile)
 
 TEST(VoiceServiceTest, ReachableProbesTheConfiguredAddress)
 {
+    const OwnTempDirectory temporary;
     FakeTtsServer server;
     ASSERT_GT(server.port, 0);
     Live<VoiceOptions> options(optionsFor(server.port, "参考"));
