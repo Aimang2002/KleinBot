@@ -1,7 +1,6 @@
 #ifndef MESSAGE_H
 #define MESSAGE_H
 
-#include "../ComputerStatus/ComputerStatus.h"
 #include "../Command/CommandRegistry.h"
 #include "../UserSession/UserSessionService.h"
 #include "../Port/Conversation.h"
@@ -11,16 +10,14 @@
 #include "../Port/TypingPort.h"
 #include "../ChatService/ChatService.h"
 #include "../Asset/ImageAssetStore.h"
-#include "../Action/Action.h"
 #include "ContinuousAtReply.h"
 #include "MessageOptions.h"
 #include "ReplyMaterial.h"
 #include "../Affect/AffectOptions.h"
 #include "../utils/Live.h"
 #include "../utils/WallClock.h"
-#include <iostream>
-#include <memory>
-#include <unordered_set>
+#include <cstdint>
+#include <string>
 #include <vector>
 
 namespace affect
@@ -29,6 +26,10 @@ class DecisionPolicy;
 class DecisionRecorder;
 class DeployerFacts;
 class KnowledgeLedger;
+class TurnRecord;
+struct ReplyCandidate;
+struct SituationCard;
+struct TurnOutcome;
 }
 
 // 消息类
@@ -125,8 +126,34 @@ private:
 
 	// 一轮走到哪了，中途出异常时据此善后
 	struct TurnProgress;
-	// 命令或对话，出错就抛
-	void respond(const InboundMessage &current_data, const std::string &burstNote, TurnProgress &progress);
+	// 命令或对话，出错就抛。一条直线：命令 → 收拢资料 → 定计划 → 回复 → 记录 → 投递
+	void respond(const InboundMessage &data, const std::string &burstNote, TurnProgress &progress);
+
+	// respond 各段之间交接的东西，定义在 Message.cpp
+	struct Turn;
+	struct Background;
+	struct Continued;
+	struct Gathered;
+	struct Plan;
+	struct Answered;
+	bool answeredAsCommand(const InboundMessage &data);
+	Turn startTurn(const InboundMessage &data, const std::string &burstNote);
+	Gathered gather(const Turn &turn) const;
+	Gathered gatherInPrivate(const Turn &turn) const;
+	Gathered gatherInGroup(const Turn &turn) const;
+	Background groupBackground(const Turn &turn) const;
+	Plan planFor(const Turn &turn, const ReplyMaterial &material, affect::TurnRecord &record) const;
+	static ReplyExtras extrasFor(Turn &turn, Gathered &gathered, const Plan &plan);
+	static Answered readAnswer(const ChatReply &reply, bool inGroup);
+	static affect::TurnOutcome outcomeOf(const ChatReply &reply, const Answered &answered, const RecallTrace &given);
+	std::string receiptKey(const std::string &executionId, bool inGroup) const;
+	void deliver(const Turn &turn, const ConversationScope &scope, const ChatReply &reply, const Answered &answered,
+				 const std::string &key, TurnProgress &progress);
+	void noteSpoken(const Turn &turn, const ConversationScope &scope, const ChatReply &reply, const Answered &answered);
+	// 判定器看到的三样
+	affect::SituationCard situationCard(const Turn &turn, const ReplyMaterial &material) const;
+	static std::string judgeMaterial(const Turn &turn, const ReplyMaterial &material);
+	static std::vector<affect::ReplyCandidate> candidatesIn(const Turn &turn);
 
 	// 这次回复的边界：历史、人格、召回各取谁的，看得到谁的卡片，只在这里定（ADR-048、ADR-050）。
 	// present 是这一轮在场的人，含说话人；私聊为空

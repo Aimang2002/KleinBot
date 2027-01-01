@@ -128,7 +128,6 @@ _AT_REPLY = "群里被 @ 的回复在路由层里直接装配群背景、卡片�
 _IMAGES = "图片的入库、占位与清除由核心直接调图片库"
 _MEMORY = "长期记忆的召回、提取与清除由核心直接调记忆服务"
 _DECISION = "决策层的计划、约束与记录直接用在编排里"
-_LEFTOVER = "路由层直接包含一项具体功能的头文件"
 KNOWN_CORE_FEATURE_INCLUDES = {
     ("Message/Message.cpp", "Affect/BaselinePolicy.h"): _AT_REPLY,
     ("Message/Message.cpp", "Affect/FactsCard.h"): _AT_REPLY,
@@ -142,10 +141,8 @@ KNOWN_CORE_FEATURE_INCLUDES = {
     ("Message/Message.cpp", "Perception/GroupContextService.h"): _AT_REPLY,
     ("Message/Message.cpp", "Perception/GroupLineFormat.h"): _AT_REPLY,
     ("Message/Message.cpp", "Perception/PerceptionChannel.h"): _AT_REPLY,
-    ("Message/Message.cpp", "submodules/CloudMusicID/CloudMusicID.h"): _LEFTOVER,
     ("Message/Message.h", "Affect/AffectOptions.h"): _AT_REPLY,
     ("Message/Message.h", "Asset/ImageAssetStore.h"): _IMAGES,
-    ("Message/Message.h", "ComputerStatus/ComputerStatus.h"): _LEFTOVER,
     ("Message/ReplyMaterial.h", "Affect/KnowledgeRecall.h"): _AT_REPLY,
     ("Message/ContinuousAtReply.cpp", "Memory/GroupCard.h"): _AT_REPLY,
     ("Message/ContinuousAtReply.cpp", "Memory/PersonCard.h"): _AT_REPLY,

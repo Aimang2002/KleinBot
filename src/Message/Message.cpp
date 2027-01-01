@@ -1,4 +1,3 @@
-#include "../submodules/CloudMusicID/CloudMusicID.h"
 #include "../utils/Utils.hpp"
 #include "../utils/TextSplit.h"
 #include "../utils/UniqueId.h"
@@ -23,7 +22,6 @@
 #include "IncomingWords.h"
 #include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
-#include "../Port/RecallTrace.h"
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -33,6 +31,11 @@ namespace
 std::string messageIdOf(const InboundMessage &message)
 {
 	return !message.message_id_raw.empty() ? message.message_id_raw : std::to_string(message.message_id);
+}
+
+std::string displayNameOf(const InboundMessage &message)
+{
+	return !message.card.empty() ? message.card : message.nickname;
 }
 
 // 日志里认出是哪条消息：哪个会话、谁发的、消息编号
@@ -81,6 +84,57 @@ struct Message::TurnProgress
 {
 	bool settled = false; // 已经发出过东西，或者本来就没有要发的：不再补出错提示
 	std::optional<affect::TurnRecord> record; // 走到要记录的地方才有
+};
+
+// 对方这一句，连同这一轮里不再变的几样
+struct Message::Turn
+{
+	const InboundMessage &message;
+	const std::string &burstNote;
+	const bool inGroup;
+	const std::string messageId;
+	// 每条消息取一次（配置实时生效）：用哪种策略、影子还是生效、群里怎么拼都出自它
+	const Live<AffectOptions>::Snapshot affect;
+	const bool continuous; // 接在连续上下文后面
+	IncomingWords incoming;
+};
+
+struct Message::Background
+{
+	std::string text;
+	std::vector<std::uint64_t> speakers; // 入选的群友
+};
+
+// 接在连续上下文后面的一轮，回复之后还要用它留下查到的
+struct Message::Continued
+{
+	AtQuestion question;
+	ContinuousTurn turn;
+};
+
+// 回复前准备好的全部资料
+struct Message::Gathered
+{
+	std::string systemNote; // 接在服务契约后面
+	ReplyMaterial material;
+	std::optional<Continued> continuous;
+};
+
+// 计划怎么管这一轮；都空着就是没有计划，照常回
+struct Message::Plan
+{
+	bool declines = false; // 计划是不回应
+	std::optional<ReplyConstraints> constraints;
+	affect::DecisionPolicy *judgeAfterSending = nullptr; // 影子期：发完再请它判
+};
+
+// 回复拿到手之后，要发什么
+struct Message::Answered
+{
+	std::string error;         // 程序的报错，给用户看的固定句；空 = 没出错
+	bool suppressed = false;   // 她写了 [不回应]
+	bool textWillSend = false;
+	bool sending = false;      // 文字或工具出站，有一样要发
 };
 
 Message::Message(UserSessionService &userSession, ChatService &chatService,
@@ -177,7 +231,7 @@ std::string Message::privateChatFact(const InboundMessage &data) const
 		userSession.lastMessageTime(data.user_id, conversationIdOf(ConversationKind::Direct, data.user_id));
 	if (!last)
 		return {};
-	std::string name = !data.card.empty() ? data.card : data.nickname;
+	std::string name = displayNameOf(data);
 	if (name.empty())
 		name = "对方";
 	return "你和 " + name + " 私聊过，最近一次是" + dayText(*last, clock()) + "。";
@@ -246,7 +300,7 @@ ReplyMaterial Message::separateMaterial(const InboundMessage &data, const Affect
 	{
 		this->personCards->ensure(data.user_id, this->clock());
 		std::vector<PersonPresent> people;
-		people.push_back({data.user_id, !data.card.empty() ? data.card : data.nickname});
+		people.push_back({data.user_id, displayNameOf(data)});
 		if (this->groupContext != nullptr)
 			for (const auto &[id, nickname] :
 				 this->groupContext->nicknamesOf(data.group_id, material.presentPeople))
@@ -283,305 +337,315 @@ void Message::handleMessage(const InboundMessage &current_data, const std::strin
 	guard.run("回出错提示", [&] { sendError(current_data, failureText(ReplyFailure::ModelServiceError)); });
 }
 
-void Message::respond(const InboundMessage &current_data, const std::string &burstNote, TurnProgress &progress)
+void Message::respond(const InboundMessage &data, const std::string &burstNote, TurnProgress &progress)
 {
-	// 先走命令匹配
-	if (splitConversations && current_data.message_type == "group" &&
-		this->registry.changesOwnConversation(current_data.plain_text))
-	{
-		dispatch(current_data, TextMessage{kOwnConversationCommandInGroup}, true, {}, false);
+	if (answeredAsCommand(data))
 		return;
-	}
-	CommandContext ctx{current_data.user_id, current_data.group_id, current_data.message_type, current_data};
-	// 命令匹配用 plain_text：群聊 raw_message 带 [CQ:at,...] 前缀，精确匹配永远失败
-	auto rs = this->registry.execute(current_data.plain_text, ctx);
-	if (rs.has_value())
-	{
-		LOG_DEBUG("识别到命令");
-		// 命令确认不是她的群聊发言：不进群内容缓冲、不算会话活动
-		dispatch(current_data, rs->payload, true, {}, false);
-		return;
-	}
 
-	// 未命中命令 → LLM 对话 / 图像识别
-	const std::string triggerMessageId = messageIdOf(current_data);
-	const bool isGroup = current_data.message_type == "group";
-	LOG_INFO("入站消息：" + messageLabel(current_data) + "，" +
-			 log_text::charCount(current_data.plain_text));
-	IncomingWords incoming = readIncoming(current_data, this->imageAssetStore, this->sharedAssets);
-	const std::string conversationText = std::move(incoming.text);
-
-	// 群上下文注入（T7b）：内容层优先——按触发句相关性选择的原文块/摘要
-	// （并行话题、他人反驳由此天然入选）；空选时退回关键词热点注记（T7）。
-	// 数据注记只进请求副本（requestContext），不写会话历史、
-	// 不参与记忆召回/提取；管理员前缀缓存仍保持逐字稳定
-	std::string requestContext;
-	// 取用的“现场的人”（ADR-029）：群背景里入选的群友；触发句的发送者另加
-	std::vector<std::uint64_t> speakers;
-	// 每条消息取一次 affect 快照（配置实时生效）：用哪种策略、影子与生效的判定、群里怎么拼都出自它
-	const Live<AffectOptions>::Snapshot affectNow = this->affectOptions.get();
-	const bool continuous = usesContinuity(current_data, *affectNow);
-	if (current_data.message_type == "group")
-	{
-		// @ 硬激活（意志层 v2）：回答走下方既有回复路径；话题会话的
-		// 开启/合并由 EngagementService 决定
-		if (this->groupContext != nullptr)
-			this->groupContext->onAtActivated(current_data.group_id, current_data.plain_text,
-				triggerMessageId);
-
-		if (continuous)
-		{
-			// 背景接在连续上下文后面，和资料一起读（见下）
-		}
-		else if (splitConversations)
-		{
-			// 没有个人历史兜着，背景要更全：没有检索词时也带最近几条，不退回一行热词
-			if (this->groupContext != nullptr)
-				requestContext = this->groupContext->assembleAround(current_data.group_id,
-					{triggerMessageId, current_data.plain_text}, &speakers);
-		}
-		else
-		{
-			if (this->groupContext != nullptr)
-				requestContext = this->groupContext->assemble(current_data.group_id,
-					current_data.plain_text, &speakers);
-			if (requestContext.empty() && this->perception != nullptr)
-				requestContext = this->perception->topicNoteFor(current_data.group_id);
-		}
-	}
-
-	// 上下文对所有用户开放（2026-09-19 缺陷修正）：每句都写入会话并进长期记忆，
-	// 不再按管理员身份区分单轮/上下文
-
-	// 只说事实，怎么开口由她自己定
-	std::string situationNote;
-	if (isFirstTalk(current_data))
-		situationNote = "\n\n[系统注] 你和对方以前没有聊过，这是第一次。";
-	// 人物卡（ADR-032）：私聊里对方的卡片——QQ 号、昵称、是不是部署者由程序给出，其余是她自己记下的。
-	// 稳定文本，进 system（卡片改了才变一次）；长期记忆关着或没接线时不加，请求逐字不变
-	// 可追溯（S3d，ADR-039）：回复前放进请求的条目；回复后并上自动召回与工具召回，写进执行记录
-	RecallTrace recallBefore;
-	if (current_data.message_type != "group" && this->personCards != nullptr)
-	{
-		const std::string privateCard = this->personCards->privateSection(current_data.user_id,
-			current_data.nickname, this->clock());
-		if (!privateCard.empty())
-			recallBefore.personCards.push_back(current_data.user_id);
-		situationNote += privateCard;
-	}
-	// 群聊收敛契约（T7b）：行为约束归 system（D13 分工）；静态常量保证
-	// 管理员群聊请求的 system 前缀逐字稳定，不影响供应商缓存命中
-	if (current_data.message_type == "group")
-		situationNote += GroupContextService::groupConversationContract();
-
+	LOG_INFO("入站消息：" + messageLabel(data) + "，" + log_text::charCount(data.plain_text));
+	Turn turn = startTurn(data, burstNote);
 	affect::TurnRecord &record = progress.record.emplace(this->decisionRecorder,
-		affect::TurnPlace{isGroup ? "at_reply" : "private_reply", isGroup ? current_data.group_id : 0,
-			current_data.user_id, triggerMessageId});
-	affect::DecisionPolicy *const activePolicy = this->decisionPolicy != nullptr
-		? &this->decisionPolicy->resolve(*affectNow) : nullptr;
-	const bool policyDecides = record.recording() && isGroup &&
-		!affect::isBaselinePolicy(activePolicy);
-	const bool enforcePlan = affectNow->enforce;
-	const bool shadowPolicy = policyDecides && !enforcePlan;
-	const bool enforcedPolicy = policyDecides && enforcePlan;
-	// 事实卡（经历层 E0，ADR-026）：只在群聊、affect 开着且接了部署者事实时有。部署者事实段是
-	// 稳定文本，接在群聊收敛契约之后进 system；现场事实每分钟都变，并入本轮尾注（请求副本）。
-	// judge 的材料不带现场事实（它自己加“此刻”）
-	const affect::FactsCard facts = isGroup
-		? affect::factsCardFor(affectNow->enabled, this->deployerFacts, this->clock())
-		: affect::FactsCard{};
-	situationNote += facts.systemSection;
-	if (continuous)
-		situationNote += ContinuousAtReply::systemNote() +
-			this->chatService.toolGuidance(GuidanceScene::OutOfSight, ToolVenue::Group);
-	// 群里被 @ 时带的背景与资料；私聊只有连发注记
-	std::optional<ContinuousTurn> continuousTurn;
-	AtQuestion question;
-	if (continuous)
-	{
-		question = {current_data.group_id, current_data.user_id,
-			!current_data.card.empty() ? current_data.card : current_data.nickname, triggerMessageId,
-			current_data.plain_text, conversationText, incoming.image.has_value(), burstNote};
-		if (this->personCards != nullptr && this->personCards->enabled())
-			this->personCards->ensure(current_data.user_id, this->clock());
-		continuousTurn = continuousAtReply(*affectNow).begin(question,
-			scopeFor(current_data, {}).cardNotes, facts.sceneNote);
-	}
-	ReplyMaterial material;
-	if (continuousTurn)
-		material = std::move(continuousTurn->material);
-	else if (isGroup)
-		material = separateMaterial(current_data, *affectNow, facts.sceneNote, burstNote,
-			std::move(requestContext), std::move(speakers));
-	else
-		material.tailNote = burstNote;
-	recallBefore.merge(material.given);
-	const ConversationScope scope = scopeFor(current_data, material.presentPeople);
-	// judge 只看内存材料：群背景 + 触发句；card 只含派生字段
-	const auto atCard = [&]()
-	{
-		affect::SituationCard card = atReplySituation(
-			current_data,
-			this->perception != nullptr ? this->perception->topicNoteFor(current_data.group_id)
-										: std::string(),
-			this->chatService.toolNamesIn(ToolVenue::Group), localTimeOf(this->clock()).tm_hour);
-		card.knowledgeSection = material.knowledge.judgeSection;
-		card.knowledgeIds = material.knowledge.judgeIds;
-		card.peopleSection = material.peopleLines;
-		card.groupCardSection = material.groupCardLines;
-		return card;
-	};
-	const std::string judgeMaterial = policyDecides
-		? material.background + "\n触发句：" + conversationText
-		: std::string();
-	// 计划 v2 的可回应消息（经历层 E1）：@ 路径只有触发句这一条（只在内存里交给 judge 与任务句）
-	std::vector<affect::ReplyCandidate> atCandidates;
-	if (policyDecides && !utils::trim(current_data.plain_text).empty())
-		atCandidates.push_back({triggerMessageId,
-			!current_data.card.empty() ? current_data.card : current_data.nickname,
-			replyQuoteOf(current_data.plain_text), current_data.plain_text});
-	// R1.c 生效期：judge 前置、决策在回复前记（与基线顺序一致）；动作只可能是 reply
-	//（越界已在 JudgePolicy 回退），计划只约束分寸与工具
-	ReplyConstraints constraints;
-	std::string plannedAction;
-	// 计划 v2 生效（经历层 E1）：不追加服务契约、尾插本轮任务句、回复经结构核对（ChatService 内
-	// 重说一次）；judge 回退时是 v1 基线计划，照 R1 的生效路径
-	if (enforcedPolicy)
-	{
-		const affect::SituationCard card = atCard();
-		const affect::Decision decision = activePolicy->decideFor(card, judgeMaterial, atCandidates);
-		plannedAction = decision.plan.action;
-		constraints = fromPlan(decision.plan);
-		const bool planInEffect = decision.plan.isV2();
-		const std::string task = affect::planTaskSentence(decision.plan,
-			affect::findCandidate(atCandidates, decision.plan.replyTo));
-		if (planInEffect && !task.empty())
-			constraints.taskNote = "本轮任务：" + task;
-		record.decidedByPolicy(decision, *activePolicy, card, true);
-	}
-	else if (shadowPolicy)
-		record.willDecideAfterSending(); // 影子期不让对方等判定器
-	else
-		record.decidedAsBaseline("reply");
-	// 她有拒绝的权利（2026-11-22 部署者定规）：被 @ 时判定器可以选 no_reply。生效期就不请求表达模型、
-	// 不发任何东西，执行记录 skipped（这条 @ 不写进她与对方的私聊会话；群缓冲里照样有）。想不想答由她
-	//（判定器 + 她学到的认识）定，内置提示里没有“你可以不回答”这类话；回想时这也是一次经历
-	if (enforcedPolicy && plannedAction == "no_reply")
+		affect::TurnPlace{turn.inGroup ? "at_reply" : "private_reply", turn.inGroup ? data.group_id : 0,
+			data.user_id, turn.messageId});
+
+	Gathered gathered = gather(turn);
+	const ConversationScope scope = scopeFor(data, gathered.material.presentPeople);
+	const Plan plan = planFor(turn, gathered.material, record);
+	if (plan.declines)
 	{
 		progress.settled = true;
 		affect::TurnOutcome declined;
-		declined.action = plannedAction;
+		declined.action = "no_reply";
 		record.aboutToSend(declined);
-		LOG_INFO("被 @ 时她决定不回应（群 " + std::to_string(current_data.group_id) + "）");
+		LOG_INFO("被 @ 时她决定不回应（群 " + std::to_string(data.group_id) + "）");
 		return;
 	}
 
 	// 私聊 LLM 调用前触发"正在输入"（平台做不到时什么都不做，见 TypingPort）
-	if (typingIndicator != nullptr && current_data.message_type != "group")
-		typingIndicator->begin(current_data.user_id);
-	ReplyExtras extras;
-	extras.currentImage = std::move(incoming.image);
-	extras.situationNote = situationNote;
-	extras.requestContext = std::move(material.requestContext);
-	extras.constraints = enforcedPolicy ? &constraints : nullptr;
-	extras.tailNote = std::move(material.tailNote);
-	extras.usageLabel = isGroup ? kGroupReplyUsageLabel : kPrivateReplyUsageLabel;
-	extras.readyHistory = std::move(material.readyHistory);
-	ChatReply chatReply = this->chatService.reply(scope, conversationText, std::move(extras));
-	const std::string &llm_text = chatReply.text;
-	const std::string programError = failureText(chatReply);
-	// 群聊收敛契约（T7b）：模型判定无增量时输出 [不回应] 标记，静默不发
-	const bool textSuppressed = current_data.message_type == "group" &&
-		!llm_text.empty() && GroupContextService::isSuppressed(llm_text);
-	const bool textWillSend = !llm_text.empty() && !textSuppressed;
+	if (typingIndicator != nullptr && !turn.inGroup)
+		typingIndicator->begin(data.user_id);
+	const ChatReply reply = this->chatService.reply(scope, turn.incoming.text, extrasFor(turn, gathered, plan));
+	const Answered answered = readAnswer(reply, turn.inGroup);
 	// 她选择不回应、程序正在停止：没有要发的，后面的记录步骤出错也不该冒出一句提示
-	progress.settled = !textWillSend && chatReply.outbound_messages.empty() && programError.empty();
-	if (continuousTurn)
-		continuousAtReply(*affectNow).keepLookups(question, *continuousTurn, chatReply, conversationKindOf);
+	progress.settled = !answered.sending && answered.error.empty();
+	if (gathered.continuous)
+		continuousAtReply(*turn.affect).keepLookups(gathered.continuous->question, gathered.continuous->turn, reply,
+			conversationKindOf);
 
-	const bool sending = textWillSend || !chatReply.outbound_messages.empty();
+	// 执行行先落、后投递（R0.2）
+	const std::string key = receiptKey(record.aboutToSend(outcomeOf(reply, answered, gathered.material.given)),
+		turn.inGroup);
+	if (plan.judgeAfterSending == nullptr)
+	{
+		deliver(turn, scope, reply, answered, key, progress);
+		return;
+	}
+	// 投递之后还要等判定器：那时再出异常，这一轮该发的已经发完
+	record.sendThenDecide(*plan.judgeAfterSending, situationCard(turn, gathered.material),
+		judgeMaterial(turn, gathered.material), candidatesIn(turn),
+		[&] { deliver(turn, scope, reply, answered, key, progress); progress.settled = true; });
+}
+
+bool Message::answeredAsCommand(const InboundMessage &data)
+{
+	// 命令回复不是她的群聊发言：不进群内容缓冲、不算会话活动
+	if (splitConversations && data.message_type == "group" && this->registry.changesOwnConversation(data.plain_text))
+	{
+		dispatch(data, TextMessage{kOwnConversationCommandInGroup}, true, {}, false);
+		return true;
+	}
+	// 命令匹配用 plain_text：群聊 raw_message 带 [CQ:at,...] 前缀，精确匹配永远失败
+	const std::optional<CommandResult> result = this->registry.execute(data.plain_text,
+		CommandContext{data.user_id, data.group_id, data.message_type, data});
+	if (!result)
+		return false;
+	LOG_DEBUG("识别到命令");
+	dispatch(data, result->payload, true, {}, false);
+	return true;
+}
+
+Message::Turn Message::startTurn(const InboundMessage &data, const std::string &burstNote)
+{
+	IncomingWords incoming = readIncoming(data, this->imageAssetStore, this->sharedAssets);
+	const Live<AffectOptions>::Snapshot affect = this->affectOptions.get();
+	return Turn{data, burstNote, data.message_type == "group", messageIdOf(data), affect,
+		usesContinuity(data, *affect), std::move(incoming)};
+}
+
+// 群背景（T7b）：按触发句相关性选出的原文块或摘要，并行话题、他人反驳由此天然入选。
+// 只进请求副本，不写会话历史、不参与记忆召回与提取
+Message::Background Message::groupBackground(const Turn &turn) const
+{
+	const InboundMessage &data = turn.message;
+	Background background;
+	// 没有个人历史兜着，背景要更全：没有检索词时也带最近几条，不退回一行热词
+	if (splitConversations)
+	{
+		if (this->groupContext != nullptr)
+			background.text = this->groupContext->assembleAround(data.group_id, {turn.messageId, data.plain_text},
+				&background.speakers);
+		return background;
+	}
+	if (this->groupContext != nullptr)
+		background.text = this->groupContext->assemble(data.group_id, data.plain_text, &background.speakers);
+	if (background.text.empty() && this->perception != nullptr)
+		background.text = this->perception->topicNoteFor(data.group_id);
+	return background;
+}
+
+Message::Gathered Message::gather(const Turn &turn) const
+{
+	return turn.inGroup ? gatherInGroup(turn) : gatherInPrivate(turn);
+}
+
+Message::Gathered Message::gatherInPrivate(const Turn &turn) const
+{
+	const InboundMessage &data = turn.message;
+	Gathered gathered;
+	// 只说事实，怎么开口由她自己定
+	if (isFirstTalk(data))
+		gathered.systemNote = "\n\n[系统注] 你和对方以前没有聊过，这是第一次。";
+	// 人物卡（ADR-032）：QQ 号、昵称、是不是部署者由程序给出，其余是她自己记下的。
+	// 稳定文本，进 system（卡片改了才变一次）；长期记忆关着或没接线时不加
+	if (this->personCards != nullptr)
+	{
+		const std::string card = this->personCards->privateSection(data.user_id, data.nickname, this->clock());
+		gathered.systemNote += card;
+		if (!card.empty())
+			gathered.material.given.personCards.push_back(data.user_id);
+	}
+	gathered.material.tailNote = turn.burstNote;
+	return gathered;
+}
+
+Message::Gathered Message::gatherInGroup(const Turn &turn) const
+{
+	const InboundMessage &data = turn.message;
+	// @ 硬激活（意志层 v2）：这里只回答；话题会话的开启与合并由 EngagementService 决定
+	if (this->groupContext != nullptr)
+		this->groupContext->onAtActivated(data.group_id, data.plain_text, turn.messageId);
+
+	// 连续上下文的背景和资料一起读，不在这里
+	Background background = turn.continuous ? Background{} : groupBackground(turn);
+	// 事实卡（经历层 E0，ADR-026）：部署者事实是稳定文本，进 system；现场事实每分钟都变，并入本轮尾注。
+	// judge 的材料不带现场事实（它自己加“此刻”）
+	const affect::FactsCard facts = affect::factsCardFor(turn.affect->enabled, this->deployerFacts, this->clock());
+	Gathered gathered;
+	// 群聊的 system 前缀要逐字稳定，供应商的缓存才命中得了
+	gathered.systemNote = GroupContextService::groupConversationContract() + facts.systemSection;
+	if (!turn.continuous)
+	{
+		gathered.material = separateMaterial(data, *turn.affect, facts.sceneNote, turn.burstNote,
+			std::move(background.text), std::move(background.speakers));
+		return gathered;
+	}
+
+	gathered.systemNote += ContinuousAtReply::systemNote() +
+		this->chatService.toolGuidance(GuidanceScene::OutOfSight, ToolVenue::Group);
+	if (this->personCards != nullptr && this->personCards->enabled())
+		this->personCards->ensure(data.user_id, this->clock());
+	const AtQuestion question{data.group_id, data.user_id, displayNameOf(data), turn.messageId, data.plain_text,
+		turn.incoming.text, turn.incoming.image.has_value(), turn.burstNote};
+	ContinuousTurn continued = continuousAtReply(*turn.affect).begin(question, scopeFor(data, {}).cardNotes,
+		facts.sceneNote);
+	gathered.material = std::move(continued.material);
+	gathered.continuous = Continued{question, std::move(continued)};
+	return gathered;
+}
+
+// 只含派生字段；群友与触发句的原文只在 judgeMaterial 里，不落库
+affect::SituationCard Message::situationCard(const Turn &turn, const ReplyMaterial &material) const
+{
+	const std::string topicNote =
+		this->perception != nullptr ? this->perception->topicNoteFor(turn.message.group_id) : std::string();
+	affect::SituationCard card = atReplySituation(turn.message, topicNote,
+		this->chatService.toolNamesIn(ToolVenue::Group), localTimeOf(this->clock()).tm_hour);
+	card.knowledgeSection = material.knowledge.judgeSection;
+	card.knowledgeIds = material.knowledge.judgeIds;
+	card.peopleSection = material.peopleLines;
+	card.groupCardSection = material.groupCardLines;
+	return card;
+}
+
+std::string Message::judgeMaterial(const Turn &turn, const ReplyMaterial &material)
+{
+	return material.background + "\n触发句：" + turn.incoming.text;
+}
+
+// 计划 v2 的可回应消息（经历层 E1）：被 @ 时只有触发句这一条
+std::vector<affect::ReplyCandidate> Message::candidatesIn(const Turn &turn)
+{
+	const InboundMessage &data = turn.message;
+	if (utils::trim(data.plain_text).empty())
+		return {};
+	return {{turn.messageId, displayNameOf(data), replyQuoteOf(data.plain_text), data.plain_text}};
+}
+
+Message::Plan Message::planFor(const Turn &turn, const ReplyMaterial &material, affect::TurnRecord &record) const
+{
+	affect::DecisionPolicy *const policy =
+		this->decisionPolicy != nullptr ? &this->decisionPolicy->resolve(*turn.affect) : nullptr;
+	Plan plan;
+	if (!record.recording() || !turn.inGroup || affect::isBaselinePolicy(policy))
+	{
+		record.decidedAsBaseline("reply");
+		return plan;
+	}
+	if (!turn.affect->enforce)
+	{
+		record.willDecideAfterSending(); // 影子期不让对方等判定器
+		plan.judgeAfterSending = policy;
+		return plan;
+	}
+
+	const affect::SituationCard card = situationCard(turn, material);
+	const std::vector<affect::ReplyCandidate> candidates = candidatesIn(turn);
+	const affect::Decision decision = policy->decideFor(card, judgeMaterial(turn, material), candidates);
+	record.decidedByPolicy(decision, *policy, card, true);
+	// 她有拒绝的权利（2026-11-22 部署者定规）：不请求表达模型、不发任何东西。想不想答由她
+	//（判定器 + 她学到的认识）定，内置提示里没有“你可以不回答”这类话；回想时这也是一次经历
+	plan.declines = decision.plan.action == "no_reply";
+	plan.constraints = fromPlan(decision.plan);
+	const std::string task = affect::planTaskSentence(decision.plan,
+		affect::findCandidate(candidates, decision.plan.replyTo));
+	// judge 回退时是 v1 基线计划，没有任务句
+	if (decision.plan.isV2() && !task.empty())
+		plan.constraints->taskNote = "本轮任务：" + task;
+	return plan;
+}
+
+// 图片、背景和现成的历史直接搬走，不再复制一份；判定器要看的几样留在 material 里
+ReplyExtras Message::extrasFor(Turn &turn, Gathered &gathered, const Plan &plan)
+{
+	ReplyExtras extras;
+	extras.currentImage = std::move(turn.incoming.image);
+	extras.situationNote = gathered.systemNote;
+	extras.requestContext = std::move(gathered.material.requestContext);
+	extras.constraints = plan.constraints ? &*plan.constraints : nullptr;
+	extras.tailNote = std::move(gathered.material.tailNote);
+	extras.usageLabel = turn.inGroup ? kGroupReplyUsageLabel : kPrivateReplyUsageLabel;
+	extras.readyHistory = std::move(gathered.material.readyHistory);
+	return extras;
+}
+
+Message::Answered Message::readAnswer(const ChatReply &reply, bool inGroup)
+{
+	Answered answered;
+	answered.error = failureText(reply);
+	// 群聊收敛契约（T7b）：模型判定无增量时输出 [不回应] 标记，静默不发
+	answered.suppressed = inGroup && !reply.text.empty() && GroupContextService::isSuppressed(reply.text);
+	answered.textWillSend = !reply.text.empty() && !answered.suppressed;
+	answered.sending = answered.textWillSend || !reply.outbound_messages.empty();
+	return answered;
+}
+
+affect::TurnOutcome Message::outcomeOf(const ChatReply &reply, const Answered &answered, const RecallTrace &given)
+{
 	affect::TurnOutcome outcome;
-	outcome.action = sending ? "reply" : "no_reply";
-	outcome.sending = sending;
-	outcome.text = llm_text;
-	outcome.programError = !programError.empty();
-	outcome.checkDeviation = chatReply.checkDeviation;
-	outcome.given = recallBefore;
-	outcome.given.merge(chatReply.recalled);
-	outcome.lookedUp = chatReply.toolRecalled;
-	const std::string executionId = record.aboutToSend(outcome);
-	// 回执关联键：一轮只给一条出站——有文本回复给文本（主回复），否则给第一条
-	// 出站消息。有记录器时 = execution_id；否则仅群聊需要（自消息 message_id 回填）
-	std::string correlationPending = !executionId.empty()
-		? executionId
-		: (current_data.message_type == "group" && this->groupContext != nullptr
-			? utils::uniqueId("dlv") : std::string());
-	const auto deliver = [&]()
+	outcome.action = answered.sending ? "reply" : "no_reply";
+	outcome.sending = answered.sending;
+	outcome.text = reply.text;
+	outcome.programError = !answered.error.empty();
+	outcome.checkDeviation = reply.checkDeviation;
+	outcome.given.merge(given);
+	outcome.given.merge(reply.recalled);
+	outcome.lookedUp = reply.toolRecalled;
+	return outcome;
+}
+
+// 有执行记录就用它的编号；没有时只有群里需要一个，回执回来时补上她那句的消息编号
+std::string Message::receiptKey(const std::string &executionId, bool inGroup) const
+{
+	if (!executionId.empty())
+		return executionId;
+	return inGroup && this->groupContext != nullptr ? utils::uniqueId("dlv") : std::string();
+}
+
+void Message::deliver(const Turn &turn, const ConversationScope &scope, const ChatReply &reply,
+					  const Answered &answered, const std::string &key, TurnProgress &progress)
+{
+	const InboundMessage &data = turn.message;
+	noteSpoken(turn, scope, reply, answered);
+	// 一轮只有第一条出站带引用+@，避免每条都指向同一条 @；回执的键也只给一条：有文字给文字，没有就给第一条
+	bool first = true;
+	for (const OutboundMessage &outbound : reply.outbound_messages)
 	{
-		// 她这一轮确实开口了（文字或工具出站）：报给跟进那边记一句应答（ADR-024），
-		// 一轮只报一次，分条发送不重复计
-		if (isGroup && this->groupContext != nullptr && sending)
-			this->groupContext->onAtAnswered(current_data.group_id);
-		// 没留历史的一轮，她真的说出口了才送去提取长期记忆（[不回应]、出错、没给内容、核对没过的都不送）
-		if (!scope.historyOf && programError.empty())
-		{
-			const std::string spoken = spokenWords(chatReply, textWillSend);
-			if (!spoken.empty())
-				this->chatService.rememberTurn(scope, conversationText, spoken, chatReply.source_id);
-		}
-		if (!incoming.personalAssetId.empty())
-			this->imageAssetStore.attachToConversation(current_data.user_id, incoming.personalAssetId,
-				chatReply.user_message_id);
-		// 本轮第一条出站才带引用+@：被点名时第一句回应引用原消息，
-		// 后续分条/多消息作为普通群消息直接发，避免每条都重复指向同一条 @
-		bool replyContextPending = true;
-		for (const auto &outbound : chatReply.outbound_messages)
-		{
-			dispatch(current_data, outbound, replyContextPending,
-					 textWillSend ? std::string() : correlationPending);
-			progress.settled = true;
-			replyContextPending = false;
-			if (!textWillSend)
-				correlationPending.clear();
-		}
+		dispatch(data, outbound, first, first && !answered.textWillSend ? key : std::string());
+		progress.settled = true;
+		first = false;
+	}
 
-		if (!programError.empty())
-		{
-			sendError(current_data, programError, replyContextPending);
-			return;
-		}
-
-		if (llm_text.empty())
-		{
-			return;
-		}
-
+	if (!answered.error.empty())
+		sendError(data, answered.error, first);
+	else if (answered.suppressed)
 		// 抑制一律留日志：每次沉默都是可观测的决策，prompt 分寸靠它调
-		if (textSuppressed)
-		{
-			LOG_INFO("群聊收敛：本轮判定无增量，静默不回应（群 " +
-					 std::to_string(current_data.group_id) + "）");
-			return;
-		}
-
-		// 文字回复。要用语音时她会调用 send_voice：语音是工具出站消息，已在上面随
-		// outbound_messages 发出（合成失败时那条出站就是原话文字），这里不再有语音分支
-		dispatchText(current_data, llm_text, progress, replyContextPending, correlationPending);
+		LOG_INFO("群聊收敛：本轮判定无增量，静默不回应（群 " + std::to_string(data.group_id) + "）");
+	else if (answered.textWillSend)
+	{
+		dispatchText(data, reply.text, progress, first, key);
 		// 她的话已经引用过原消息，这条不再重复
-		if (chatReply.notice)
-			sendError(current_data, noticeText(*chatReply.notice), false);
-	};
+		if (reply.notice)
+			sendError(data, noticeText(*reply.notice), false);
+	}
+}
 
-	if (shadowPolicy)
+// 投递之前把这一轮告诉别处：跟进那边、长期记忆、图片库
+void Message::noteSpoken(const Turn &turn, const ConversationScope &scope, const ChatReply &reply,
+						 const Answered &answered)
+{
+	const InboundMessage &data = turn.message;
+	// 一轮只报一次应答（ADR-024），分条发送不重复计
+	if (turn.inGroup && this->groupContext != nullptr && answered.sending)
+		this->groupContext->onAtAnswered(data.group_id);
+	// 没留历史的一轮，她真的说出口了才送去提取长期记忆（[不回应]、出错、没给内容、核对没过的都不送）
+	if (!scope.historyOf && answered.error.empty())
 	{
-		// 投递之后还要等判定器：那时再出异常，这一轮该发的已经发完
-		record.sendThenDecide(*activePolicy, atCard(), judgeMaterial, atCandidates,
-			[&] { deliver(); progress.settled = true; });
+		const std::string spoken = spokenWords(reply, answered.textWillSend);
+		if (!spoken.empty())
+			this->chatService.rememberTurn(scope, turn.incoming.text, spoken, reply.source_id);
 	}
-	else
-	{
-		deliver();
-	}
+	if (!turn.incoming.personalAssetId.empty())
+		this->imageAssetStore.attachToConversation(data.user_id, turn.incoming.personalAssetId, reply.user_message_id);
 }
 
 void Message::dispatch(const InboundMessage &data, const OutboundMessage &msg,
@@ -620,7 +684,7 @@ void Message::dispatch(const InboundMessage &data, const OutboundMessage &msg,
 void Message::dispatchText(const InboundMessage &data, const std::string &text,
 						   TurnProgress &progress, bool withReplyContext, const std::string &correlationId)
 {
-	// 群消息上限 5000 字节，私聊 4096 字符。一次回复就是一条消息：整段原样发出，
+	// 上限群聊 5000、私聊 4096，都按字符算。一次回复就是一条消息：整段原样发出，
 	// 换行和空行都保留，仅超协议上限才按 UTF-8 字符硬切。
 	// 群聊先去掉首尾空白，只有空白时不发
 	const bool is_group = (data.message_type == "group");
