@@ -238,6 +238,7 @@ private:
         std::string text;               // 回灌给模型的
         std::vector<std::int64_t> seqs; // 召回到的消息（可追溯，ADR-039）
         std::int64_t oldestAt = 0;      // 其中最早一条的时刻；0 = 一条也没有
+        bool failed = false;            // 没法查；查了没查到不算
     };
 
     // 原文窗口（超长保头截断）+ 预算内直灌；超预算把最旧一段并进滚动摘要，只留原文尾巴

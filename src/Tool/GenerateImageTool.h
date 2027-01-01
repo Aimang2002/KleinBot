@@ -41,7 +41,7 @@ public:
         ImageGenerationRequest request;
         request.prompt = json_read::valueOr(parseToolArguments(args), "prompt", "");
         if (request.prompt.empty())
-            return {"错误：图片提示词不能为空。", {}, {}};
+            return failedToolResult("错误：图片提示词不能为空。");
         request.user_id = ctx.user_id;
         request.shared_scope_id = ctx.shared_scope_id;
         request.source_message_id = ctx.user_message_id;
@@ -59,11 +59,11 @@ public:
         case ImageGenerationResult::Status::Cancelled:
             return {{}, {}, {}, false, true};
         case ImageGenerationResult::Status::NotReady:
-            return {result.reason, {}, {}};
+            return failedToolResult(result.reason);
         case ImageGenerationResult::Status::Failed:
             break;
         }
-        return {"错误：" + result.reason + "。", {}, {}};
+        return failedToolResult("错误：" + result.reason + "。");
     }
 
 private:

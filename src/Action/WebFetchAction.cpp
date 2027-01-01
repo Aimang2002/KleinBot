@@ -409,13 +409,13 @@ ActionResult WebFetchAction::execute(const nlohmann::json &arguments,
     // 一次执行取一次配置快照，传给缓存、抓取与截断
     const Live<WebFetchOptions>::Snapshot current = options.get();
     if (!arguments.is_object())
-        return {R"({"error":"抓取参数必须是对象"})", {}, {}, false};
+        return failedActionResult(R"({"error":"抓取参数必须是对象"})");
     const auto urlValue = arguments.find("url");
     if (urlValue == arguments.end() || !urlValue->is_string())
-        return {R"({"error":"url 必须是非空的 http/https 字符串"})", {}, {}, false};
+        return failedActionResult(R"({"error":"url 必须是非空的 http/https 字符串"})");
     const std::string url = trim(urlValue->get<std::string>());
     if (url.empty())
-        return {R"({"error":"url 必须是非空的 http/https 字符串"})", {}, {}, false};
+        return failedActionResult(R"({"error":"url 必须是非空的 http/https 字符串"})");
 
     std::string question;
     const auto questionValue = arguments.find("question");
@@ -428,7 +428,7 @@ ActionResult WebFetchAction::execute(const nlohmann::json &arguments,
 
     const std::string urlError = validatePublicHttpUrl(url);
     if (!urlError.empty())
-        return {nlohmann::json{{"error", urlError}}.dump(), {}, {}, false};
+        return failedActionResult(nlohmann::json{{"error", urlError}}.dump());
 
     const std::string cacheKey = stripFragment(url);
     FetchedPage page;

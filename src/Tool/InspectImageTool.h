@@ -62,7 +62,7 @@ public:
         const ModelEndpointOptions endpoint = currentEndpoint(model);
         const std::string readiness = modelEndpointReadinessText(endpoint, "视觉", "models.vision");
         if (!readiness.empty())
-            return {readiness, {}, {}};
+            return failedToolResult(readiness);
 
         const auto arguments = parseToolArguments(args);
         const std::string question = json_read::valueOr(arguments, "question", "请详细分析这张图片");
@@ -71,11 +71,11 @@ public:
         const auto asset =
             resolveImageAsset(assetStore, sharedAssets, ctx, arguments, &resolveNote, &result.personal);
         if (!asset)
-            return {"错误：没有找到可查看的历史图片。", {}, {}};
+            return failedToolResult("错误：没有找到可查看的历史图片。");
 
         const std::string base64 = assetStore.readBase64(*asset);
         if (base64.empty())
-            return {"错误：图片文件不可读。", {}, {}};
+            return failedToolResult("错误：图片文件不可读。");
 
         const VisionResponse response = dock.RequestVision(endpoint, question, base64, "看图", ctx.conversation_id);
         if (response.cancelled)
@@ -86,6 +86,7 @@ public:
             const std::string reason = response.refusal.empty() ? service_failure::reasonFor(response.code)
                                                                 : std::string("模型拒绝了这次请求");
             result.model_content = "错误：看图失败：" + reason + "。";
+            result.failed = true;
             return result;
         }
 

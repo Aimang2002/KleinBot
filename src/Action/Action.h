@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct ActionDescriptor
@@ -42,7 +43,14 @@ struct ActionResult
     std::vector<OutboundMessage> outbound_messages;
     std::string context_content;
     bool terminal = true;
+    bool failed = false; // 同 ToolResult::failed
 };
+
+// 没办成，把原因告诉模型，循环继续
+inline ActionResult failedActionResult(std::string text)
+{
+    return {std::move(text), {}, {}, false, true};
+}
 
 class Action
 {

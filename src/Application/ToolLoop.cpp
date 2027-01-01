@@ -125,7 +125,9 @@ bool isWrongArgument(const std::exception &error)
 
 ToolResult failedResult(const std::string &reason)
 {
-    return loopSays("错误：" + reason + "。");
+    ToolResult result = loopSays("错误：" + reason + "。");
+    result.failed = true;
+    return result;
 }
 
 // 工具出错只在这里接：错误交给模型，循环继续，它可以改了参数再试（受轮数上限约束）

@@ -46,6 +46,7 @@ struct ActionResult {
     std::vector<OutboundMessage> outbound_messages;  // 直接出站的媒体（如图片）
     std::string context_content;                // 追加进持久上下文的注记
     bool terminal = true;                       // Action 默认终态
+    bool failed = false;                        // 没办成，同 ToolResult::failed
 };
 ```
 
@@ -65,11 +66,14 @@ struct ToolResult {
     bool suppress_text_reply = false;        // 终态时不把 model_content 发给用户
     RecallTrace recalled;                    // 召回类工具报出返回了哪些条目（ADR-039）；循环合并后写进执行记录
     bool personal = true;                    // 可能带着只该给说话人自己看的；确定不带的才写假（ADR-056）
+    bool failed = false;                     // 没办成；只进执行记录，不影响循环
 };
 inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.empty(); }
 ```
 
 **兜底规则**：只要产生了出站消息就视为终止（`terminatesToolRound`），即使工具忘了声明 terminal——防止图片重复发送（[卷10 §4](10-ChatService与Agent循环.md#4-图片路由与降级routecurrentimageaskfirst)）。
+
+**没办成要说一声（#5）**：执行记录要知道每次调用成没成，循环不去猜返回的文字。没办成又有话对模型说时，工具返回 `failedToolResult(说明)`，Action 返回 `failedActionResult(说明)`，或者抛 `ToolFailure`；说明照样回灌，循环照样继续。查了没查到、本来就是那样，算办成。`reflect_now` 还没有报，它没安排上时记成 `ok`。
 
 `ToolRegistry`：`vector<unique_ptr<Tool>>`；`allSchemas()` 把每个工具拼成完整 OpenAI tool 定义 JSON 字符串（`{"type":"function","function":{name,description,parameters}}`）；`find(name)` 线性查找；`names()`。注册后不再变更（ChatService 持只读引用）。
 

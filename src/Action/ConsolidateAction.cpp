@@ -48,7 +48,7 @@ bool ConsolidateAction::available() const
 ActionResult ConsolidateAction::execute(const nlohmann::json &raw, const ActionContext &context)
 {
     if (service == nullptr || !options.get()->enabled)
-        return textResult("功能未开启");
+        return failedActionResult("功能未开启");
     std::string step = "propose";
     if (raw.is_object())
         if (const auto it = raw.find("step"); it != raw.end() && it->is_string() && !it->get<std::string>().empty())
@@ -58,7 +58,7 @@ ActionResult ConsolidateAction::execute(const nlohmann::json &raw, const ActionC
     {
         const affect::ConsolidationRequest request = service->requestConsolidation();
         if (request.unavailable)
-            return textResult("整理眼下用不了，这次没安排。");
+            return failedActionResult("整理眼下用不了，这次没安排。");
         if (request.busy)
             return textResult("已经有一次整理在出方案，不用再安排；出来之后用 show 给部署者看。");
         return textResult("安排了一次整理，正在后台出方案，账本没有动；出来之后用 show 给部署者看。");
@@ -84,13 +84,13 @@ ActionResult ConsolidateAction::execute(const nlohmann::json &raw, const ActionC
     {
         const affect::ConsolidationReport report = service->applyProposal(context.user_message_id);
         if (report.skipped == "没有整理方案")
-            return textResult("现在没有整理方案，没有执行。");
+            return failedActionResult("现在没有整理方案，没有执行。");
         if (report.skipped == "方案还没给部署者看过")
-            return textResult("方案还没给部署者看过，先用 show 给他看。这次没有执行。");
+            return failedActionResult("方案还没给部署者看过，先用 show 给他看。这次没有执行。");
         if (report.skipped == "方案是这一轮才给部署者看的")
-            return textResult("方案是这一轮才给部署者看的，要等他看过、回了话才能执行。这次没有执行。");
+            return failedActionResult("方案是这一轮才给部署者看的，要等他看过、回了话才能执行。这次没有执行。");
         if (!report.skipped.empty())
-            return textResult("没有执行：" + report.skipped + "。");
+            return failedActionResult("没有执行：" + report.skipped + "。");
         return textResult("执行了：合并或改写出 " + std::to_string(report.merged) + " 条，放下旧的 " +
                           std::to_string(report.retired) + " 条，没收 " + std::to_string(report.rejected) + " 处。");
     }
@@ -100,8 +100,8 @@ ActionResult ConsolidateAction::execute(const nlohmann::json &raw, const ActionC
     {
         const affect::ConsolidationUndo undo = service->undoLastConsolidation();
         if (!undo.found)
-            return textResult("没有可以撤回的整理。");
+            return failedActionResult("没有可以撤回的整理。");
         return textResult("上一次整理撤回了，" + std::to_string(undo.changed) + " 条恢复成整理之前的样子。");
     }
-    return textResult("step 只能是 propose / show / apply / discard / undo。");
+    return failedActionResult("step 只能是 propose / show / apply / discard / undo。");
 }

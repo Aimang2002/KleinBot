@@ -44,6 +44,7 @@ public:
         ToolResult toolResult{result.content, result.outbound_messages, result.context_content,
                               result.terminal, false, false};
         toolResult.personal = lookedUp(args).empty(); // 说了要留给以后几轮的，就不会是个人的
+        toolResult.failed = result.failed;
         return toolResult;
     }
 

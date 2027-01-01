@@ -67,13 +67,13 @@ ActionResult WebSearchAction::execute(const nlohmann::json &arguments,
     // 一次执行取一次配置快照，之后都用这一份
     const Live<WebSearchOptions>::Snapshot current = options.get();
     if (!arguments.is_object())
-        return {R"({"error":"搜索参数必须是对象"})", {}, {}, false};
+        return failedActionResult(R"({"error":"搜索参数必须是对象"})");
     const auto queryValue = arguments.find("query");
     if (queryValue == arguments.end() || !queryValue->is_string())
-        return {R"({"error":"query 必须是非空字符串"})", {}, {}, false};
+        return failedActionResult(R"({"error":"query 必须是非空字符串"})");
     const std::string query = trim(queryValue->get<std::string>());
     if (query.empty())
-        return {R"({"error":"query 必须是非空字符串"})", {}, {}, false};
+        return failedActionResult(R"({"error":"query 必须是非空字符串"})");
 
     SearchRequest request;
     request.query = query;
@@ -83,27 +83,27 @@ ActionResult WebSearchAction::execute(const nlohmann::json &arguments,
     {
         if (!topicValue->is_string() ||
             (*topicValue != "general" && *topicValue != "news"))
-            return {R"({"error":"topic 只能是 general 或 news"})", {}, {}, false};
+            return failedActionResult(R"({"error":"topic 只能是 general 或 news"})");
         request.topic = topicValue->get<std::string>();
     }
     const auto timeRangeValue = arguments.find("time_range");
     if (timeRangeValue != arguments.end())
     {
         if (!timeRangeValue->is_string())
-            return {R"({"error":"time_range 必须是 day/week/month/year 之一"})", {}, {}, false};
+            return failedActionResult(R"({"error":"time_range 必须是 day/week/month/year 之一"})");
         const std::string range = timeRangeValue->get<std::string>();
         if (range != "day" && range != "week" && range != "month" && range != "year")
-            return {R"({"error":"time_range 必须是 day/week/month/year 之一"})", {}, {}, false};
+            return failedActionResult(R"({"error":"time_range 必须是 day/week/month/year 之一"})");
         request.timeRange = range;
     }
     const auto daysValue = arguments.find("days");
     if (daysValue != arguments.end())
     {
         if (!daysValue->is_number_integer())
-            return {R"({"error":"days 必须是 1-30 的整数"})", {}, {}, false};
+            return failedActionResult(R"({"error":"days 必须是 1-30 的整数"})");
         const long long value = daysValue->get<long long>();
         if (value < 1 || value > 30)
-            return {R"({"error":"days 必须是 1-30 的整数"})", {}, {}, false};
+            return failedActionResult(R"({"error":"days 必须是 1-30 的整数"})");
         request.days = static_cast<int>(value);
     }
 
@@ -112,10 +112,10 @@ ActionResult WebSearchAction::execute(const nlohmann::json &arguments,
     if (requestedLimit != arguments.end())
     {
         if (!requestedLimit->is_number_integer())
-            return {R"({"error":"max_results 必须是整数"})", {}, {}, false};
+            return failedActionResult(R"({"error":"max_results 必须是整数"})");
         const long long value = requestedLimit->get<long long>();
         if (value < 1)
-            return {R"({"error":"max_results 必须大于 0"})", {}, {}, false};
+            return failedActionResult(R"({"error":"max_results 必须大于 0"})");
         maxResults = std::min<std::size_t>(
             static_cast<std::size_t>(value), current->maxResults);
     }

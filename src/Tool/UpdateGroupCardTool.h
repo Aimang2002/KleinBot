@@ -64,15 +64,15 @@ public:
     ToolResult execute(const std::string &args, const ToolContext &ctx) override
     {
         if (ctx.shared_scope_id == 0)
-            return {"这里是私聊，没有群卡。", {}, {}};
+            return failedToolResult("这里是私聊，没有群卡。");
         if (!writeCard)
-            return {"错误：群卡暂不可用。", {}, {}};
+            return failedToolResult("错误：群卡暂不可用。");
         const nlohmann::json arguments = parseToolArguments(args);
         const std::string attribute = json_read::valueOr(arguments, "attribute", "");
         const std::string value = json_read::valueOr(arguments, "value", "");
         const Outcome outcome = writeCard(ctx.shared_scope_id, attribute, value);
         if (!outcome.ok)
-            return {"没改：" + outcome.text + "。", {}, {}};
+            return failedToolResult("没改：" + outcome.text + "。");
         ToolResult result{outcome.text.empty() ? std::string("改好了，群卡现在是空的。")
                                                : "改好了，群卡现在是——\n" + outcome.text,
                           {},

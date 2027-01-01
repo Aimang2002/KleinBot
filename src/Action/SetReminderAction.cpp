@@ -67,49 +67,49 @@ ActionResult SetReminderAction::execute(const nlohmann::json &arguments,
                                         const ActionContext &context)
 {
     if (!arguments.is_object())
-        return {"错误：参数必须是对象。", {}, {}, false};
+        return failedActionResult("错误：参数必须是对象。");
 
     const auto contentValue = arguments.find("content");
     if (contentValue == arguments.end() || !contentValue->is_string())
-        return {"错误：content 必须是非空字符串。", {}, {}, false};
+        return failedActionResult("错误：content 必须是非空字符串。");
     const std::string content = trim(contentValue->get<std::string>());
     if (content.empty())
-        return {"错误：content 必须是非空字符串。", {}, {}, false};
+        return failedActionResult("错误：content 必须是非空字符串。");
     // UTF-8 下 1 汉字 ≈ 3 字节，1500 字节约等于 500 字
     if (content.size() > 1500)
-        return {"错误：提醒内容过长，请精简到 500 字以内。", {}, {}, false};
+        return failedActionResult("错误：提醒内容过长，请精简到 500 字以内。");
 
     const auto timeValue = arguments.find("time");
     if (timeValue == arguments.end() || !timeValue->is_string())
-        return {"错误：time 必须是 YYYY-MM-DDTHH:MM 格式的本地时间字符串。", {}, {}, false};
+        return failedActionResult("错误：time 必须是 YYYY-MM-DDTHH:MM 格式的本地时间字符串。");
     const auto triggerAt = parseIsoLocal(timeValue->get<std::string>());
     if (!triggerAt.has_value())
-        return {"错误：time 格式无效，应为本地时区 YYYY-MM-DDTHH:MM（例如 2026-08-20T09:30）。", {}, {}, false};
+        return failedActionResult("错误：time 格式无效，应为本地时区 YYYY-MM-DDTHH:MM（例如 2026-08-20T09:30）。");
     if (*triggerAt <= nowSeconds())
-        return {"错误：触发时间必须晚于当前时间，请确认日期没有写错。", {}, {}, false};
+        return failedActionResult("错误：触发时间必须晚于当前时间，请确认日期没有写错。");
 
     std::string repeat = "none";
     const auto repeatValue = arguments.find("repeat");
     if (repeatValue != arguments.end())
     {
         if (!repeatValue->is_string())
-            return {"错误：repeat 只能是 none、daily 或 weekly。", {}, {}, false};
+            return failedActionResult("错误：repeat 只能是 none、daily 或 weekly。");
         repeat = repeatValue->get<std::string>();
         if (repeat != "none" && repeat != "daily" && repeat != "weekly")
-            return {"错误：repeat 只能是 none、daily 或 weekly。", {}, {}, false};
+            return failedActionResult("错误：repeat 只能是 none、daily 或 weekly。");
     }
 
     const std::optional<std::size_t> pending = reminders.pendingCount(context.user_id);
     if (!pending) // 不知道有几条，就不能保证不超上限
-        return {"错误：提醒读取失败，这条没有设上，请稍后重试。", {}, {}, false};
+        return failedActionResult("错误：提醒读取失败，这条没有设上，请稍后重试。");
     if (*pending >= ReminderService::kMaxPendingPerUser)
-        return {"错误：当前用户的待触发提醒已达上限（" +
-                    std::to_string(ReminderService::kMaxPendingPerUser) +
-                    " 条），请先取消部分提醒后再设置。", {}, {}, false};
+        return failedActionResult("错误：当前用户的待触发提醒已达上限（" +
+                                  std::to_string(ReminderService::kMaxPendingPerUser) +
+                                  " 条），请先取消部分提醒后再设置。");
 
     const int64_t id = reminders.add(context.user_id, content, *triggerAt, repeat, context.conversation_id);
     if (id == 0)
-        return {"错误：提醒写入失败，请稍后重试。", {}, {}, false};
+        return failedActionResult("错误：提醒写入失败，请稍后重试。");
     return {"提醒已设置：" + formatLocal(*triggerAt) + repeatLabel(repeat) +
                 "，编号 " + std::to_string(id) + "。请向用户复述确认这条安排。", {}, {}, false};
 }

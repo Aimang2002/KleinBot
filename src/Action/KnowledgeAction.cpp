@@ -275,9 +275,9 @@ ActionResult KnowledgeAction::execute(const nlohmann::json &raw, const ActionCon
 {
     // 开关关着时工具表里本来就没有它，工具循环按“未开放”拒绝；这里再挡一次，不碰账本
     if (!options.get()->enabled)
-        return textResult("功能未开启");
+        return failedActionResult("功能未开启");
     if (!ledger.open())
-        return textResult("账本打不开，这次没有动。");
+        return failedActionResult("账本打不开，这次没有动。");
     const nlohmann::json arguments = raw.is_object() ? raw : nlohmann::json::object();
     return run(arguments, context);
 }
@@ -316,7 +316,7 @@ ActionResult RememberGuidanceAction::run(const nlohmann::json &arguments, const 
     const std::string text = stringArgument(arguments, "text");
     const IdArgument replaces = idArgument(arguments, "replaces");
     if (replaces.present && !replaces.valid)
-        return textResult("replaces 要填条目编号。");
+        return failedActionResult("replaces 要填条目编号。");
 
     affect::KnowledgeChange change;
     change.text = text;
@@ -339,7 +339,7 @@ ActionResult RememberGuidanceAction::run(const nlohmann::json &arguments, const 
         const std::string scopeText = stringArgument(arguments, "scope");
         const std::optional<GuidanceScope> scope = scopeText.empty() ? std::nullopt : parseScope(scopeText);
         if (!scopeText.empty() && (!scope || scope->kind != GuidanceScope::Kind::Global))
-            return textResult("新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
+            return failedActionResult("新记的一律对哪里都算，不分群、不分人；关于某个群、某个人的事实记在群卡、人物卡上。");
         change.op = "add";
         change.key = teachingKey(text);
         change.kind = "habit";
@@ -347,9 +347,9 @@ ActionResult RememberGuidanceAction::run(const nlohmann::json &arguments, const 
 
     const affect::KnowledgeRunResult result = ledger.apply({change}, run);
     if (!result.ok)
-        return textResult("账本出了问题，这次没记上。");
+        return failedActionResult("账本出了问题，这次没记上。");
     if (result.written.empty())
-        return textResult("没记下：" + firstReason(result) + "。");
+        return failedActionResult("没记下：" + firstReason(result) + "。");
     const std::int64_t id = result.written.front();
     const std::optional<affect::KnowledgeEntry> entry = ledger.find(id);
     const std::string where = "（#" + std::to_string(id) + "｜" + (entry ? scopeWord(*entry) : "") + "）";
@@ -415,7 +415,7 @@ ActionResult ReviewGuidanceAction::run(const nlohmann::json &arguments, const Ac
     if (id.present)
     {
         if (!id.valid)
-            return textResult("id 要填条目编号。");
+            return failedActionResult("id 要填条目编号。");
         const std::optional<affect::KnowledgeEntry> entry = ledger.find(id.value);
         if (!entry)
             return textResult("没有这一条。");
@@ -437,7 +437,7 @@ ActionResult ReviewGuidanceAction::run(const nlohmann::json &arguments, const Ac
     {
         const std::optional<GuidanceScope> scope = parseScope(scopeText);
         if (!scope)
-            return textResult(kScopeUsage);
+            return failedActionResult(kScopeUsage);
         affect::KnowledgeQuery filter;
         std::string title;
         bool globalScope = false;
@@ -514,12 +514,12 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
     const IdArgument id = idArgument(arguments, "id");
     const std::string scopeText = stringArgument(arguments, "scope");
     if (id.present == !scopeText.empty())
-        return textResult("id 和 scope 只给一个。");
+        return failedActionResult("id 和 scope 只给一个。");
 
     if (id.present)
     {
         if (!id.valid)
-            return textResult("id 要填条目编号。");
+            return failedActionResult("id 要填条目编号。");
         affect::KnowledgeChange change;
         change.op = "withdraw";
         change.targetId = id.value;
@@ -528,9 +528,9 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
         run.note = {{"by", context.user_id}, {"message_id", context.user_message_id}, {"via", "tool"}};
         const affect::KnowledgeRunResult result = ledger.apply({change}, run);
         if (!result.ok)
-            return textResult("账本出了问题，这次没有动。");
+            return failedActionResult("账本出了问题，这次没有动。");
         if (result.written.empty())
-            return textResult("没忘掉：" + firstReason(result) + "。");
+            return failedActionResult("没忘掉：" + firstReason(result) + "。");
         const std::optional<affect::KnowledgeEntry> entry = ledger.find(result.written.front());
         return textResult("#" + std::to_string(result.written.front()) + " 不作数了（变化记录还在）" +
                           (entry ? "：" + entry->text : std::string()));
@@ -538,9 +538,9 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
 
     const std::optional<GuidanceScope> scope = parseScope(scopeText);
     if (!scope)
-        return textResult(kScopeUsage);
+        return failedActionResult(kScopeUsage);
     if (scope->kind == GuidanceScope::Kind::Global)
-        return textResult("全局的只能按 id 一条一条撤回。");
+        return failedActionResult("全局的只能按 id 一条一条撤回。");
     if (scope->kind == GuidanceScope::Kind::User)
     {
         const std::optional<std::size_t> removed = ledger.forgetPerson(scope->id);
@@ -549,6 +549,6 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
         return textResult(forgetPersonText(scope->id, removed));
     }
     if (!groupEraser)
-        return textResult("按群忘掉还没接上，这次没有动。");
+        return failedActionResult("按群忘掉还没接上，这次没有动。");
     return textResult(forgetGroupText(scope->id, groupEraser(scope->id)));
 }

@@ -735,15 +735,13 @@ ToolResult GroupTurn::recallContext(const TurnSettings &settings, const TurnStar
                                     const TurnMaterial &material, const ResponseToolCall &call,
                                     TurnSession &session, std::vector<GroupLookup> &lookups) const
 {
-    ToolResult result;
     if (!session.spendRecall())
-    {
-        result.model_content = "召回预算已用尽（本次会话不再提供召回），基于现有材料行动。";
-        return result;
-    }
+        return failedToolResult("召回预算已用尽（本次会话不再提供召回），基于现有材料行动。");
     const std::vector<std::string> keywords = recallKeywordsOf(parseToolArguments(call.arguments));
     const ContextRecall recall = searchEarlier(*settings.bot, keywords, start.groupId, material.shownSeqs);
+    ToolResult result;
     result.model_content = recall.text;
+    result.failed = recall.failed;
     result.recalled.groupMessages = recall.seqs;
     lookups.push_back({recall.oldestAt != 0 ? recall.oldestAt : parts.clock(),
                        "翻了更早的群聊记录，关键词“" + joined(keywords, "、") + "”", recall.text});
@@ -759,11 +757,11 @@ GroupTurn::ContextRecall GroupTurn::searchEarlier(const BotIdentity &bot, const 
     // 关键词由主模型给出（语义），词面匹配由 TextRecall 干（不加依赖）；
     // 只在当前材料之外检索（材料内的消息模型已看得到）
     if (keywords.empty() || parts.store == nullptr)
-        return {"召回失败：未给出有效关键词。", {}, 0};
+        return {"召回失败：未给出有效关键词。", {}, 0, true};
 
     const RecallQueryPlan plan = buildRecallQueryPlan(keywords, 24);
     if (plan.phrases.empty() && plan.terms.empty())
-        return {"召回失败：关键词无实词。", {}, 0};
+        return {"召回失败：关键词无实词。", {}, 0, true};
 
     struct Scored
     {

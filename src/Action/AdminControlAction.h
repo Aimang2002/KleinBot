@@ -64,7 +64,7 @@ public:
             return {computerStatus.getInet6(), {}, {}, true};
         if (action == "get_public_ip")
             return {computerStatus.getPublicIP(), {}, {}, true};
-        return {"错误：未知的管理员操作。", {}, {}, false};
+        return failedActionResult("错误：未知的管理员操作。");
     }
 
 private:

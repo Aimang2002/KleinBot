@@ -118,7 +118,7 @@ bool UpdatePersonCardAction::available() const
 ActionResult UpdatePersonCardAction::execute(const nlohmann::json &raw, const ActionContext &context)
 {
     if (!cards.enabled())
-        return textResult("功能未开启");
+        return failedActionResult("功能未开启");
     const nlohmann::json arguments = raw.is_object() ? raw : nlohmann::json::object();
     const long long user = integerArgument(arguments, "user");
     const std::uint64_t target = user > 0 ? static_cast<std::uint64_t>(user) : context.user_id;
@@ -141,7 +141,7 @@ ActionResult UpdatePersonCardAction::execute(const nlohmann::json &raw, const Ac
                     index < 0 ? 0 : static_cast<int>(std::min<long long>(index, 99)), round,
                     {context.card_notes, wholeCard});
     if (!result.ok)
-        return textResult("没改：" + result.error + "。");
+        return failedActionResult("没改：" + result.error + "。");
     // 念回来的和在场的人那几行按同一份规则摆：不给别人知道的，也不从这里带出来
     const bool deployer = cards.isDeployer(target);
     const std::string line =

@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "ToolContext.h"
 #include "../Port/OutboundMessage.h"
@@ -23,7 +24,18 @@ struct ToolResult
     // 留给以后几轮（ADR-056），因为后面查的词里可能带着它。默认按有算；肯定没有的，或来源另报在
     // recalled.origins 里的，才写假
     bool personal = true;
+    // 没办成，原因写在 model_content 里。只进执行记录，不影响循环怎么走；抛异常的由循环填
+    bool failed = false;
 };
+
+// 没办成，把原因告诉模型，循环继续
+inline ToolResult failedToolResult(std::string text)
+{
+    ToolResult result;
+    result.model_content = std::move(text);
+    result.failed = true;
+    return result;
+}
 
 inline bool terminatesToolRound(const ToolResult &result)
 {
@@ -73,7 +85,7 @@ public:
 
     // 执行工具。文本回灌模型，出站消息交给消息适配器发送。
     // 没办成时不用自己接异常：工具循环统一接（Application/ToolLoop），告诉模型后让它继续。
-    // 有话要对模型说就抛 ToolFailure（Port/ToolFailure.h），或照常返回一段说明，terminal 留 false
+    // 有话要对模型说就抛 ToolFailure（Port/ToolFailure.h），或返回 failedToolResult(说明)
     virtual ToolResult execute(const std::string &args, const ToolContext &ctx) = 0;
 };
 

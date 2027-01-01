@@ -85,7 +85,7 @@ public:
     {
         const std::string text = utils::trim(json_read::valueOr(parseToolArguments(args), "text", ""));
         if (text.empty())
-            return {"错误：text 为空，没有可说的话。", {}, {}};
+            return failedToolResult("错误：text 为空，没有可说的话。");
 
         ToolResult result;
         result.model_content = text; // 终止时它就是这一轮写进历史的回复：原话

@@ -38,7 +38,7 @@ ActionResult ListRemindersAction::execute(const nlohmann::json & /*arguments*/,
 {
     const auto pending = reminders.list(context.user_id);
     if (!pending)
-        return {"错误：提醒读取失败，不知道有没有，请稍后重试。", {}, {}, false};
+        return failedActionResult("错误：提醒读取失败，不知道有没有，请稍后重试。");
     if (pending->empty())
         return {"当前没有待触发的提醒。", {}, {}, false};
     std::string output = "当前共有 " + std::to_string(pending->size()) + " 条提醒：";

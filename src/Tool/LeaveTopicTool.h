@@ -61,9 +61,9 @@ public:
     ToolResult execute(const std::string &args, const ToolContext &ctx) override
     {
         if (ctx.shared_scope_id == 0)
-            return {"这里是私聊，没有群聊话题跟进可以结束。", {}, {}};
+            return failedToolResult("这里是私聊，没有群聊话题跟进可以结束。");
         if (!leave)
-            return {"错误：离场暂不可用。", {}, {}};
+            return failedToolResult("错误：离场暂不可用。");
         std::string reason;
         bool stepBack = false;
         try

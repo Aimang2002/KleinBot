@@ -136,12 +136,12 @@ const ActionDescriptor &ModelUsageAction::descriptor() const
 ActionResult ModelUsageAction::execute(const nlohmann::json &arguments, const ActionContext &context)
 {
     if (usage == nullptr)
-        return textResult("用量统计没有接上，查不了。");
+        return failedActionResult("用量统计没有接上，查不了。");
     if (!arguments.is_object())
-        return textResult("错误：参数必须是对象。");
+        return failedActionResult("错误：参数必须是对象。");
     const TimeRange *range = timeRangeOf(arguments);
     if (range == nullptr)
-        return textResult("错误：range 只能是 today、last_7_days 或 last_30_days。");
+        return failedActionResult("错误：range 只能是 today、last_7_days 或 last_30_days。");
 
     const std::int64_t now = clock();
     return textResult(currentConversationText(context, now) + "\n" +

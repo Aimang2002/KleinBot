@@ -98,7 +98,7 @@ public:
         if (requestedLimit > 0)
             limit = static_cast<std::size_t>(requestedLimit);
         if (queries.empty())
-            return {"错误：queries 不能为空。", {}, {}};
+            return failedToolResult("错误：queries 不能为空。");
         ToolResult result;
         result.model_content = memoryService.recall(ctx.user_id, queries, limit, factQueries,
                                                     ctx.user_message_id, &result.recalled,

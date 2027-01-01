@@ -243,6 +243,7 @@ TEST(InspectImageFailureTest, ModelSeesAFixedReasonAndTheLogKeepsTheOriginal)
         const std::string log =
             outputOf([&] { result = drawing.inspect.execute(R"({"question":"图里有什么"})", ToolContext{kUser}); });
         EXPECT_EQ(result.model_content, expected);
+        EXPECT_TRUE(result.failed);
         EXPECT_FALSE(has(log, "sk-test")) << log;
         if (!response.error_message.empty())
         {
@@ -252,6 +253,7 @@ TEST(InspectImageFailureTest, ModelSeesAFixedReasonAndTheLogKeepsTheOriginal)
 
     Drawing working({}, visionWith(200, "一只猫"));
     ASSERT_TRUE(working.personal.saveBase64(kUser, "aGk=", "inbound", "", 0).has_value());
-    EXPECT_EQ(working.inspect.execute(R"({"question":"图里有什么"})", ToolContext{kUser}).model_content,
-              "图片视觉分析结果：\n一只猫");
+    const ToolResult seen = working.inspect.execute(R"({"question":"图里有什么"})", ToolContext{kUser});
+    EXPECT_EQ(seen.model_content, "图片视觉分析结果：\n一只猫");
+    EXPECT_FALSE(seen.failed);
 }
