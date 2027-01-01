@@ -167,6 +167,15 @@ KNOWN_CORE_FEATURE_INCLUDES = {
     ("UserSession/UserSessionService.cpp", "Memory/MemoryService.h"): _MEMORY,
 }
 
+# 核心也不点名具体的工具（#12）：工具名常量都在这个头文件里，核心不许包含它
+TOOL_NAMES_HEADER = "Port/ToolNames.h"
+# 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同，同样只减不增
+_LOOK_BACK = "群里被 @ 时告诉她可以自己去翻私聊，这句话点名召回工具"
+KNOWN_CORE_TOOL_NAME_INCLUDES = {
+    ("Message/Message.cpp", TOOL_NAMES_HEADER): _LOOK_BACK,
+    ("Message/ContinuousAtReply.cpp", TOOL_NAMES_HEADER): _LOOK_BACK,
+}
+
 
 # 这几个函数返回进程内共享的静态缓冲，多线程同时调用是数据竞争。取本地时间统一走
 # utils/LocalDate 的 localTimeOf；带 _r / _s 后缀的版本由调用方给缓冲，不在此列
@@ -377,6 +386,29 @@ def scan_core_features(source_root: Path, core_modules, allowed_modules, allowed
     )
 
 
+def scan_core_tool_names(source_root: Path, core_modules, tool_names_header: str, known_includes):
+    violations = []
+    used_exceptions = set()
+    for relative, line_number, target_path in project_includes(
+        source_root, project_source_files(source_root)
+    ):
+        owner = module_of(relative)
+        if owner not in core_modules or target_path.as_posix() != tool_names_header:
+            continue
+        key = (relative.as_posix(), target_path.as_posix())
+        if key in known_includes:
+            used_exceptions.add(key)
+            continue
+        violations.append(
+            f"{relative}:{line_number}: core module {owner} must not include {target_path}"
+            "（核心不点名具体的工具：让工具用 Tool 的虚函数或结果字段自己声明，核心只读声明。"
+            "不要往 KNOWN_CORE_TOOL_NAME_INCLUDES 里加）"
+        )
+    return violations + stale_exceptions(
+        known_includes, used_exceptions, "KNOWN_CORE_TOOL_NAME_INCLUDES"
+    )
+
+
 def self_test():
     """不依赖真实源码树：在临时目录里造几个小模块，核对各条规则放行与报错的各种情形。"""
     layers = (("Low",), ("High",))
@@ -496,6 +528,31 @@ def self_test():
         )
     )
 
+    # 工具名：核心包含它就报，四种写法都算；登记过的放行，过期的例外报；功能自己可以包含
+    def run_tool_names(files, known=None):
+        return check(
+            {"Base/Names.h": "\n", **files},
+            lambda source_root: scan_core_tool_names(
+                source_root, {"Heart", "Base"}, "Base/Names.h", known or {}
+            ),
+        )
+
+    known = {("Heart/Heart.cpp", "Base/Names.h"): "self-test"}
+    for include in ("../Base/Names.h", "Base/Names.h", "src/Base/Names.h", "Names.h"):
+        source = {"Heart/Heart.cpp": f'#include "{include}"\n'}
+        expect(run_tool_names(source), "Heart/Heart.cpp:1: core module Heart must not include Base/Names.h")
+        expect(run_tool_names(source, known))
+    expect(run_tool_names({}, known), "stale known exception Heart/Heart.cpp -> Base/Names.h")
+    expect(
+        run_tool_names(
+            {
+                "Base/Other.h": "\n",
+                "Heart/Heart.cpp": '#include "../Base/Other.h"\n',
+                "Edge/Edge.cpp": '#include "../Base/Names.h"\n',
+            }
+        )
+    )
+
     # 返回静态缓冲的取时间函数：带不带 std:: 都要报出来
     for call in ("std::localtime(&now)", "localtime (&now)", "gmtime(&now)", "ctime(&now)", "asctime(tm)"):
         expect(
@@ -542,6 +599,9 @@ def main():
             CORE_ALLOWED_MODULES | PLATFORM_MODULES,
             CORE_ALLOWED_HEADERS,
             KNOWN_CORE_FEATURE_INCLUDES,
+        )
+        + scan_core_tool_names(
+            source_root, CORE_MODULES, TOOL_NAMES_HEADER, KNOWN_CORE_TOOL_NAME_INCLUDES
         )
         + scan_time_calls(source_root)
         + scan_curl_calls(source_root)
