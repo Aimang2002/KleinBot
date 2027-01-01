@@ -109,11 +109,38 @@ private:
         std::int64_t cooldownSeconds = 0;
     };
 
-    // 调用前必须持有 stateMutex_。清理一小时前的计数，再尝试占一个全局名额。
-    bool reserveRateSlotLocked(std::int64_t now);
-    // 调用前必须持有 stateMutex_：清掉已过冷却期的去重条目。
-    void pruneCooldownsLocked(std::int64_t now);
+    // 合成一条发出去的几条投递，按入队顺序；不合并的只有一条
+    using OutgoingMessage = std::vector<QueuedNotice>;
 
+    enum class SendOutcome
+    {
+        HandedOver,  // 交给了发送通道或渲染执行器
+        NoRateSlot,  // 这一小时的名额用完了
+        RendererFull // 渲染执行器收不下
+    };
+
+    // 这一轮没发出去、要放回队列的投递，以及两种原因各有几条
+    struct Unsent
+    {
+        std::vector<QueuedNotice> notices;
+        std::size_t noRateSlot = 0;
+        std::size_t rendererFull = 0;
+    };
+
+    // flush 的各步，按调用顺序
+    void pruneCooldowns(std::int64_t now);
+    std::deque<QueuedNotice> takeQueue();
+    std::optional<OutboundTarget> currentRecipient();
+    // 丢掉冷却期内的与同一轮重复的 (来源, 主题)，保留的仍按入队顺序
+    std::vector<QueuedNotice> dropRepeats(std::deque<QueuedNotice> pending, std::int64_t now) const;
+    // 可合并的 System 消息合成一条，落在其中最早那条的位置上；其余各自一条
+    static std::vector<OutgoingMessage> groupIntoMessages(std::vector<QueuedNotice> notices);
+    SendOutcome send(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now);
+    void sendSystem(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now);
+    void logUnsent(const Unsent &unsent);
+
+    // 清理一小时前的计数，再尝试占一个全局名额
+    bool reserveRateSlot(std::int64_t now);
     void markTopicSent(const QueuedNotice &notice, std::int64_t now);
     // 这条到底没发出去：退还它在 now 时刻占的每小时名额与冷却
     void undoReservation(const QueuedNotice &notice, std::int64_t now);

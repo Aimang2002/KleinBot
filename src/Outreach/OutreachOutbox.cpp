@@ -90,174 +90,154 @@ bool OutreachOutbox::post(OutreachNotice notice)
 
 void OutreachOutbox::flush(std::int64_t now)
 {
-    // 去重表先清过期条目（表有上限，主题多时不会无界增长）。
-    // 放在“队列是否为空”之前：即使这一轮没有要发的消息，过期的冷却记录也会被清掉。
-    {
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        pruneCooldownsLocked(now);
-    }
+    // 放在“队列是否为空”之前：即使这一轮没有要发的消息，过期的冷却记录也会被清掉
+    pruneCooldowns(now);
 
-    std::deque<QueuedNotice> pending;
-    {
-        std::lock_guard<std::mutex> lock(queueMutex_);
-        pending.swap(queue_);
-    }
+    std::deque<QueuedNotice> pending = takeQueue();
     if (pending.empty())
         return;
 
-    // 收件人由组合根翻译成平台无关地址；没有收件人时整批丢弃（语义同“未配置管理员”）
-    const std::optional<OutboundTarget> recipient = recipient_ ? recipient_() : std::nullopt;
+    const std::optional<OutboundTarget> recipient = currentRecipient();
     if (!recipient.has_value())
-    {
-        if (!warnedNoRecipient_.exchange(true))
-            LOG_INFO("当前没有收件人，主动消息丢弃（本次运行只提示一次）");
         return;
-    }
 
-    // 去重与分拣：冷却期内的重复 (来源, 主题) 在这里丢弃。保留的按入队顺序排好，
-    // 后面按这个顺序发送与延后，合并批次出现在它最早那条消息的位置上。
-    std::vector<QueuedNotice> ordered;
-    std::vector<std::size_t> mergeableIndexes;
+    Unsent unsent;
+    for (OutgoingMessage &message : groupIntoMessages(dropRepeats(std::move(pending), now)))
     {
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        std::set<TopicKey> keptThisRound;
-        for (auto &queued : pending)
-        {
-            if (queued.source.cooldownSeconds > 0)
-            {
-                const TopicKey key{queued.notice.sourceId, queued.topicKey};
-                const auto last = lastSentAt_.find(key);
-                if (last != lastSentAt_.end() &&
-                    now - last->second.lastSentAt < queued.source.cooldownSeconds)
-                {
-                    LOG_DEBUG("主动消息去重：来源 " + key.first + " 的 topic=" + key.second +
-                              " 仍在冷却期内");
-                    continue;
-                }
-                if (!keptThisRound.insert(key).second)
-                {
-                    LOG_DEBUG("主动消息去重：同一轮重复的来源 " + key.first + " topic=" +
-                              key.second);
-                    continue;
-                }
-            }
-            ordered.push_back(std::move(queued));
-        }
-    }
-
-    for (std::size_t index = 0; index < ordered.size(); ++index)
-    {
-        if (ordered[index].source.voice == OutreachVoice::System && ordered[index].source.mergeable)
-            mergeableIndexes.push_back(index);
-    }
-
-    // 这一轮因为全局名额用满而没发出去的消息：收集起来，最后按入队序号放回队列最前面
-    std::vector<QueuedNotice> deferred;
-    // 执行器这一轮收不下的 Persona 消息，同样放回队列
-    std::vector<QueuedNotice> unrendered;
-    bool mergedHandled = false;
-
-    // 合并批次：所有可合并的 System 消息合成一条，逐条换行，落在最早那条的位置上。
-    // 批次里只要有一个来源计入全局上限，就整体占一个名额；都不计入则不占。
-    const auto trySendMerged = [&]()
-    {
-        if (mergedHandled)
-            return;
-        mergedHandled = true;
-        if (mergeableIndexes.empty())
-            return;
-
-        bool chargeRateLimit = false;
-        for (const std::size_t index : mergeableIndexes)
-            chargeRateLimit = chargeRateLimit || ordered[index].source.rateLimited;
-
-        bool allowed = true;
-        if (chargeRateLimit)
-        {
-            std::lock_guard<std::mutex> lock(stateMutex_);
-            allowed = reserveRateSlotLocked(now);
-        }
-        if (!allowed)
-        {
-            for (const std::size_t index : mergeableIndexes)
-                deferred.push_back(std::move(ordered[index]));
-            return;
-        }
-
-        std::string text;
-        std::vector<OutreachRecordOrigin> origins;
-        origins.reserve(mergeableIndexes.size());
-        for (const std::size_t index : mergeableIndexes)
-        {
-            if (!text.empty())
-                text.push_back('\n');
-            text += ordered[index].notice.text;
-            origins.push_back(OutreachRecordOrigin{ordered[index].notice.sourceId,
-                                                   ordered[index].topicKey});
-        }
-        deliverText(text, OutreachVoice::System, origins, *recipient, now);
-        for (const std::size_t index : mergeableIndexes)
-            markTopicSent(ordered[index], now);
-    };
-
-    // 按入队顺序走：遇到第一条可合并消息就发出整个合并批次（或整批延后），
-    // 其余消息各自发送。Persona 先确认名额再渲染（渲染要调模型，不能白花一次调用）。
-    for (std::size_t index = 0; index < ordered.size(); ++index)
-    {
-        QueuedNotice &queued = ordered[index];
-        if (queued.source.voice == OutreachVoice::System && queued.source.mergeable)
-        {
-            // 整个合并批次由 trySendMerged 统一处理（只做一次）
-            trySendMerged();
+        const SendOutcome outcome = send(message, *recipient, now);
+        if (outcome == SendOutcome::HandedOver)
             continue;
-        }
+        if (outcome == SendOutcome::NoRateSlot)
+            unsent.noRateSlot += message.size();
+        else
+            unsent.rendererFull += message.size();
+        std::move(message.begin(), message.end(), std::back_inserter(unsent.notices));
+    }
+    logUnsent(unsent);
+    requeueFront(std::move(unsent.notices));
+}
 
-        if (queued.source.rateLimited)
+std::deque<OutreachOutbox::QueuedNotice> OutreachOutbox::takeQueue()
+{
+    std::deque<QueuedNotice> pending;
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    pending.swap(queue_);
+    return pending;
+}
+
+std::optional<OutboundTarget> OutreachOutbox::currentRecipient()
+{
+    const std::optional<OutboundTarget> recipient = recipient_ ? recipient_() : std::nullopt;
+    if (!recipient.has_value() && !warnedNoRecipient_.exchange(true))
+        LOG_INFO("当前没有收件人，主动消息丢弃（本次运行只提示一次）");
+    return recipient;
+}
+
+std::vector<OutreachOutbox::QueuedNotice> OutreachOutbox::dropRepeats(std::deque<QueuedNotice> pending,
+                                                                      std::int64_t now) const
+{
+    std::vector<QueuedNotice> kept;
+    std::set<TopicKey> keptTopics;
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    for (QueuedNotice &queued : pending)
+    {
+        if (queued.source.cooldownSeconds > 0)
         {
-            std::lock_guard<std::mutex> lock(stateMutex_);
-            if (!reserveRateSlotLocked(now))
+            const TopicKey key{queued.notice.sourceId, queued.topicKey};
+            const auto last = lastSentAt_.find(key);
+            if (last != lastSentAt_.end() &&
+                now - last->second.lastSentAt < queued.source.cooldownSeconds)
             {
-                deferred.push_back(std::move(queued));
+                LOG_DEBUG("主动消息去重：来源 " + key.first + " 的 topic=" + key.second +
+                          " 仍在冷却期内");
+                continue;
+            }
+            if (!keptTopics.insert(key).second)
+            {
+                LOG_DEBUG("主动消息去重：同一轮重复的来源 " + key.first + " topic=" + key.second);
                 continue;
             }
         }
+        kept.push_back(std::move(queued));
+    }
+    return kept;
+}
 
-        if (queued.source.voice == OutreachVoice::Persona)
+std::vector<OutreachOutbox::OutgoingMessage> OutreachOutbox::groupIntoMessages(
+    std::vector<QueuedNotice> notices)
+{
+    std::vector<OutgoingMessage> messages;
+    std::optional<std::size_t> merged; // 合并的那一条在 messages 里的位置
+    for (QueuedNotice &queued : notices)
+    {
+        const bool mergeable = queued.source.voice == OutreachVoice::System && queued.source.mergeable;
+        if (mergeable && merged.has_value())
         {
-            if (!startPersona(queued, *recipient, now))
-                unrendered.push_back(std::move(queued));
+            messages[*merged].push_back(std::move(queued));
             continue;
         }
-
-        deliverText(queued.notice.text, OutreachVoice::System,
-                    {OutreachRecordOrigin{queued.notice.sourceId, queued.topicKey}},
-                    *recipient, now);
-        markTopicSent(queued, now);
+        if (mergeable)
+            merged = messages.size();
+        messages.emplace_back().push_back(std::move(queued));
     }
+    return messages;
+}
 
-    if (!deferred.empty())
+OutreachOutbox::SendOutcome OutreachOutbox::send(const OutgoingMessage &message,
+                                                 const OutboundTarget &target, std::int64_t now)
+{
+    // 合成一条的只占一个名额。Persona 也先占名额再渲染：渲染要调模型，不能白花一次调用
+    const bool rateLimited = std::any_of(message.begin(), message.end(), [](const QueuedNotice &part)
+                                         { return part.source.rateLimited; });
+    if (rateLimited && !reserveRateSlot(now))
+        return SendOutcome::NoRateSlot;
+
+    // Persona 不合并，只有一条
+    if (message.front().source.voice == OutreachVoice::Persona)
+        return startPersona(message.front(), target, now) ? SendOutcome::HandedOver
+                                                          : SendOutcome::RendererFull;
+
+    sendSystem(message, target, now);
+    return SendOutcome::HandedOver;
+}
+
+void OutreachOutbox::sendSystem(const OutgoingMessage &message, const OutboundTarget &target,
+                                std::int64_t now)
+{
+    std::string text;
+    std::vector<OutreachRecordOrigin> origins;
+    origins.reserve(message.size());
+    for (const QueuedNotice &part : message)
     {
-        bool warn = false;
+        if (!text.empty())
+            text.push_back('\n');
+        text += part.notice.text;
+        origins.push_back(OutreachRecordOrigin{part.notice.sourceId, part.topicKey});
+    }
+    deliverText(text, OutreachVoice::System, origins, target, now);
+    for (const QueuedNotice &part : message)
+        markTopicSent(part, now);
+}
+
+void OutreachOutbox::logUnsent(const Unsent &unsent)
+{
+    if (unsent.noRateSlot > 0)
+    {
+        bool alreadyWarned = false;
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
-            if (!rateLimitWarned_)
-            {
-                rateLimitWarned_ = true;
-                warn = true;
-            }
+            alreadyWarned = std::exchange(rateLimitWarned_, true);
         }
-        if (warn)
+        if (!alreadyWarned)
             LOG_WARNING("主动消息已达到全局每小时上限（" + std::to_string(kMaxRateLimitedPerHour) +
-                        " 条），本次 " + std::to_string(deferred.size()) +
+                        " 条），本次 " + std::to_string(unsent.noRateSlot) +
                         " 条留到名额空出后再发");
         else
-            LOG_DEBUG("主动消息仍有 " + std::to_string(deferred.size()) + " 条在等全局名额");
+            LOG_DEBUG("主动消息仍有 " + std::to_string(unsent.noRateSlot) + " 条在等全局名额");
     }
-    if (!unrendered.empty())
-        LOG_DEBUG("渲染执行器已满，" + std::to_string(unrendered.size()) + " 条主动消息下一轮再试");
-    deferred.insert(deferred.end(), std::make_move_iterator(unrendered.begin()),
-                    std::make_move_iterator(unrendered.end()));
-    requeueFront(std::move(deferred));
+    if (unsent.rendererFull > 0)
+        LOG_DEBUG("渲染执行器已满，" + std::to_string(unsent.rendererFull) +
+                  " 条主动消息下一轮再试");
 }
 
 bool OutreachOutbox::startPersona(const QueuedNotice &notice, const OutboundTarget &target,
@@ -344,8 +324,9 @@ void OutreachOutbox::onReceipt(DeliveryReceipt receipt)
     }
 }
 
-bool OutreachOutbox::reserveRateSlotLocked(std::int64_t now)
+bool OutreachOutbox::reserveRateSlot(std::int64_t now)
 {
+    std::lock_guard<std::mutex> lock(stateMutex_);
     while (!rateSentAt_.empty() && now - rateSentAt_.front() >= kRateWindowSeconds)
         rateSentAt_.pop_front();
     if (rateSentAt_.size() >= kMaxRateLimitedPerHour)
@@ -370,8 +351,9 @@ void OutreachOutbox::undoReservation(const QueuedNotice &notice, std::int64_t no
         lastSentAt_.erase(cooldown);
 }
 
-void OutreachOutbox::pruneCooldownsLocked(std::int64_t now)
+void OutreachOutbox::pruneCooldowns(std::int64_t now)
 {
+    std::lock_guard<std::mutex> lock(stateMutex_);
     for (auto it = lastSentAt_.begin(); it != lastSentAt_.end();)
     {
         if (now - it->second.lastSentAt >= it->second.cooldownSeconds)
@@ -407,8 +389,8 @@ void OutreachOutbox::requeueFront(std::vector<QueuedNotice> deferred)
     if (deferred.empty())
         return;
 
-    // 按入队序号排序：合并批次与单条消息在 deferred 里的收集顺序是发送顺序，
-    // 不是投递顺序；放回队列时恢复成投递顺序。
+    // 按入队序号排序：deferred 里是发送顺序（合并批次挨在一起），不是投递顺序；
+    // 放回队列时恢复成投递顺序。
     std::stable_sort(deferred.begin(), deferred.end(),
                      [](const QueuedNotice &left, const QueuedNotice &right)
                      { return left.sequence < right.sequence; });
