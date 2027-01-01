@@ -154,7 +154,7 @@ TEST(ReplyMaterialTest, GroupSystemPromptHoldsOnlyWhatStaysTheSame)
                                GroupContextService::groupConversationContract() +
                                affect::deployerFactsSection(kDeployerFacts);
         if (mode == Mode::Continuous)
-            expected += ContinuousAtReply::systemNote(false);
+            expected += ContinuousAtReply::systemNote();
         EXPECT_EQ(world.request().system_prompt, expected + kToolGuidance);
         // 这些都在消息里
         for (const std::string &piece : {std::string("爱爬山"), std::string("接话前先看清是谁在说"),

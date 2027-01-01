@@ -345,6 +345,18 @@ TEST(ToolGuidanceTest, GroupTurnMatchesPreRefactorEngagementNotes)
     EXPECT_EQ(compose({"get_current_model", "set_reminder", "get_time"}), "");
 }
 
+// 请求里没带、她可以自己去翻的：只有召回工具有话说，别的工具都不把自己的规则再说一遍
+TEST(ToolGuidanceTest, OnlyTheRecallToolSpeaksAboutWhatIsOutOfSight)
+{
+    ProductionTools tools(true, true);
+    ASSERT_TRUE(tools.ready());
+    EXPECT_EQ(composeToolGuidance(tools.registry, tools.registry.names(), GuidanceScene::OutOfSight, kContext),
+              "\n\n[系统注] 你和 @ 你的人可能私聊过，私聊的内容不在这里；想知道的话，可以自己用 recall_conversation 去翻。");
+    EXPECT_EQ(composeToolGuidance(tools.registry, {"send_voice", "klein_web_search", "inspect_image", "leave_topic"},
+                                  GuidanceScene::OutOfSight, kContext),
+              "");
+}
+
 TEST(ToolGuidanceTest, OnlyOfferedAndRegisteredToolsContribute)
 {
     ProductionTools tools(true, true);

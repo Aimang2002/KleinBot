@@ -22,6 +22,7 @@
 #include "Persistence/ConversationStore.h"
 #include "Port/MessageSenderPort.h"
 #include "Protocol/OneBot/OneBotEventTranslator.h"
+#include "Tool/ImageToolGuidance.h"
 #include "Tool/ToolRegistry.h"
 #include "UserSession/UserSessionService.h"
 
@@ -185,6 +186,7 @@ struct PrivateMessageFixture
                   liveAffect, nullptr, nullptr,
                   groupContext, recorder, nullptr, policy, facts, ledger, clock, splitConversations)
     {
+        chat.setCurrentImageNotes(currentImageNotes());
         if (splitConversations)
         {
             message.setConversationIdOf(testConversationIdOf);

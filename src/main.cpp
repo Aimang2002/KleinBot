@@ -646,6 +646,7 @@ int main(int argc, char **argv)
 	LOG_INFO("已注册模型工具（含当前未启用的）：" + registeredTools);
 	ChatService chatService(dock, userSession, models, tools, memoryService, liveSettings.chat,
 							settings.bot.managerId);
+	chatService.setCurrentImageNotes(currentImageNotes());
 	// 杂务模型调用 seam：话题会话（压缩/情绪基调）与 judge 共用一份。模型按名字经注册表在
 	// 每次调用时解析（热重载即时生效）；显式配置了 endpoint 的旧形态仍直连；名字未注册时
 	// 保持空端点，由 buildOnceWith 回退默认对话模型

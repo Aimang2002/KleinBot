@@ -165,12 +165,8 @@ KNOWN_CORE_FEATURE_INCLUDES = {
 
 # 核心也不点名具体的工具（#12）：工具名常量都在这个头文件里，核心不许包含它
 TOOL_NAMES_HEADER = "Port/ToolNames.h"
-# 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同，同样只减不增
-_LOOK_BACK = "群里被 @ 时告诉她可以自己去翻私聊，这句话点名召回工具"
-KNOWN_CORE_TOOL_NAME_INCLUDES = {
-    ("Message/Message.cpp", TOOL_NAMES_HEADER): _LOOK_BACK,
-    ("Message/ContinuousAtReply.cpp", TOOL_NAMES_HEADER): _LOOK_BACK,
-}
+# 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同。现在一条都没有，不要再往里加
+KNOWN_CORE_TOOL_NAME_INCLUDES = {}
 
 
 # 这几个函数返回进程内共享的静态缓冲，多线程同时调用是数据竞争。取本地时间统一走

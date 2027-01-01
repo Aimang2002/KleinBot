@@ -44,6 +44,9 @@ public:
     // 规则文本（静态：不依赖 MemoryService，金样测试直接取用）
     static std::string guidanceText(GuidanceScene scene)
     {
+        if (scene == GuidanceScene::OutOfSight)
+            return std::string("\n\n[系统注] 你和 @ 你的人可能私聊过，私聊的内容不在这里；想知道的话，可以自己用 ") +
+                   KleinRecallConversationToolName + " 去翻。";
         if (scene != GuidanceScene::Conversation)
             return {};
         return "当用户询问以前说过的资料、偏好、经历、决定或长期状态时，若本轮用户消息中已有"

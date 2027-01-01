@@ -1,6 +1,5 @@
 #include "ChatService.h"
 #include "../Affect/ReplyCheck.h"
-#include "../Application/CurrentImageRouting.h"
 #include "../Application/RecallContextInjection.h"
 #include "../Application/ReplyConstraints.h"
 #include "../Application/ToolGuidance.h"
@@ -23,6 +22,12 @@ ChatReply failedReply(ChatReply reply, ReplyFailure failure)
     reply.status = ReplyStatus::Failed;
     reply.failure = failure;
     return reply;
+}
+
+void appendNoteIfAny(ChatRequest &request, const std::string &note)
+{
+    if (!note.empty())
+        appendContextNote(request, note);
 }
 
 std::string scopeLabel(const ConversationScope &scope)
@@ -115,22 +120,14 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
             bundle.request.tools.push_back(*schema);
     bundle.request.system_prompt += composeToolGuidance(
         this->tools, offeredToolNames, GuidanceScene::Conversation, {localDateIsoOf(this->clock())});
+    // 每轮互斥的路由指令必须注入消息尾部而不是 system：
+    // system 位于前缀最前端，图片/文本交替会反复作废整个前缀缓存
     if (imageRoute == CurrentImageRoute::NativeMultimodal)
-    {
-        // 每轮互斥的路由指令必须注入消息尾部而不是 system：
-        // system 位于前缀最前端，图片/文本交替会反复作废整个前缀缓存
-        appendContextNote(bundle.request,
-            "如果当前请求直接附带用户刚发送的图片，你可以查看它并直接回答，"
-            "不需要为了查看这张当前图片调用 inspect_image。");
-    }
+        appendNoteIfAny(bundle.request, imageNotes.attached);
     else if (imageRoute == CurrentImageRoute::ToolFallback)
-    {
-        appendContextNote(bundle.request,
-            "当前用户消息中的图片没有直接提供给你；涉及其内容时必须调用 inspect_image。");
-    }
+        appendNoteIfAny(bundle.request, imageNotes.notAttached);
     // 调用方给的当轮尾部注记（R2.2 连发：后面还有哪几条、会各自单独回复）
-    if (!extras.tailNote.empty())
-        appendContextNote(bundle.request, extras.tailNote);
+    appendNoteIfAny(bundle.request, extras.tailNote);
     // 计划 v2 的本轮任务句（经历层 E1）：每轮都变，同样只进请求副本的尾部
     if (constraints != nullptr && !constraints->taskNote.empty())
         appendContextNote(bundle.request, constraints->taskNote);
@@ -166,9 +163,8 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
     {
         const std::size_t removedImages = removeRequestImages(bundle.request);
         LOG_WARNING("当前主模型接口明确拒绝多模态内容，已移除 " +
-                    std::to_string(removedImages) + " 张图片并降级到 inspect_image");
-        appendContextNote(bundle.request,
-            "更正：上方提到的当前图片未能直接附上，涉及其内容时必须调用 inspect_image。");
+                    std::to_string(removedImages) + " 张图片，改由看图工具查看");
+        appendNoteIfAny(bundle.request, imageNotes.takenBack);
         response = this->dock.RequestChat(bundle.model, bundle.model_name, bundle.request);
         if (response.cancelled)
             return resultReply;
@@ -323,6 +319,11 @@ ChatReply ChatService::reply(const ConversationScope &scope, const std::string &
             resultReply.notice = notice;
     }
     return resultReply;
+}
+
+std::string ChatService::toolGuidance(GuidanceScene scene, ToolVenue venue) const
+{
+    return composeToolGuidance(tools, tools.namesIn(venue), scene, {localDateIsoOf(clock())});
 }
 
 void ChatService::rememberTurn(const ConversationScope &scope, const std::string &text, const std::string &spoken,

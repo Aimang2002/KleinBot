@@ -10,6 +10,7 @@
 #include "../Port/OutboundMessage.h"
 #include "../Port/ChatRequest.h"
 #include "../Application/ContextDigest.h"
+#include "../Application/CurrentImageRouting.h"
 #include "../Application/ToolLoop.h"
 #include "../utils/Live.h"
 #include "../utils/WallClock.h"
@@ -153,6 +154,10 @@ public:
     // reply() 提供给模型的工具名（决策层情境卡的 available_tools）
     // 这次对话场合下开放的工具名（与 reply() 实际给模型的工具表同一口径）
     std::vector<std::string> toolNamesIn(ToolVenue venue) const { return tools.namesIn(venue); }
+    // 这个场合下开放的工具自带的使用规则（Application/ToolGuidance）。Conversation 那份 reply() 自己会加
+    std::string toolGuidance(GuidanceScene scene, ToolVenue venue) const;
+    // 对方这一句带了图时当轮说的话，由图片工具那边给（Tool/ImageToolGuidance.h）。没给就什么都不说
+    void setCurrentImageNotes(CurrentImageNotes notes) { this->imageNotes = std::move(notes); }
     // 私聊滚动摘要的杂务模型 seam（组合根用 makeWorkerSeam 适配，20 秒超时）。
     // 未注入时锚点前移照常发生，被移出的原文直接丢弃（2026-11-08 之前的行为）
     void setContextDigestWorker(DigestWorker worker) { this->digestWorker = std::move(worker); }
@@ -167,6 +172,7 @@ private:
     uint64_t managerId;
     const WallClock clock;
     DigestWorker digestWorker;
+    CurrentImageNotes imageNotes;
 
     static constexpr int max_tool_rounds = 5; // 防工具调用死循环
 };

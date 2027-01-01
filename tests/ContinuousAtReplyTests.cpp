@@ -238,6 +238,8 @@ TEST(ContinuousAtReplyTest, SystemStaysTheSameForEveryoneAndSaysHowToLookBack)
     const ChatRequest stranger = world.askAndSee(kThird, "栗子", "在吗");
     EXPECT_EQ(countOf(talked.system_prompt, kFixedPrivateNote), 1U);
     EXPECT_TRUE(contains(talked.system_prompt, KleinRecallConversationToolName));
+    EXPECT_TRUE(contains(talked.system_prompt, "像本来就在群里的人那样自然接话。\n\n[系统注] 你和 @ 你的人可能私聊过，"
+                                               "私聊的内容不在这里；想知道的话，可以自己用 recall_conversation 去翻。"));
     EXPECT_EQ(talked.system_prompt, stranger.system_prompt) << "私聊过没有，system 都一样";
     EXPECT_FALSE(contains(textOf(talked), "最近一次是")) << textOf(talked);
 }

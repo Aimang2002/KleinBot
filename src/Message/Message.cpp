@@ -24,7 +24,6 @@
 #include "../Memory/GroupCard.h"
 #include "../Memory/PersonCard.h"
 #include "../Port/RecallTrace.h"
-#include "../Port/ToolNames.h"
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -393,11 +392,8 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 		: affect::FactsCard{};
 	situationNote += facts.systemSection;
 	if (continuous)
-	{
-		const std::vector<std::string> toolNames = this->chatService.toolNamesIn(ToolVenue::Group);
-		situationNote += ContinuousAtReply::systemNote(
-			std::find(toolNames.begin(), toolNames.end(), KleinRecallConversationToolName) != toolNames.end());
-	}
+		situationNote += ContinuousAtReply::systemNote() +
+			this->chatService.toolGuidance(GuidanceScene::OutOfSight, ToolVenue::Group);
 	// 群里被 @ 时带的背景与资料；私聊只有连发注记
 	std::optional<ContinuousTurn> continuousTurn;
 	AtQuestion question;

@@ -73,8 +73,8 @@ public:
     };
     explicit ContinuousAtReply(Sources sources);
 
-    // 这条路的 system 里固定的说明。canLookBack：她在群里有没有去翻以前对话的工具
-    static std::string systemNote(bool canLookBack);
+    // 这条路的 system 里固定的说明
+    static std::string systemNote();
 
     // 接上这一轮。cardNotes 要和主动接话用的是同一份规则：留着的部分是全群看的，两边不一样还会反复重开。
     // sceneNote 是此刻的事实，可空

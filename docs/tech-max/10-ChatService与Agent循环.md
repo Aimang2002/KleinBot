@@ -99,6 +99,8 @@ flowchart TD
 - NativeMultimodal："当前附带图片可直接查看，不必调 inspect_image"；
 - ToolFallback："当前图片没有直接提供；涉及其内容时必须调用 inspect_image"。
 
+这几句连同降级后的更正都写在图片工具那边（`Tool/ImageToolGuidance.h` 的 `currentImageNotes`），组合根经 `setCurrentImageNotes` 交给 `ChatService`；它只知道图附没附上，不认识看图工具。没交就什么都不说。
+
 **多模态降级**：第一次请求后若 `multimodal_unsupported`（适配器判定供应商明确 4xx 拒图，[卷11 §7](11-模型调用层.md#7-voicegpt-sovits-客户端voicecpp)）→ `removeRequestImages`（清全部请求图片）+ 尾插"更正：上方图片未能直接附上…" → **重发一次**。超时/鉴权/普通 5xx 不触发降级。
 
 **连发注记（R2.2，2026-11-08）**：`ReplyExtras::tailNote` 默认空、与此前逐字相同。非空时在图片路由注记之后经 `appendContextNote` 以「[系统注]」尾插到最后一条 user 消息（请求副本），内容由 `Application/InboundCoalescer::burstFollowUpNote` 产出：同一连发里这条之后还有几条、原文、会各自单独回复。只陈述事实，不规定怎么答；回复条数由调度层保证（N 进 N 出，[卷07 §4](07-消息调度与路由.md#4-与主循环的配合回顾卷03-8)）。群聊 @ 回复的现场事实（经历层 E0，ADR-026：“现在是 2026年11月16日 星期一 15:51。这一轮你能用的工具，就是提供给你的这些。”）也走这个参数，`affect.enabled` 为真时由 `Message` 拼进 `tailNote`；部署者事实段则随 `situationNote` 进 system（稳定文本，不破坏前缀缓存）。

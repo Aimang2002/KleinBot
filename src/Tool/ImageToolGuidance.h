@@ -7,6 +7,7 @@
  * 去重，任一图片工具开放即出现一次。
  */
 #include "../Action/GuidanceOrder.h"
+#include "../Application/CurrentImageRouting.h"
 #include "../Port/UsageGuidance.h"
 
 #include <string>
@@ -25,12 +26,23 @@ inline std::string imageToolsUsageGuidance(GuidanceScene scene)
                "inspect_image 返回的描述无法识别具体人物或内容时，如实转述看到的特征即可，"
                "不得把工具回答的不确定性说成技术故障或系统错误。";
     }
+    if (scene != GuidanceScene::GroupTurn)
+        return {};
     // 群会话轮：材料里的图片占位符只是瞥视印象（R1.1 GlanceService 写回），需要细节时去看图本身；
     // 生图/重发图的结果当场发到群里（2026-10-30 真机：点名让她画图，她只能嘴上说）
     return "\n\n[系统注] 材料里 [image asset_id=… source=inbound | …] 占位符中 | 之后那句话是你当时瞥了一眼的印象，不是图片本身。"
            "需要看清细节（文字、人物、局部、第二张/那张图）时调用 inspect_image 并带上 asset_id；"
            "不确定是哪张就省略 asset_id，系统会取最近一张。"
            "generate_image 会直接把图发到群里，send_image 可以重发群里 24 小时内的图，调用成功后不必再描述那张图。";
+}
+
+// 对方这一句带了图时，当轮告诉她看得到还是看不到（ChatService 放在请求尾部）
+inline CurrentImageNotes currentImageNotes()
+{
+    return {"如果当前请求直接附带用户刚发送的图片，你可以查看它并直接回答，"
+            "不需要为了查看这张当前图片调用 inspect_image。",
+            "当前用户消息中的图片没有直接提供给你；涉及其内容时必须调用 inspect_image。",
+            "更正：上方提到的当前图片未能直接附上，涉及其内容时必须调用 inspect_image。"};
 }
 
 inline GuidancePlace imageToolsGuidancePlace(GuidanceScene scene)

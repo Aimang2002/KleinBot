@@ -69,6 +69,8 @@ public:
         if (scene == GuidanceScene::GroupTurn)
             return "\n\n[系统注] 群里有人明确要求你用语音说话时，用 send_voice 代替 group_say 说这句话；"
                    "没有明确要求就用 group_say。";
+        if (scene != GuidanceScene::Conversation)
+            return {};
         return "只有对方明确要求你用语音说话时才调用 send_voice，把要说的话放进 text；"
                "其余情况都用文字回复。";
     }
