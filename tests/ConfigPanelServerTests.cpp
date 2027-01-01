@@ -5,6 +5,9 @@
 using json = nlohmann::json;
 
 #include "Action/ModelUsageAction.h"
+#include "Affect/DecisionStore.h"
+#include "Affect/KnowledgeLedger.h"
+#include "Affect/LearningReport.h"
 #include "Bootstrap/ConfigReloader.h"
 #include "Bootstrap/ConfigRules.h"
 #include "Bootstrap/ConfigSnapshotStore.h"
@@ -17,11 +20,14 @@ using json = nlohmann::json;
 #include "Protocol/OneBot/OneBotJoinedGroups.h"
 #include "Persistence/ConversationStore.h"
 #include "Persistence/ModelUsageStore.h"
+#include "Persistence/SqliteConnection.h"
+#include "Persistence/SqliteStatement.h"
 #include "UserSession/DefaultPersona.h"
 #include "UserSession/UserSessionService.h"
 #include "WebUI/ConfigPanelServer.h"
 #include "Version/VersionInfo.h"
 #include "utils/LocalDate.h"
+#include "LegacyKnowledgeSeed.h"
 #include "../Library/httplib/httplib.h"
 
 #include <atomic>
@@ -2009,6 +2015,162 @@ TEST_F(PanelUsageTest, SaysSoWhenReadingFails)
     const auto response = get("/api/usage");
     ASSERT_TRUE(response);
     EXPECT_EQ(response->status, 503);
+}
+
+namespace
+{
+// 各项怎么数见 LearningReportTests；这里只看接口
+class PanelLearningTest : public PanelServerFixture
+{
+protected:
+    void SetUp() override
+    {
+        PanelServerFixture::SetUp();
+        if (HasFatalFailure())
+            return;
+        report = std::make_unique<affect::LearningReport>(dbPath());
+        serveWith(report.get());
+    }
+
+    std::string dbPath() const { return (dir / "learning.db").string(); }
+    void serveWith(const affect::LearningReport *learning)
+    {
+        server->stop();
+        serverThread->join();
+        server = ConfigPanelServer::buildServer(settings, configPath.string(), *store, *reloader, *registry, *persona,
+                                                nullptr, nullptr, nullptr, learning);
+        port = server->bind_to_any_port("127.0.0.1");
+        serverThread = std::make_unique<std::thread>([this]() { server->listen_after_bind(); });
+    }
+    void openStores()
+    {
+        ASSERT_TRUE(affect::KnowledgeLedger(dbPath()).open());
+        ASSERT_TRUE(affect::DecisionStore(dbPath()).open());
+    }
+    void sql(const std::string &statement)
+    {
+        executeSql(SqliteConnection::openExisting(dbPath()), statement);
+    }
+    int statusOf(const std::string &path)
+    {
+        const auto result = httplib::Client("127.0.0.1", port).Get(path, authHeaders());
+        body = result ? json::parse(result->body, nullptr, false) : json();
+        text = result ? result->body : std::string();
+        return result ? result->status : 0;
+    }
+
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+    std::unique_ptr<affect::LearningReport> report;
+    json body;
+    std::string text;
+};
+} // namespace
+
+TEST_F(PanelLearningTest, SaysThereIsNothingYetBeforeTheTablesExist)
+{
+    SqliteConnection::openOrCreate(dbPath());
+    EXPECT_EQ(statusOf("/api/learning"), 200);
+    EXPECT_EQ(body, json({{"recorded", false}}));
+    EXPECT_EQ(statusOf("/api/learning/changes?id=1"), 404);
+}
+
+// 整份返回逐字比对：多出任何一项（群号、QQ 号、依据、运行号）都会被发现
+TEST_F(PanelLearningTest, ReturnsTheSummaryAndNothingThatIdentifiesAnyone)
+{
+    openStores();
+    const std::int64_t id = seedLegacyKnowledge(dbPath(), "habit", 0, 0, "k", "当有人分享好消息时，我先接一句。", now);
+    seedLegacyKnowledge(dbPath(), "person", 0, 20002, "p", "他喜欢猫", now);
+    sql("INSERT INTO affect_knowledge_history (knowledge_id, version, text, strength, status, change, origin,"
+        " evidence_json, run_id, created_at) VALUES (" + std::to_string(id) +
+        ", 2, '当有人分享好消息时，我先接一句。', 0.7, 'active', 'confirm', 'reflection',"
+        R"( '{"ids":["decision:dec_secret"]}', 'run_secret', )" + std::to_string(now) + ");"
+        "INSERT INTO affect_executions (execution_id, decision_id, created_at, status, recall_json) VALUES"
+        " ('e', 'dec_secret', " + std::to_string(now) + R"(, 'sent', '{"before":{"knowledge":[)" +
+        std::to_string(id) + R"(],"person_cards":[20002]}}');)");
+
+    const std::string date = localDateIsoOf(static_cast<std::time_t>(now));
+    ASSERT_EQ(statusOf("/api/learning?days=1"), 200);
+    EXPECT_EQ(body, json({{"recorded", true},
+                          {"learned", {{"days", 7}, {"count", 1}}},
+                          {"checks", {{"days", 30}, {"held", 1}, {"failed", 0}}},
+                          {"used", {{"days", 14}, {"count", 1}}},
+                          {"first_date", date},
+                          {"last_date", date},
+                          {"days", json::array({{{"date", date}, {"added", 1}, {"rewritten", 0}, {"dropped", 0}}})},
+                          {"practices", json::array({{{"id", id},
+                                                      {"text", "当有人分享好消息时，我先接一句。"},
+                                                      {"held", 1},
+                                                      {"failed", 0},
+                                                      {"used", 1},
+                                                      {"learned_on", date},
+                                                      {"taught", false}}})}}));
+
+    ASSERT_EQ(statusOf("/api/learning/changes?id=" + std::to_string(id)), 200);
+    const json confirmed = {{"date", date}, {"change", "confirm"}, {"origin", "reflection"}, {"text", "当有人分享好消息时，我先接一句。"}};
+    json added = confirmed;
+    added["change"] = "add";
+    EXPECT_EQ(body, json({{"changes", json::array({confirmed, added})}}));
+}
+
+// 一条正文坏了，不能让整页都打不开
+TEST_F(PanelLearningTest, TextWithBrokenBytesStillComesBack)
+{
+    openStores();
+    const std::int64_t id = seedLegacyKnowledge(dbPath(), "habit", 0, 0, "k", "先接一句\xE5", now);
+    for (const std::string &path : {std::string("/api/learning"), "/api/learning/changes?id=" + std::to_string(id)})
+    {
+        EXPECT_EQ(statusOf(path), 200) << path;
+        EXPECT_NE(text.find("先接一句"), std::string::npos) << path;
+    }
+}
+
+TEST_F(PanelLearningTest, ParametersAreChecked)
+{
+    openStores();
+    seedLegacyKnowledge(dbPath(), "habit", 0, 0, "k", "当有人分享好消息时，我先接一句。", now);
+    const std::vector<std::pair<std::string, std::size_t>> ranges{{"", 7}, {"?days=1", 1}, {"?days=90", 90}, {"?days=365", 365}};
+    for (const auto &[query, count] : ranges)
+    {
+        EXPECT_EQ(statusOf("/api/learning" + query), 200) << query;
+        EXPECT_EQ(body["days"].size(), count) << query;
+    }
+    for (const std::string days : {"0", "366", "-1", "7.5", "abc", "", "99999999999"})
+        EXPECT_EQ(statusOf("/api/learning?days=" + days), 400) << days;
+    for (const std::string query : {"", "?id=", "?id=0", "?id=-1", "?id=1%20OR%201", "?id=99999999999999999999"})
+        EXPECT_EQ(statusOf("/api/learning/changes" + query), 400) << query;
+    EXPECT_EQ(statusOf("/api/learning/changes?id=99"), 404);
+}
+
+TEST_F(PanelLearningTest, RequiresTheSameTokenAsOtherEndpoints)
+{
+    openStores();
+    seedLegacyKnowledge(dbPath(), "habit", 0, 0, "k", "当有人分享好消息时，我先接一句。", now);
+    httplib::Client client("127.0.0.1", port);
+    for (const std::string path : {"/api/learning", "/api/learning/changes?id=1"})
+        for (const httplib::Headers &headers : {httplib::Headers{}, authHeaders("wrong-token")})
+        {
+            const auto result = client.Get(path, headers);
+            ASSERT_TRUE(result);
+            EXPECT_EQ(result->status, 401) << path;
+            EXPECT_EQ(result->body.find("好消息"), std::string::npos) << path;
+        }
+}
+
+// 读不出来不能显示成 0：那看上去像她什么都没学到
+TEST_F(PanelLearningTest, SaysSoWhenTheRecordsAreUnreadable)
+{
+    for (const std::string path : {"/api/learning", "/api/learning/changes?id=1"})
+        EXPECT_EQ(statusOf(path), 503) << "库文件不在：" << path;
+    openStores();
+    sql("DROP TABLE affect_knowledge_history;");
+    for (const std::string path : {"/api/learning", "/api/learning/changes?id=1"})
+    {
+        EXPECT_EQ(statusOf(path), 503) << path;
+        EXPECT_NE(text.find("读不出来"), std::string::npos) << text;
+    }
+    serveWith(nullptr);
+    EXPECT_EQ(statusOf("/api/learning"), 503);
+    EXPECT_EQ(statusOf("/api/learning/changes?id=1"), 503);
 }
 
 // 面板线程（Issue #22）：启动时抛、监听中抛（这时看门狗线程已经起来）都不穿出线程函数，隔一会儿重开；停止照常

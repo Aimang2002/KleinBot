@@ -1,6 +1,7 @@
 #include "ConfigPanelServer.h"
 #include "ModelCatalog.h"
 #include "../Action/ChatUsage.h"
+#include "../Affect/LearningReport.h"
 #include "../Bootstrap/ConfigRules.h"
 #include "../Configuration/ConfigLoader.h"
 #include "../Configuration/ConfigWriter.h"
@@ -25,6 +26,7 @@
 #include <chrono>
 #include <ctime>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -424,22 +426,39 @@ json buildBotInfoResponse(const ConfigSnapshotStore &store, OneBotApiChannel *ap
 
 namespace
 {
-constexpr int kDefaultUsageDays = 7;
-constexpr int kMaxUsageDays = 365;
+constexpr int kDefaultDays = 7;
+constexpr int kMaxDays = 365;
 
-// 用量统计的天数：没写用默认值，写得不对没有值
-std::optional<int> usageDaysOf(const httplib::Request &request)
+// 1 到 max 的十进制整数；写得不对没有值
+std::optional<std::int64_t> wholeNumber(const std::string &text, std::int64_t max)
 {
-    if (!request.has_param("days"))
-        return kDefaultUsageDays;
-    const std::string text = request.get_param_value("days");
-    const std::size_t maxDigits = std::to_string(kMaxUsageDays).size();
+    const std::size_t maxDigits = std::to_string(max).size();
     if (text.empty() || text.size() > maxDigits || text.find_first_not_of("0123456789") != std::string::npos)
         return std::nullopt;
-    const int days = std::stoi(text);
-    if (days < 1 || days > kMaxUsageDays)
+    const std::int64_t number = std::stoll(text);
+    if (number < 1 || number > max)
         return std::nullopt;
-    return days;
+    return number;
+}
+
+void replyError(httplib::Response &response, int status, const std::string &message)
+{
+    response.status = status;
+    response.set_content(json({{"error", message}}).dump(), "application/json");
+}
+
+// 看最近几天：没写用默认值；写得不对没有值，并已经回了 400
+std::optional<int> requestedDays(const httplib::Request &request, httplib::Response &response)
+{
+    if (!request.has_param("days"))
+        return kDefaultDays;
+    const std::optional<std::int64_t> days = wholeNumber(request.get_param_value("days"), kMaxDays);
+    if (!days)
+    {
+        replyError(response, 400, "days 必须是 1 到 " + std::to_string(kMaxDays) + " 的整数");
+        return std::nullopt;
+    }
+    return static_cast<int>(*days);
 }
 
 json usageTokens(const ModelUsageTotal &total)
@@ -454,6 +473,42 @@ std::map<std::string, ModelUsageTotal> usageByDate(const std::vector<ModelUsageT
         byDate[total.name] = total;
     return byDate;
 }
+
+json learningBody(const affect::LearningSummary &summary)
+{
+    if (!summary.recorded)
+        return {{"recorded", false}};
+    using affect::LearningSummary;
+    json days = json::array();
+    for (const affect::LearningDay &day : summary.days)
+        days.push_back({{"date", day.date}, {"added", day.added}, {"rewritten", day.rewritten}, {"dropped", day.dropped}});
+    json practices = json::array();
+    for (const affect::LearnedPractice &practice : summary.practices)
+        practices.push_back({{"id", practice.id},
+                             {"text", practice.text},
+                             {"held", practice.held},
+                             {"failed", practice.failed},
+                             {"used", practice.used},
+                             {"learned_on", practice.learnedOn},
+                             {"taught", practice.taught}});
+    return {{"recorded", true},
+            {"learned", {{"days", LearningSummary::kLearnedDays}, {"count", summary.learnedLately}}},
+            {"checks",
+             {{"days", LearningSummary::kCheckedDays}, {"held", summary.heldLately}, {"failed", summary.failedLately}}},
+            {"used", {{"days", LearningSummary::kUsedDays}, {"count", summary.usedLately()}}},
+            {"first_date", summary.days.front().date},
+            {"last_date", summary.days.back().date},
+            {"days", days},
+            {"practices", practices}};
+}
+
+// 正文是很早以前存下的，万一有坏字节也照样回得出来
+std::string textOf(const json &body)
+{
+    return body.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+const char *const kLearningUnreadable = "学习记录读不出来，原因见日志";
 }
 
 std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSettings &settings,
@@ -464,7 +519,8 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
                                                                 DefaultPersona &defaultPersona,
                                                                 GroupListService *groups,
                                                                 OneBotApiChannel *apiChannel,
-                                                                ModelUsageStore *usage)
+                                                                ModelUsageStore *usage,
+                                                                const affect::LearningReport *learning)
 {
     auto server = std::make_unique<httplib::Server>();
     const std::shared_ptr<ConfigWriter> writer = std::make_shared<ConfigWriter>();
@@ -650,14 +706,9 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
     // 缓存命中率：最近 days 天（默认 7，1–365，含今天）每天私聊、群聊各自的输入与命中。
     // 后台工作的用量不返回；只读按天累加的那张表，没有会话标识
     server->Get("/api/usage", [usage](const httplib::Request &request, httplib::Response &response) {
-        const std::optional<int> days = usageDaysOf(request);
+        const std::optional<int> days = requestedDays(request, response);
         if (!days)
-        {
-            response.status = 400;
-            response.set_content(json({{"error", "days 必须是 1 到 " + std::to_string(kMaxUsageDays) + " 的整数"}}).dump(),
-                                 "application/json");
             return;
-        }
         const std::time_t now = std::time(nullptr);
         RecentChatUsage recent;
         if (usage != nullptr)
@@ -665,8 +716,7 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         // 读不出来不能显示成 0：那看上去像没人和她说过话
         if (!recent.privateChat || !recent.groupChat)
         {
-            response.status = 503;
-            response.set_content(json({{"error", "用量记录读不出来，原因见日志"}}).dump(), "application/json");
+            replyError(response, 503, "用量记录读不出来，原因见日志");
             return;
         }
         auto privateChat = usageByDate(*recent.privateChat);
@@ -683,6 +733,48 @@ std::unique_ptr<httplib::Server> ConfigPanelServer::buildServer(const WebUiSetti
         }
         const json body = {{"first_date", recent.firstDate}, {"last_date", recent.lastDate}, {"days", daily}};
         response.set_content(body.dump(), "application/json");
+    });
+
+    // 她学得怎么样：几个合计、最近 days 天每天的变化、在用的做法。口径见 Affect/LearningReport.h
+    server->Get("/api/learning", [learning](const httplib::Request &request, httplib::Response &response) {
+        const std::optional<int> days = requestedDays(request, response);
+        if (!days)
+            return;
+        std::optional<affect::LearningSummary> summary;
+        if (learning != nullptr)
+            summary = learning->summary(std::time(nullptr), *days);
+        if (!summary)
+            replyError(response, 503, kLearningUnreadable);
+        else
+            response.set_content(textOf(learningBody(*summary)), "application/json");
+    });
+
+    // 一条做法的每次变化，新的在前。依据与运行号不返回
+    server->Get("/api/learning/changes", [learning](const httplib::Request &request, httplib::Response &response) {
+        const std::optional<std::int64_t> id =
+            wholeNumber(request.get_param_value("id"), std::numeric_limits<std::int32_t>::max());
+        if (!id)
+        {
+            replyError(response, 400, "id 必须是做法的编号");
+            return;
+        }
+        std::optional<std::vector<affect::PracticeChange>> changes;
+        if (learning != nullptr)
+            changes = learning->changesOf(*id);
+        if (!changes)
+        {
+            replyError(response, 503, kLearningUnreadable);
+            return;
+        }
+        if (changes->empty())
+        {
+            replyError(response, 404, "没有这条做法");
+            return;
+        }
+        json list = json::array();
+        for (const affect::PracticeChange &change : *changes)
+            list.push_back({{"date", change.date}, {"change", change.change}, {"origin", change.origin}, {"text", change.text}});
+        response.set_content(textOf({{"changes", list}}), "application/json");
     });
 
     // 默认人格：没自己设过人格的人用的那份。没有文件时 text 是内置的那一句，source 如实写 builtin
@@ -1144,7 +1236,7 @@ void ConfigPanelServer::run(WebUiSettings settings, std::string configPath,
                             const ConfigSnapshotStore &store, ConfigReloader &reloader,
                             ModelRegistry &models, DefaultPersona &defaultPersona, GroupListService *groups,
                             const std::atomic<bool> &running, OneBotApiChannel *apiChannel,
-                            ModelUsageStore *usage)
+                            ModelUsageStore *usage, const affect::LearningReport *learning)
 {
     // 页面是面板唯一入口：缺失时报错并放弃启动，不起一个只会回 500 的空服务；
     // 运行中文件被删的场景仍由 GET / 的 500 分支兜底
@@ -1158,7 +1250,7 @@ void ConfigPanelServer::run(WebUiSettings settings, std::string configPath,
     page.close();
 
     serve([&] { return buildServer(settings, configPath, store, reloader, models, defaultPersona, groups,
-                                   apiChannel, usage); },
+                                   apiChannel, usage, learning); },
           settings.bind, static_cast<int>(settings.port), running);
     LOG_INFO("Web 配置面板已退出");
 }

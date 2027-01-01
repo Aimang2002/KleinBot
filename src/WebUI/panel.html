@@ -3326,6 +3326,190 @@
       }
     }
 
+    /* ---------- learning ---------- */
+
+    /* 图与提示沿用上面 usage-* 的样式，这里只定三种变化的颜色（同样对着面板底色验过）与这一页自己的排版 */
+    #learningView .is-added {
+      --usage-color: #00a888;
+    }
+
+    #learningView .is-rewritten {
+      --usage-color: #9887ef;
+    }
+
+    #learningView .is-dropped {
+      --usage-color: #d9822b;
+    }
+
+    .learning-figures {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      margin: 0;
+    }
+
+    .learning-figure {
+      padding: 18px 16px;
+      border-left: 1px solid var(--line);
+    }
+
+    .learning-figure:first-child {
+      padding-left: 0;
+      border-left: 0;
+    }
+
+    .learning-figure:last-child {
+      padding-right: 0;
+    }
+
+    .learning-figure dt {
+      font-size: var(--fs-13);
+      color: var(--text-2);
+    }
+
+    .learning-figure dd {
+      margin: 0;
+    }
+
+    .learning-value {
+      margin: 4px 0 6px;
+      font-size: var(--fs-24);
+      font-weight: var(--fw-semibold);
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .learning-value.is-words {
+      font-size: var(--fs-16);
+      line-height: 32px;
+    }
+
+    .learning-note {
+      font-size: var(--fs-12);
+      line-height: 1.6;
+      color: var(--text-3);
+    }
+
+    .learning-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 20px;
+      padding: 14px 0;
+    }
+
+    .learning-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 20px;
+      margin: 0;
+    }
+
+    .learning-legend > div {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .learning-legend dd {
+      margin: 0;
+      font-size: var(--fs-13);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .learning-practice {
+      border-top: 1px solid var(--line);
+    }
+
+    .learning-practice > summary {
+      padding: 12px 0;
+      cursor: pointer;
+      list-style: none;
+    }
+
+    .learning-practice > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .learning-practice > summary:hover .learning-text {
+      color: var(--accent);
+    }
+
+    .learning-text {
+      line-height: 1.65;
+      overflow-wrap: anywhere;
+    }
+
+    .learning-facts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px 16px;
+      margin-top: 4px;
+      font-size: var(--fs-12);
+      color: var(--text-3);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .learning-facts .is-taught {
+      color: var(--accent);
+    }
+
+    .learning-changes {
+      max-height: 320px;
+      margin: 0 0 14px;
+      padding: 4px 14px;
+      overflow-y: auto;
+      border: 1px solid var(--line);
+      border-radius: var(--r-s);
+      background: var(--field);
+      font-size: var(--fs-13);
+      list-style: none;
+    }
+
+    .learning-changes li {
+      padding: 8px 0;
+    }
+
+    .learning-changes li + li {
+      border-top: 1px solid var(--line);
+    }
+
+    .learning-changes p {
+      color: var(--text-2);
+      overflow-wrap: anywhere;
+    }
+
+    .learning-date {
+      margin-right: 12px;
+      color: var(--text-3);
+      font-variant-numeric: tabular-nums;
+    }
+
+    @media (max-width: 899px) {
+      .learning-figures {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .learning-figure:nth-child(odd) {
+        padding-left: 0;
+        border-left: 0;
+      }
+
+      .learning-figure:nth-child(even) {
+        padding-right: 0;
+      }
+
+      .learning-figure:nth-child(n + 3) {
+        border-top: 1px solid var(--line);
+      }
+    }
+
+    @media (max-width: 639px) {
+      .learning-tools .usage-range {
+        flex: 1 1 100%;
+      }
+    }
+
     /* ---------- default persona ---------- */
 
     /* 正文是一整篇文字，不走“左名称右控件”两列 */
@@ -3991,6 +4175,22 @@
           </header>
           <div id="usageBody"></div>
         </section>
+        <section id="learningView" class="view" hidden>
+          <header class="page-head">
+            <div class="page-head-main">
+              <div class="page-meta">概况 / 只读</div>
+              <h1 class="page-title" tabindex="-1">学习</h1>
+              <p class="page-hint">她从相处里总结出的做法：学了哪些，最近用上没有，事后觉得管不管用。</p>
+            </div>
+            <div class="page-head-actions">
+              <button id="learningRefresh" class="btn btn-secondary" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg>
+                <span class="btn-text">刷新</span>
+              </button>
+            </div>
+          </header>
+          <div id="learningBody"></div>
+        </section>
         <section id="perceptionView" class="view" hidden>
           <header class="page-head">
             <div class="page-head-main">
@@ -4072,6 +4272,7 @@
     const PERCEPTION_KEY = "__perception__";
     const BOTINFO_KEY = "__botinfo__";
     const USAGE_KEY = "__usage__";
+    const LEARNING_KEY = "__learning__";
     const PERSONA_KEY = "__persona__";
     let activePane = "";
     let modelsLoaded = false;
@@ -4958,6 +5159,7 @@
       if (key === PERCEPTION_KEY) return $("perceptionView");
       if (key === BOTINFO_KEY) return $("botInfoView");
       if (key === USAGE_KEY) return $("usageView");
+      if (key === LEARNING_KEY) return $("learningView");
       if (key === PERSONA_KEY) return $("personaView");
       return document.querySelector('#panes .pane[data-key="' + CSS.escape(key) + '"]');
     }
@@ -4994,10 +5196,11 @@
       $("perceptionView").hidden = key !== PERCEPTION_KEY;
       $("botInfoView").hidden = key !== BOTINFO_KEY;
       $("usageView").hidden = key !== USAGE_KEY;
+      $("learningView").hidden = key !== LEARNING_KEY;
       $("personaView").hidden = key !== PERSONA_KEY;
       hideUsageTip();
-      // 基础信息与缓存命中率只读、群聊设置即时写入：这几页没有保存栏；配置还没读到时配置页也没有可保存的内容
-      $("saveBar").hidden = key === PERCEPTION_KEY || key === BOTINFO_KEY || key === USAGE_KEY ||
+      // 基础信息、缓存命中率与学习只读、群聊设置即时写入：这几页没有保存栏；配置还没读到时配置页也没有可保存的内容
+      $("saveBar").hidden = key === PERCEPTION_KEY || key === BOTINFO_KEY || key === USAGE_KEY || key === LEARNING_KEY ||
         (!savesOnItsOwn(key) && !configRendered());
       if (!saving) setButtonText($("save"), saveButtonText());
       $("navToggleLabel").textContent = currentLabel ? "分区：" + currentLabel : "分区";
@@ -5009,6 +5212,7 @@
       if (key === PERCEPTION_KEY) loadPerception();
       if (key === BOTINFO_KEY) loadBotInfo();
       if (key === USAGE_KEY) loadUsage();
+      if (key === LEARNING_KEY) loadLearning();
       // 横幅不随切页清空：诊断要留到改好或下一次保存成功
       if (opts.focus) {
         window.scrollTo(0, 0);
@@ -6064,6 +6268,249 @@
       body.removeAttribute("aria-busy");
     }
 
+    // ---------- 学习 ----------
+    // 数字的口径在服务端（src/Affect/LearningReport.h），页面只排版、排序。正文一律当文字插入
+
+    function textNode(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      node.textContent = text;
+      return node;
+    }
+
+    const LEARNING_PARTS = [
+      { name: "新学", mark: "is-added", amountOf: (day) => day.added },
+      { name: "改写", mark: "is-rewritten", amountOf: (day) => day.rewritten },
+      { name: "放下", mark: "is-dropped", amountOf: (day) => day.dropped }
+    ];
+
+    function fillLearningTip(tip, day) {
+      const list = document.createElement("dl");
+      list.append(textNode("dt", "", monthDayText(day.date)), textNode("dd", "", ""),
+        ...usagePartEntries(LEARNING_PARTS, day));
+      tip.replaceChildren(list);
+    }
+
+    const LEARNING_PLOT = { parts: LEARNING_PARTS, minStep: 1, fillTip: fillLearningTip };
+
+    // 一组按钮选一个；options 是 [值, 文字] 的列表
+    function choiceButtons(label, options, selected, choose) {
+      const group = document.createElement("div");
+      group.className = "usage-range";
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", label);
+      for (const [value, text] of options) {
+        const button = textNode("button", "", text);
+        button.type = "button";
+        button.setAttribute("aria-pressed", value === selected ? "true" : "false");
+        button.addEventListener("click", () => {
+          for (const each of group.children) each.setAttribute("aria-pressed", each === button ? "true" : "false");
+          choose(value);
+        });
+        group.appendChild(button);
+      }
+      return group;
+    }
+
+    function learningCard(title, ...content) {
+      const section = document.createElement("div");
+      section.className = "section";
+      section.append(textNode("h2", "section-title", title), ...content);
+      const card = document.createElement("div");
+      card.className = "card";
+      card.appendChild(section);
+      return card;
+    }
+
+    function learningFigure(name, value, note) {
+      const figure = document.createElement("div");
+      figure.className = "learning-figure";
+      const isNumber = /^\d/.test(value);
+      figure.append(textNode("dt", "", name),
+        textNode("dd", "learning-value" + (isNumber ? "" : " is-words"), value),
+        textNode("dd", "learning-note", note));
+      return figure;
+    }
+
+    function learningFigures(data) {
+      const inUse = data.practices.length;
+      const { held, failed } = data.checks;
+      const checked = held + failed;
+      const figures = document.createElement("dl");
+      figures.className = "learning-figures";
+      figures.append(
+        learningFigure("在用的做法", inUse + " 条", "她说话时可能会用上的，包括部署者教的。"),
+        learningFigure("最近 " + data.learned.days + " 天新学", data.learned.count + " 条", "她自己回想时总结出来的。"),
+        learningFigure("最近 " + data.checks.days + " 天的成立率",
+          checked === 0 ? "还没有检验" : Math.round(held / checked * 100) + "%",
+          (checked === 0 ? "" : "成立 " + held + " 次，不成立 " + failed + " 次。") +
+          "这是她自己事后的判断，看趋势，别当成绩。"),
+        learningFigure("最近 " + data.used.days + " 天用到", "用到 " + data.used.count + " / 在用 " + inUse,
+          "说话前带上了、话也确实发出去了的。"));
+      const card = document.createElement("div");
+      card.className = "card";
+      card.appendChild(figures);
+      return card;
+    }
+
+    function learningLegend(days) {
+      const legend = document.createElement("dl");
+      legend.className = "learning-legend";
+      for (const part of LEARNING_PARTS) {
+        const entry = document.createElement("div");
+        const count = days.reduce((total, day) => total + part.amountOf(day), 0);
+        entry.append(textNode("dt", "usage-part " + part.mark, part.name), textNode("dd", "", count + " 条"));
+        legend.appendChild(entry);
+      }
+      return legend;
+    }
+
+    let learningDays = 30;
+
+    function learningChart(data) {
+      const tools = document.createElement("div");
+      tools.className = "learning-tools";
+      tools.append(learningLegend(data.days),
+        choiceButtons("统计时段", [[7, "7 天"], [30, "30 天"], [90, "90 天"]], learningDays, (days) => {
+          learningDays = days;
+          loadLearning();
+        }));
+      const isQuiet = data.days.every((day) => partsTotal(LEARNING_PARTS, day) === 0);
+      const range = data.first_date + " 至 " + data.last_date;
+      return learningCard("每天的变化", tools, isQuiet
+        ? textNode("p", "usage-empty", "这段时间她没有新学、改写或放下什么。")
+        : usagePlot(LEARNING_PLOT, data.days, range + "，每天新学、改写、放下的做法各几条"));
+    }
+
+    // 没检验过的排在最后；一样高的，检验得多的在前
+    function byHeldShare(a, b) {
+      const shareOf = (practice) => practice.held + practice.failed === 0 ? -1
+        : practice.held / (practice.held + practice.failed);
+      return shareOf(b) - shareOf(a) || (b.held + b.failed) - (a.held + a.failed) || b.id - a.id;
+    }
+
+    // 编号越大学得越晚
+    const LEARNING_ORDERS = {
+      used: (a, b) => b.used - a.used || b.id - a.id,
+      newest: (a, b) => b.id - a.id,
+      held: byHeldShare
+    };
+    let learningOrder = "used";
+
+    // 账本里记的“谁/做了什么”换成平常的话；认不出的写“有变化”
+    const LEARNING_CHANGES = {
+      "reflection/add": "她自己学到", "reflection/modify": "她改写了", "reflection/retire": "她放下了",
+      "reflection/withdraw": "她放下了", "reflection/confirm": "用过之后，她觉得成立",
+      "reflection/contradict": "用过之后，她觉得不成立", "reflection/strengthen": "她觉得更有把握了（早期记录）",
+      "reflection/weaken": "她觉得没那么有把握了（早期记录）", "decay/fade": "很久没用，淡掉了（早期记录）",
+      "teaching/add": "部署者教的", "teaching/modify": "部署者改写了", "teaching/strengthen": "部署者又教了一遍",
+      "teaching/withdraw": "部署者撤回了", "consolidation/merge": "整理时由几条合成",
+      "consolidation/retire": "整理时收起来了", "rollback/rollback": "退回到之前的样子"
+    };
+
+    function changeEntry(change) {
+      const entry = document.createElement("li");
+      entry.append(textNode("span", "learning-date", change.date),
+        LEARNING_CHANGES[change.origin + "/" + change.change] || "有变化", textNode("p", "", change.text));
+      return entry;
+    }
+
+    async function loadChanges(id, holder) {
+      holder.replaceChildren(textNode("p", "learning-note", "正在读取……"));
+      let problem = "";
+      try {
+        const response = await request("/api/learning/changes?id=" + id, { method: "GET" });
+        if (response.ok) {
+          const list = document.createElement("ol");
+          list.className = "learning-changes";
+          list.tabIndex = 0; // 长的历史在框里滚动，键盘也要够得着
+          list.setAttribute("aria-label", "这条做法的每次变化");
+          list.append(...(await response.json()).changes.map(changeEntry));
+          holder.replaceChildren(list);
+          return true;
+        }
+        problem = "读取失败（HTTP " + response.status + "）。";
+      } catch (error) {
+        problem = CONNECTION_ERROR_TEXT;
+      }
+      holder.replaceChildren(textNode("p", "learning-note", problem + "收起再点开会重试。"));
+      return false;
+    }
+
+    function practiceEntry(practice, usedDays) {
+      const facts = document.createElement("div");
+      facts.className = "learning-facts";
+      facts.append(
+        textNode("span", "", practice.held + practice.failed === 0 ? "还没有检验"
+          : "成立 " + practice.held + " 次，不成立 " + practice.failed + " 次"),
+        textNode("span", "", "最近 " + usedDays + " 天用过 " + practice.used + " 次"),
+        textNode("span", "", practice.learned_on + " 学的"));
+      if (practice.taught) facts.appendChild(textNode("span", "is-taught", "部署者教的"));
+      const summary = document.createElement("summary");
+      summary.append(textNode("div", "learning-text", practice.text), facts);
+      const holder = document.createElement("div");
+      const entry = document.createElement("details");
+      entry.className = "learning-practice";
+      entry.append(summary, holder);
+      let loaded = false;
+      entry.addEventListener("toggle", async () => {
+        if (entry.open && !loaded) loaded = await loadChanges(practice.id, holder);
+      });
+      return entry;
+    }
+
+    function learningList(data) {
+      const list = document.createElement("div");
+      // 换排序只挪动已有的条目，点开的不会收起来
+      const entries = data.practices.map((practice) => ({ practice, node: practiceEntry(practice, data.used.days) }));
+      const arrange = () => {
+        entries.sort((a, b) => LEARNING_ORDERS[learningOrder](a.practice, b.practice));
+        list.replaceChildren(...entries.map((entry) => entry.node));
+      };
+      arrange();
+      const tools = document.createElement("div");
+      tools.className = "learning-tools";
+      tools.append(textNode("span", "learning-note", "点开一条，看它每次是怎么变的。"),
+        choiceButtons("排序", [["used", "最近用得多"], ["newest", "最新"], ["held", "成立率"]], learningOrder, (order) => {
+          learningOrder = order;
+          arrange();
+        }));
+      return learningCard("在用的做法", tools,
+        entries.length ? list : textNode("p", "usage-empty", "现在没有在用的做法。"));
+    }
+
+    async function loadLearning() {
+      const body = $("learningBody");
+      const days = learningDays;
+      const isOutdated = () => learningDays !== days; // 等待时又换了时段：用后一次的结果
+      if (body.querySelector(".learning-figures")) body.setAttribute("aria-busy", "true");
+      else viewState(body, "正在读取……", { busy: true });
+      let data;
+      try {
+        const response = await request("/api/learning?days=" + days, { method: "GET" });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => null);
+          if (isOutdated()) return;
+          viewState(body, "读取失败（HTTP " + response.status + "）。",
+            { detail: detail && detail.error ? detail.error : "", retry: loadLearning });
+          return;
+        }
+        data = await response.json();
+      } catch (error) {
+        if (error.message !== "unauthorized" && !isOutdated())
+          viewState(body, CONNECTION_ERROR_TEXT, { detail: error.message, retry: loadLearning });
+        return;
+      }
+      if (isOutdated()) return;
+      if (!data.recorded) {
+        viewState(body, "还没有学习记录。");
+        return;
+      }
+      releasePlots(body);
+      body.replaceChildren(learningFigures(data), learningChart(data), learningList(data));
+      body.removeAttribute("aria-busy");
+    }
+
     async function loadPerception() {
       const body = $("perceptionBody");
       clearDiagnostics("perception");
@@ -6340,6 +6787,7 @@
         const overview = navGroup("overview", "概况", "只读");
         overview.appendChild(navItem({ key: BOTINFO_KEY, label: "基础信息", sub: "正在读取……", status: true }));
         overview.appendChild(navItem({ key: USAGE_KEY, label: "缓存命中率" }));
+        overview.appendChild(navItem({ key: LEARNING_KEY, label: "学习" }));
         const configGroup = navGroup("config", "配置文件", "保存配置后写入 .config.json");
         const panes = $("panes");
         panes.textContent = "";
@@ -6427,7 +6875,8 @@
         // 导航里基础信息的连接状态异步刷新，不阻塞配置面板渲染
         refreshBotInfoNav();
         const known = savesOnItsOwn(activePane) || activePane === PERCEPTION_KEY ||
-          activePane === BOTINFO_KEY || activePane === USAGE_KEY || viewFor(activePane || "-") !== null;
+          activePane === BOTINFO_KEY || activePane === USAGE_KEY || activePane === LEARNING_KEY ||
+          viewFor(activePane || "-") !== null;
         selectPane(known && activePane ? activePane : (firstKey || MODELS_KEY));
         renderBanner();
         refreshDirtyState();
@@ -7878,6 +8327,7 @@
     $("botInfoRefresh").addEventListener("click", () => loadBotInfo());
     $("perceptionRefresh").addEventListener("click", () => loadPerception());
     $("usageRefresh").addEventListener("click", () => loadUsage());
+    $("learningRefresh").addEventListener("click", () => loadLearning());
     $("usageRange").addEventListener("click", (event) => {
       const button = event.target.closest("button");
       if (button) selectUsageDays(button);

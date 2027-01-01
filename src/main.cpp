@@ -44,6 +44,7 @@
 #include "Affect/FactsCard.h"
 #include "Affect/JudgePolicy.h"
 #include "Affect/KnowledgeLedger.h"
+#include "Affect/LearningReport.h"
 #include "Affect/SwitchingPolicy.h"
 #include "Persistence/ReminderStore.h"
 #include "Persistence/LearningBacklog.h"
@@ -516,6 +517,7 @@ int main(int argc, char **argv)
 	// 关着时不出现，记不记由她判断；取用（ADR-029）把认识读进判定器与表达请求，回想（ADR-030）经 apply
 	// 写入。先于注册表构造、后于它析构
 	affect::KnowledgeLedger knowledgeLedger(dbPath);
+	const affect::LearningReport learningReport(dbPath); // 面板的“学习”页，只读
 	RememberGuidanceAction rememberGuidanceAction(knowledgeLedger, liveSettings.affect);
 	ReviewGuidanceAction reviewGuidanceAction(knowledgeLedger, liveSettings.affect);
 	ForgetGuidanceAction forgetGuidanceAction(knowledgeLedger, liveSettings.affect);
@@ -1109,7 +1111,7 @@ int main(int argc, char **argv)
 			ConfigPanelServer::run,
 			settings.webUi, configPath, std::cref(configStore), std::ref(configReloader),
 			std::ref(models), std::ref(defaultPersona), groupListService.get(), std::cref(running),
-			&activeApiChannel, &modelUsageStore);
+			&activeApiChannel, &modelUsageStore, &learningReport);
 	}
 
 	// 入站连发合并（R2.2，私聊范围）：纯文本私聊连发先攒桶，静默 1.5s / 满 5 条 / 首条后 10s

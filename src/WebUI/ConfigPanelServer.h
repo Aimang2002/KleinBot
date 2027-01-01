@@ -22,6 +22,11 @@ class GroupListService;
 class OneBotApiChannel;
 class ModelUsageStore;
 
+namespace affect
+{
+class LearningReport;
+}
+
 class ConfigPanelServer
 {
 public:
@@ -33,7 +38,8 @@ public:
     // defaultPersona：GET/POST /api/persona 查看与保存默认人格，和会话用的是同一个对象；
     // groups 可空：注入时提供 GET /api/groups 群列表选择器数据（T7c）；
     // apiChannel 可空：注入时提供 GET /api/botinfo 的协议端登录信息查询；
-    // usage 可空：注入时提供 GET /api/usage 的私聊、群聊缓存命中（只有每天的合计，不含会话标识）
+    // usage 可空：注入时提供 GET /api/usage 的私聊、群聊缓存命中（只有每天的合计，不含会话标识）；
+    // learning 可空：注入时提供 GET /api/learning 与 /api/learning/changes，她学到的做法（只读）
     static std::unique_ptr<httplib::Server> buildServer(const WebUiSettings &settings,
                                                         const std::string &configPath,
                                                         const ConfigSnapshotStore &store,
@@ -42,14 +48,15 @@ public:
                                                         DefaultPersona &defaultPersona,
                                                         GroupListService *groups = nullptr,
                                                         OneBotApiChannel *apiChannel = nullptr,
-                                                        ModelUsageStore *usage = nullptr);
+                                                        ModelUsageStore *usage = nullptr,
+                                                        const affect::LearningReport *learning = nullptr);
 
     // main 侧线程入口；监听失败或中途抛异常都是等 10 秒重开，running 置假后退出
     static void run(WebUiSettings settings, std::string configPath,
                     const ConfigSnapshotStore &store, ConfigReloader &reloader,
                     ModelRegistry &models, DefaultPersona &defaultPersona, GroupListService *groups,
                     const std::atomic<bool> &running, OneBotApiChannel *apiChannel = nullptr,
-                    ModelUsageStore *usage = nullptr);
+                    ModelUsageStore *usage = nullptr, const affect::LearningReport *learning = nullptr);
 
     // run 里反复启动与监听的那一段；单独列出来是为了测试能换掉服务器、缩短等待
     using ServerFactory = std::function<std::unique_ptr<httplib::Server>()>;
