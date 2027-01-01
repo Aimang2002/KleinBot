@@ -1643,6 +1643,7 @@ TEST(KnowledgeLedgerTest, AFailedForgetSaysSoAndChangesNothing)
     ForgetGuidanceAction forget(harness.ledger, affectOn());
     EXPECT_EQ(call(forget, {{"scope", "user:20002"}}),
               "关于 20002 的条目没删掉：库出错了，条目都还在。再说一次可以重试。");
+    EXPECT_TRUE(forget.execute({{"scope", "user:20002"}}, ActionContext{kManager, 77, ""}).failed) << "工具记录里不算办成";
     EXPECT_EQ(historyRowCount(path), 1U) << "历史与条目同一个事务，一起撤销";
 
     ASSERT_EQ(run("DROP TRIGGER no_forget;"), SQLITE_OK);

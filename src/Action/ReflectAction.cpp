@@ -65,7 +65,7 @@ bool ReflectAction::available() const
 ActionResult ReflectAction::execute(const nlohmann::json &raw, const ActionContext &)
 {
     if (service == nullptr || !options.get()->enabled)
-        return textResult("功能未开启");
+        return failedActionResult("功能未开启");
     const nlohmann::json arguments = raw.is_object() ? raw : nlohmann::json::object();
     const std::uint64_t groupId = groupArgument(arguments);
     std::optional<affect::ReflectionPlace> place; // 空 = 所有
@@ -73,7 +73,7 @@ ActionResult ReflectAction::execute(const nlohmann::json &raw, const ActionConte
         place = {ConversationKind::Multi, groupId};
     const affect::ReflectionRequest request = service->requestNow(place);
     if (request.unavailable && request.scheduled == 0 && request.running == 0 && request.waiting == 0)
-        return textResult("回想眼下用不了，这次没安排。");
+        return failedActionResult("回想眼下用不了，这次没安排。");
     if (groupId != 0)
     {
         if (request.scheduled > 0)

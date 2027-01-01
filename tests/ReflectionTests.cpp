@@ -1940,7 +1940,9 @@ TEST(ReflectionTest, ReflectNowToolSchedulesOnlyInManagerPrivateAndReportsCount)
 
     harness.affect.set(AffectOptions{false, "judge", false, ""});
     EXPECT_FALSE(action.available());
-    EXPECT_EQ(action.execute(nlohmann::json::object(), context).content, "功能未开启");
+    const ActionResult off = action.execute(nlohmann::json::object(), context);
+    EXPECT_EQ(off.content, "功能未开启");
+    EXPECT_TRUE(off.failed);
 }
 
 // 手动与自动同一判据：只有 24 小时前旧决策的群不排队，工具如实回“没有待回想的经历”
@@ -2263,13 +2265,16 @@ struct ForgetHarness : Harness
     {
         return ledger.query({}).empty() && groupFacts.cards.load(kGroup).empty() && reflectedReadings(decisionId) == 0;
     }
+    bool forgetFailed = false; // 上一次 forgetByTool 有没有办成
     std::string forgetByTool(const std::string &scope)
     {
         ForgetGuidanceAction forget(ledger, affect);
         forget.setGroupEraser([this](std::uint64_t groupId) { return service.forgetGroup(groupId); });
         ActionContext context;
         context.user_id = kManager;
-        return forget.execute(nlohmann::json{{"scope", scope}}, context).content;
+        const ActionResult result = forget.execute(nlohmann::json{{"scope", scope}}, context);
+        forgetFailed = result.failed;
+        return result.content;
     }
 };
 
@@ -2460,6 +2465,7 @@ TEST(GroupForgetTest, EachPartFailsOnItsOwnAndASecondTryFinishesIt)
     EXPECT_EQ(harness.forgetByTool(kGroupScope),
               "群 " + std::to_string(kGroup) +
                   " 没忘干净：账本里的条目、群卡、等着重新回想的旧群聊没删掉，库出错了，还在。再说一次会接着删。");
+    EXPECT_TRUE(harness.forgetFailed);
     EXPECT_EQ(harness.ledger.query({}).size(), 1u);
     EXPECT_EQ(harness.service.progressOf(kGroup).cursor, harness.now) << "库没写成，进程里也先越过去";
 
@@ -2468,9 +2474,11 @@ TEST(GroupForgetTest, EachPartFailsOnItsOwnAndASecondTryFinishesIt)
     EXPECT_EQ(harness.forgetByTool(kGroupScope),
               "群 " + std::to_string(kGroup) + " 没忘干净：群卡没删掉，库出错了，还在。再说一次会接着删。群 " +
                   std::to_string(kGroup) + " 的 1 条删了（连同变化记录）。等着重新回想的 1 份旧群聊也删了。");
+    EXPECT_TRUE(harness.forgetFailed) << "还差群卡";
     harness.cardDb.unblock("no_forget");
     EXPECT_EQ(harness.forgetByTool(kGroupScope),
               "群 " + std::to_string(kGroup) + " 本来就没有条目。群卡 1 项也删了。");
+    EXPECT_FALSE(harness.forgetFailed);
     EXPECT_EQ(harness.forgetByTool(kGroupScope), "群 " + std::to_string(kGroup) + " 本来就没有条目。");
 }
 

@@ -546,9 +546,12 @@ ActionResult ForgetGuidanceAction::run(const nlohmann::json &arguments, const Ac
         const std::optional<std::size_t> removed = ledger.forgetPerson(scope->id);
         if (personForgotten)
             personForgotten(scope->id);
-        return textResult(forgetPersonText(scope->id, removed));
+        const std::string text = forgetPersonText(scope->id, removed);
+        return removed ? textResult(text) : failedActionResult(text);
     }
     if (!groupEraser)
         return failedActionResult("按群忘掉还没接上，这次没有动。");
-    return textResult(forgetGroupText(scope->id, groupEraser(scope->id)));
+    const affect::GroupForgetResult removed = groupEraser(scope->id);
+    const std::string text = forgetGroupText(scope->id, removed);
+    return removed.knowledge && removed.card && removed.backlog ? textResult(text) : failedActionResult(text);
 }
