@@ -12,6 +12,7 @@
 #include "Affect/KnowledgeLedger.h"
 #include "Affect/Reflection.h"
 #include "Perception/GroupContextStore.h"
+#include "Perception/ReflectionMaterial.h"
 #include "Perception/ReflectionService.h"
 #include "utils/LocalDate.h"
 #include "Persistence/LearningBacklog.h"
@@ -324,6 +325,38 @@ std::string okOutput(const std::string &decisionId)
         .dump();
 }
 } // namespace
+
+// 切现场的两个上限：每次经历之后取最早的 30 条，她没参与的一段取最近的 60 条；
+// 两次经历看到同一条时，谁说的只记一次
+TEST(ReflectionTest, SceneIsCutToItsLimitsAndCountsEachMessageOnce)
+{
+    const BotIdentity identity{kBot, kManager, "Klein"};
+    std::vector<GroupMessageRecord> records;
+    for (int i = 1; i <= 120; ++i)
+    {
+        GroupMessageRecord record;
+        record.groupId = kGroup;
+        record.userId = kAqing;
+        record.nickname = "阿青";
+        record.text = "第 " + std::to_string(i) + " 句";
+        record.timestamp = 1000 + i;
+        record.messageId = "m" + std::to_string(i);
+        records.push_back(record);
+    }
+    std::vector<affect::ReflectionExperience> experiences(2);
+    experiences[0].at = 1000; // 之后是第 1 到 30 句
+    experiences[1].at = 1010; // 之后是第 11 到 40 句
+
+    const affect::SceneCut scene = affect::cutScene(records, identity, experiences);
+    ASSERT_EQ(experiences[0].aftermath.size(), affect::ReflectionRules::kAftermathMessages);
+    EXPECT_EQ(experiences[0].aftermath.back().raw, "第 30 句");
+    ASSERT_EQ(experiences[1].aftermath.size(), affect::ReflectionRules::kAftermathMessages);
+    EXPECT_EQ(experiences[1].aftermath.front().raw, "第 11 句");
+    ASSERT_EQ(scene.bystander.size(), affect::ReflectionRules::kBystanderMessages);
+    EXPECT_EQ(scene.bystander.front().raw, "第 61 句") << "现场之后还有 80 句，只带最近的";
+    EXPECT_EQ(scene.bystander.back().raw, "第 120 句");
+    EXPECT_EQ(scene.utterances.size(), 100u) << "现场 40 句加旁边 60 句，重叠的不重复记";
+}
 
 TEST(ReflectionTest, PromptCarriesExperienceAftermathKnowledgeAndPeople)
 {
