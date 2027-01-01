@@ -150,7 +150,8 @@ struct UndoWorld
     void start()
     {
         memory = std::make_unique<MemoryService>(dbPath, conversations, dock, registry, live, EndpointChainProvider{},
-                                                 &backlog, noConversationId, WallClock{}, handling);
+                                                 &backlog, noConversationId, WallClock{}, handling,
+                                                 kQuickMemoryPacing);
         session.setMemoryService(memory.get());
         session.setImageAssetStore(&images);
     }

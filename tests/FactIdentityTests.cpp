@@ -149,6 +149,11 @@ private:
     Answer &answer;
 };
 
+// 积压也看得很勤：用例里把钟拨到点，马上就会补
+const MemoryPacing kEagerBacklog{kQuickMemoryPacing.wakeEvery, std::chrono::milliseconds(0)};
+// 不看积压：模型一答上来，积压就全部到点，会抢在用例说“补”之前补掉
+const MemoryPacing kNoBacklog{kQuickMemoryPacing.wakeEvery, std::chrono::hours(24 * 365 * 10)};
+
 // 会话库、长期记忆、学习积压装在一起，一轮一批。每一步起一次服务、做完就关：关的时候后台线程已经把手上的写完
 struct LearningWorld
 {
@@ -163,9 +168,10 @@ struct LearningWorld
         live.set(options);
     }
 
-    void withService(const std::function<void(MemoryService &)> &step)
+    void withService(const std::function<void(MemoryService &)> &step, const MemoryPacing &pacing = kQuickMemoryPacing)
     {
-        MemoryService service(dbPath, conversations, dock, registry, live, EndpointChainProvider{}, &backlog);
+        MemoryService service(dbPath, conversations, dock, registry, live, EndpointChainProvider{}, &backlog,
+                              noConversationId, WallClock{}, MemoryHandling{}, pacing);
         step(service);
         service.shutdown();
     }
@@ -184,7 +190,7 @@ struct LearningWorld
         {
             service.enqueueTurn(kUser, text, "好的", asked, answered, kHere);
             EXPECT_TRUE(waitUntil([&] { return calls > before; }));
-        });
+        }, kNoBacklog);
     }
     // 到点重发积压，模型这样整理它
     void replay(const ChatResponse &extracted)
@@ -193,6 +199,14 @@ struct LearningWorld
         answer = [extracted](const std::string &) { return extracted; };
         const int before = calls;
         withService([&](MemoryService &) { EXPECT_TRUE(waitUntil([&] { return calls > before; })); });
+    }
+
+    // 等后台线程从现在起又把积压整个看过几遍。看一遍读两次钟（丢过期的、找到点的），
+    // 读过 10 次，中间几遍就都是从头到尾做完的
+    bool waitForMoreBacklogChecks()
+    {
+        const int before = clockReads;
+        return waitUntil([&] { return clockReads >= before + 10; });
     }
 
     std::vector<LearningBacklogEntry> stored() { return backlog.list(MemoryService::kBacklogKind).value(); }
@@ -228,8 +242,13 @@ struct LearningWorld
     ModelRegistry registry{writeRegistry()};
     Live<DockOptions> network{DockOptions{}};
     Dock dock{network};
-    std::int64_t now = 1000;
-    LearningBacklog backlog{dbPath, [this] { return now; }};
+    std::atomic<std::int64_t> now{1000}; // 有的用例在服务跑着时拨
+    std::atomic<int> clockReads{0};
+    LearningBacklog backlog{dbPath, [this]
+                            {
+                                ++clockReads;
+                                return now.load();
+                            }};
     Live<MemoryOptions> live{MemoryOptions{}};
 };
 } // namespace
@@ -450,16 +469,16 @@ TEST(FactOrderTest, WithdrawnBacklogThatCouldNotBeDeletedIsNeverReplayed)
 {
     LearningWorld world;
     world.say("我住在甲城", serviceDown());
-    world.now += LearningBacklogRules::kRetryIntervalSeconds;
     world.answer = [](const std::string &) { return answerWith(livesIn("甲城", "profile.home")); };
     const int before = world.calls;
     {
         const Blocked blocked(world.dbPath, "DELETE", "learning_backlog");
         world.withService([&](MemoryService &service)
         {
-            service.removeBySourceFrom(kUser, 1); // 线程起来约半秒后才看积压，撤回在它前面
-            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-        });
+            service.removeBySourceFrom(kUser, 1);
+            world.now += LearningBacklogRules::kRetryIntervalSeconds; // 撤回之后才到点
+            EXPECT_TRUE(world.waitForMoreBacklogChecks());
+        }, kEagerBacklog);
         EXPECT_EQ(world.stored().size(), 1U);
     }
     EXPECT_EQ(world.calls, before);
@@ -491,7 +510,7 @@ TEST(FactOrderTest, BacklogThatCouldNotBeReadIsCheckedBeforeItIsReplayed)
                             R"({"source_start_id":5,"source_end_id":6})");
         world.now += LearningBacklogRules::kRetryIntervalSeconds;
         EXPECT_TRUE(waitUntil([&] { return world.stored().empty(); }));
-    });
+    }, kEagerBacklog);
     EXPECT_TRUE(contains(replayed, "我养了一只猫"));
     EXPECT_TRUE(contains(replayed, "后来说的"));
     EXPECT_FALSE(contains(replayed, "我住在甲城"));

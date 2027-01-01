@@ -5,6 +5,7 @@
 
 #include "ScopedTimeZone.h"
 #include "FakeJoinedGroups.h"
+#include "QuickMemoryService.h"
 
 #include "../tools/replay/AtReplyDump.h"
 #include "../tools/replay/PrivateReplyDump.h"
@@ -576,7 +577,7 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
     MemoryOptions memoryOptions;
     memoryOptions.model = "test-model";
     const Live<MemoryOptions> liveMemory{memoryOptions};
-    MemoryService memory(dbPath, conversations, dock, registry, liveMemory);
+    QuickMemoryService memory(dbPath, conversations, dock, registry, liveMemory);
     ChatOptions chatOptions;
     chatOptions.defaultModel = "test-model";
     const Live<ChatOptions> liveChat{chatOptions};

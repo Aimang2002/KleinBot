@@ -167,7 +167,8 @@ struct ServiceHarness
     MemoryService &start(MemoryHandling handling)
     {
         service = std::make_unique<MemoryService>(dbPath, conversations, dock, registry, live, EndpointChainProvider{},
-                                                  &backlog, noConversationId, WallClock{}, std::move(handling));
+                                                  &backlog, noConversationId, WallClock{}, std::move(handling),
+                                                  kQuickMemoryPacing);
         return *service;
     }
 

@@ -9,6 +9,7 @@
 #include "ModelRegistry/ModelRegistry.h"
 #include "Persistence/ConversationStore.h"
 #include "utils/Live.h"
+#include "QuickMemoryService.h"
 #include "TestTempPath.h"
 
 #include <algorithm>
@@ -117,7 +118,7 @@ TEST(WriteQualityTest, RecallFindsMemoriesByAlias)
     options.model = "unused";
     options.idleMinutes = 60;
     Live<MemoryOptions> liveOptions(options);
-    MemoryService service(databasePath, conversations, dock, models, liveOptions);
+    QuickMemoryService service(databasePath, conversations, dock, models, liveOptions);
 
     const std::string result = service.recall(10, {"星铁"}, 5);
     EXPECT_NE(result.find("用户每天都玩崩坏：星穹铁道"), std::string::npos) << result;

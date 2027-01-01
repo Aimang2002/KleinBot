@@ -8,6 +8,7 @@
 #include "Persistence/ConversationStore.h"
 #include "Port/RecallTrace.h"
 #include "utils/Live.h"
+#include "QuickMemoryService.h"
 #include "TestTempPath.h"
 
 #include <sqlite3.h>
@@ -237,7 +238,7 @@ TEST_P(RecallBench, RecallsWhatItShould)
     options.model = "unused";
     options.idleMinutes = 60;
     Live<MemoryOptions> liveOptions(options);
-    MemoryService service(databasePath, conversations, dock, models, liveOptions);
+    QuickMemoryService service(databasePath, conversations, dock, models, liveOptions);
 
     // 回滚（#撤回 一类）：这个 label 起的记忆都不该再被召回
     if (body.contains("rollback_from"))

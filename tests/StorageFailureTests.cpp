@@ -317,7 +317,7 @@ TEST(UnreadRecallTest, NothingReadIsNotNothingFound)
     MemoryOptions options;
     options.enabled = true;
     const Live<MemoryOptions> live(options);
-    MemoryService memory(dbPath, conversations, dock, registry, live);
+    QuickMemoryService memory(dbPath, conversations, dock, registry, live);
     {
         MemoryStore seed(dbPath);
         SubjectSlotWrite fact;

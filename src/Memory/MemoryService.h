@@ -39,6 +39,13 @@ struct MemoryHandling
     std::function<RecallReach(const std::string &origin)> knownTo;
 };
 
+// 后台线程的节奏。默认值就是线上用的；测试给得短，不用真的等
+struct MemoryPacing
+{
+    std::chrono::milliseconds wakeEvery{500};           // 没人叫醒时，隔多久看一次有没有可提取的批次
+    std::chrono::milliseconds checkBacklogEvery{30000}; // 隔多久看一次学习积压
+};
+
 class MemoryService
 {
 public:
@@ -50,12 +57,12 @@ public:
     // backlog（ADR-037）：学习积压，可空 = 没成的那批照旧丢掉；须比本对象活得久
     // conversationIdOf：给用量统计标明提取的是谁的对话。后台线程在构造时就起，所以从构造参数给
     // clock：交给记忆库，见 MemoryStore
-    // handling：构造后不变
+    // handling、pacing：构造后不变
     MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                   Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
                   EndpointChainProvider modelChain = {}, LearningBacklog *backlog = nullptr,
                   ConversationIdOf conversationIdOf = noConversationId, WallClock clock = {},
-                  MemoryHandling handling = {});
+                  MemoryHandling handling = {}, MemoryPacing pacing = {});
     // 学习积压里私聊长期记忆提取的种类；owner 是 QQ 号
     static constexpr const char *kBacklogKind = "memory";
     ~MemoryService();
@@ -206,6 +213,7 @@ private:
     std::mutex queueMutex; // 保护 pending、extracting、stopping；持有时不碰数据库
     std::condition_variable queueChanged;
     const MemoryHandling handling;
+    const MemoryPacing pacing;
     std::unordered_map<uint64_t, std::map<BatchKey, PendingBatch>> pending;
     std::optional<Extracting> extracting; // 空 = 没有，或已被撤回、重置作废
     bool stopping = false;

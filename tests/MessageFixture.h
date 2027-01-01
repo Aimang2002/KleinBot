@@ -12,6 +12,7 @@
 #include "ChatService/ChatService.h"
 #include "Command/CommandRegistry.h"
 #include "Memory/MemoryService.h"
+#include "QuickMemoryService.h"
 #include "FakeJoinedGroups.h"
 #include "Message/ConversationReach.h"
 #include "Message/Message.h"
@@ -175,7 +176,8 @@ struct PrivateMessageFixture
           liveMemory(memoryOptions()),
           memory(directory.path() + "/conversation.db", store, dock, registry, liveMemory, {}, nullptr,
                  noConversationId, clock,
-                 splitConversations ? splitMemoryHandling(onebot::conversationKindOf) : MemoryHandling{}),
+                 splitConversations ? splitMemoryHandling(onebot::conversationKindOf) : MemoryHandling{},
+                 kQuickMemoryPacing),
           liveChat(chatOptions()),
           session(registry, store, bot, liveChat, persona, clock),
           chat(dock, session, registry, tools, memory, liveChat, 1, clock),

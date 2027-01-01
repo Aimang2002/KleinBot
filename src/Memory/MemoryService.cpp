@@ -190,10 +190,11 @@ ExtractionRequest storedRequest(const LearningBacklogEntry &entry)
 MemoryService::MemoryService(const std::string &dbPath, ConversationStore &conversationStore,
                              Dock &dock, const ModelRegistry &models, const Live<MemoryOptions> &config,
                              EndpointChainProvider modelChain, LearningBacklog *backlog,
-                             ConversationIdOf conversationIdOf, WallClock clock, MemoryHandling handling)
+                             ConversationIdOf conversationIdOf, WallClock clock, MemoryHandling handling,
+                             MemoryPacing pacing)
     : store(dbPath, std::move(clock)), conversationStore(conversationStore),
       extractor(dock, models, std::move(conversationIdOf)), config(config),
-      modelChain(std::move(modelChain)), backlog(backlog), handling(std::move(handling))
+      modelChain(std::move(modelChain)), backlog(backlog), handling(std::move(handling)), pacing(pacing)
 {
     storeOpen = store.isOpen();
     if (storeOpen)
@@ -575,12 +576,12 @@ void MemoryService::workerLoop()
     {
         // 每一轮（挑一个批次并提取）开头取一次配置快照，在队列锁之外取：活值的锁不与
         // queueMutex 嵌套。本轮挑批次用的 batch_turns、idle_minutes 与提取用的 model 都出自
-        // 这一份；配置换了，最迟下一轮（约 500 毫秒）起用新值，正在提取的批次不受影响
+        // 这一份；配置换了，最迟下一轮（pacing.wakeEvery 之后）起用新值，正在提取的批次不受影响
         const Live<MemoryOptions>::Snapshot options = config.get();
         std::optional<Extracting> ready;
         {
             std::unique_lock<std::mutex> lock(queueMutex);
-            queueChanged.wait_for(lock, std::chrono::milliseconds(500));
+            queueChanged.wait_for(lock, pacing.wakeEvery);
             if (stopping)
                 return;
             ready = takeReadyBatch(*options);
@@ -593,9 +594,10 @@ void MemoryService::workerLoop()
             finishExtracting(); // 出了异常的那一批也到此为止
             continue;
         }
-        // 学习积压（ADR-037）：每 30 秒看一次——丢掉存满 7 天的，到点的原样重发一条；补上了下一轮接着补
+        // 学习积压（ADR-037）：每隔 pacing.checkBacklogEvery 看一次——丢掉存满 7 天的，到点的原样重发一条；
+        // 补上了下一轮接着补
         const auto now = std::chrono::steady_clock::now();
-        if (backlog == nullptr || now - lastUpkeep < std::chrono::seconds(30))
+        if (backlog == nullptr || now - lastUpkeep < pacing.checkBacklogEvery)
             continue;
         lastUpkeep = now;
         guard.run("补学习积压", [&] {

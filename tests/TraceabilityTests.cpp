@@ -13,6 +13,7 @@
 #include "Port/RecallTrace.h"
 #include "Port/ToolUse.h"
 #include "utils/Live.h"
+#include "QuickMemoryService.h"
 #include "TestTempPath.h"
 
 #include <sqlite3.h>
@@ -162,7 +163,7 @@ TEST(TraceabilityTest, RecallReportsWhatItReturned)
     options.model = "unused";
     options.idleMinutes = 60;
     Live<MemoryOptions> liveOptions(options);
-    MemoryService service(databasePath, conversations, dock, models, liveOptions);
+    QuickMemoryService service(databasePath, conversations, dock, models, liveOptions);
 
     RecallTrace trace;
     service.recall(10, {"杭州"}, 5, {{"user:self", "city", "current"}}, 0, &trace);

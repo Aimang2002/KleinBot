@@ -14,6 +14,7 @@
 #include "ModelRegistry/ModelRegistry.h"
 #include "Persistence/ConversationStore.h"
 #include "UserSession/UserSessionService.h"
+#include "QuickMemoryService.h"
 
 #include <atomic>
 #include <chrono>
@@ -539,7 +540,7 @@ TEST_F(ConfigReloaderFixture, MemoryModelFollowsDefaultModelWhenNotConfigured)
         writeEdited([](nlohmann::json &config) { config["memory"] = {{"batch_turns", 2}}; });
         ASSERT_TRUE(reloader.reload().result.success);
         EXPECT_EQ(live->memory.get()->model, "test-model");
-        MemoryService memory(databasePath, conversations, dock, registry, live->memory);
+        QuickMemoryService memory(databasePath, conversations, dock, registry, live->memory);
         ASSERT_TRUE(memory.isEnabled());
         memory.enqueueTurn(10, "我喜欢塞尔达", "记住了", 1, 2);
         memory.enqueueTurn(10, "我住在上海", "好的", 3, 4);

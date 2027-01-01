@@ -10,6 +10,7 @@
 #include "Persistence/ConversationStore.h"
 #include "Tool/RecallConversationTool.h"
 #include "utils/Live.h"
+#include "QuickMemoryService.h"
 
 #include <algorithm>
 #include <atomic>
@@ -395,7 +396,7 @@ TEST(MemoryServiceRecallTest, MixesLongTermMemoryWithIndependentRawHistory)
     options.model = "unused";
     options.idleMinutes = 60;
     Live<MemoryOptions> liveOptions(options);
-    MemoryService service(databasePath, conversations, dock, models, liveOptions);
+    QuickMemoryService service(databasePath, conversations, dock, models, liveOptions);
     RecallConversationTool tool(service);
     const auto schema = nlohmann::json::parse(tool.parametersSchema());
     EXPECT_TRUE(schema["properties"].contains("fact_queries"));
@@ -448,7 +449,7 @@ TEST(MemoryServiceRecallTest, AutomaticallyRecallsFactAndExcludesCurrentMessage)
     options.model = "unused";
     options.idleMinutes = 60;
     Live<MemoryOptions> liveOptions(options);
-    MemoryService service(databasePath, conversations, dock, models, liveOptions);
+    QuickMemoryService service(databasePath, conversations, dock, models, liveOptions);
 
     const std::string result = service.recallForMessage(
         10, "我现在最喜欢什么游戏？", currentMessageId);
@@ -518,6 +519,19 @@ private:
     const std::string reply;
 };
 
+// 等到排着的、正在提取的都处理完；上限正常远用不到，只防止出错时一直卡住
+bool waitUntilIdle(MemoryService &service)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!service.idle())
+    {
+        if (std::chrono::steady_clock::now() > deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
 std::size_t recallEntries(const std::string &text)
 {
     std::size_t count = 0;
@@ -548,7 +562,7 @@ TEST(MemoryServiceLiveConfigTest, RecallUsesCurrentRecallLimit)
     initial.enabled = false; // 只召回原始对话（后台线程常驻但不收新轮次）
     initial.recallLimit = 3;
     Live<MemoryOptions> options(initial);
-    MemoryService service(databasePath, conversations, dock, models, options);
+    QuickMemoryService service(databasePath, conversations, dock, models, options);
 
     EXPECT_EQ(recallEntries(service.recall(10, {"塞尔达传说"}, 0)), 3U);
 
@@ -583,7 +597,7 @@ TEST(MemoryServiceLiveConfigTest, WorkerUsesCurrentBatchIdleAndModel)
     initial.batchTurns = 3;
     initial.idleMinutes = 60;
     Live<MemoryOptions> options(initial);
-    MemoryService service(databasePath, conversations, dock, models, options);
+    QuickMemoryService service(databasePath, conversations, dock, models, options);
     ASSERT_TRUE(service.isEnabled());
 
     // 换值之前：攒够 3 轮提取一次，用 model-a
@@ -631,7 +645,7 @@ TEST(MemoryServiceLiveConfigTest, EnabledSwitchGatesNewTurnsAndDrainsQueuedBatch
     initial.batchTurns = 2;
     initial.idleMinutes = 60;
     Live<MemoryOptions> options(initial);
-    MemoryService service(databasePath, conversations, dock, models, options);
+    QuickMemoryService service(databasePath, conversations, dock, models, options);
     EXPECT_FALSE(service.isEnabled());
 
     // 启动时关着：线程照样在，打开后下一轮入队即生效
@@ -649,8 +663,8 @@ TEST(MemoryServiceLiveConfigTest, EnabledSwitchGatesNewTurnsAndDrainsQueuedBatch
     EXPECT_FALSE(service.isEnabled());
     service.enqueueTurn(11, "我住在上海", "好的", 3, 4);
     EXPECT_EQ(log.waitFor(1), (std::vector<std::string>{"model-a"}));
-    // 空闲阈值为 0，用户 11 的轮次若被收下，最迟一两轮（各约 500 毫秒）就会提取
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    // 用户 11 的轮次若被收下，会一直排着直到提取完；等到什么都不剩，提取过几次就是最终的次数
+    ASSERT_TRUE(waitUntilIdle(service));
     EXPECT_EQ(log.waitFor(1).size(), 1U);
 
     // 再打开：新轮次照常入队提取
@@ -725,7 +739,7 @@ TEST(MemoryServiceWorkerTest, ThrowingExtractionSkipsThatStepAndKeepsTheWorkerAl
     initial.batchTurns = 1;
     initial.idleMinutes = 60;
     Live<MemoryOptions> options(initial);
-    MemoryService service(databasePath, conversations, dock, models, options, {}, &backlog);
+    QuickMemoryService service(databasePath, conversations, dock, models, options, &backlog);
 
     ASSERT_EQ(log.waitFor(1).size(), 1U) << "重发积压：抛异常";
     service.enqueueTurn(11, "我养了一只猫", "真好", 1, 2);
@@ -758,7 +772,7 @@ TEST(MemoryServiceWorkerTest, UnreadableExtractionReplyIsDroppedWithoutEnteringT
     initial.batchTurns = 1;
     initial.idleMinutes = 60;
     Live<MemoryOptions> options(initial);
-    MemoryService service(databasePath, conversations, dock, models, options, {}, &backlog);
+    QuickMemoryService service(databasePath, conversations, dock, models, options, &backlog);
 
     service.enqueueTurn(11, "我养了一只猫", "真好", 1, 2);
     ASSERT_EQ(log.waitFor(2).size(), 2U);
