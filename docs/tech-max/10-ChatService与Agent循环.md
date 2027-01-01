@@ -4,7 +4,7 @@
 
 ## 0. 与 technical-design.md 的分工
 
-[technical-design §8](../technical-design.md#8-普通聊天服务) 写为什么这样分层与不变量，本卷写流程和常量。工具循环就是：请求→(工具调用→执行→回灌)，轮数有上限（[§6.3](#63-轮次上限147171-行)）→收尾；没有单独的“证据综合”阶段，也不强制模型选哪个工具。
+[technical-design §8](../technical-design.md#8-普通聊天服务) 写为什么这样分层与不变量，本卷写流程和常量。工具循环就是：请求→(工具调用→执行→回灌)，轮数有上限（[§6.3](#63-轮次上限askwithtools)）→收尾；没有单独的“证据综合”阶段，也不强制模型选哪个工具。
 
 ## 1. reply() 主流程图
 
@@ -66,7 +66,7 @@ flowchart TD
 
 不留历史的一轮，`reply` 不送去提取长期记忆：她说没说出口只有调用方知道。`ChatReply::source_id` 带回借来的行号（`MemoryService::latestSourceId`），调用方确定之后调 `rememberTurn(scope, text, spoken, source_id)`。
 
-## 2. 第 1–3 步：落库与请求包（ChatService.cpp:12–35）
+## 2. 第 1–3 步：落库与请求包（storeQuestion、prepare）
 
 - user 消息先**写穿**（内存与 SQLite 同步落库，锁内先内存后库，id 回填）——**模型调用失败时会留下没有对应 assistant 回复的 user 行**，这是有意的取舍（保证持久化账目的完整性）。上下文模式对所有用户开放（2026-09-19 缺陷修正：曾以管理员身份为唯一门槛，非管理员始终单轮、不落库不入记忆）。
 - `requestContext` 是请求级临时上下文（群背景等），只由 `appendTransientUserContext` 附在请求副本最后一条 user 消息尾部；`text` 才是落库、`recallForMessage` 和 `enqueueTurn` 的输入（M0 边界，2026-10-25）。
@@ -86,7 +86,7 @@ flowchart TD
 
 设计原则（与 Anthropic 缓存策略配套，[卷11 §6](11-模型调用层.md#6-anthropicstandard-差异点anthropicstandardcpp)）：**system 只放会话级稳定内容**；每轮变化的东西（图片路由指令、召回证据、收尾指令）全部注入**消息流尾部**，避免作废前缀缓存。
 
-## 4. 图片路由与降级（CurrentImageRouting + 40–134 行）
+## 4. 图片路由与降级（routeCurrentImage、askFirst）
 
 `routeCurrentImage(request, model, modelName, image)`（视觉能力按模型名标注——同一供应商组内模型各异，`hasVision(modelName)` 查询）：
 
@@ -107,9 +107,9 @@ flowchart TD
 
 **连发注记（R2.2，2026-11-08）**：`ReplyExtras::tailNote` 默认空、与此前逐字相同。非空时在图片路由注记之后经 `appendContextNote` 以「[系统注]」尾插到最后一条 user 消息（请求副本），内容由 `Application/InboundCoalescer::burstFollowUpNote` 产出：同一连发里这条之后还有几条、原文、会各自单独回复。只陈述事实，不规定怎么答；回复条数由调度层保证（N 进 N 出，[卷07 §4](07-消息调度与路由.md#4-与主循环的配合回顾卷03-8)）。群聊 @ 回复的现场事实（经历层 E0，ADR-026：“现在是 2026年11月16日 星期一 15:51。这一轮你能用的工具，就是提供给你的这些。”）也走这个参数，`affect.enabled` 为真时由 `Message` 拼进 `tailNote`；部署者事实段则随 `situationNote` 进 system（稳定文本，不破坏前缀缓存）。
 
-## 5. 自动召回注入（110–116 行 + RecallContextInjection）
+## 5. 自动召回注入（attachMemory）
 
-`recallForMessage(user, text, userMessageId, &trace, scope.automaticReach)`（[卷14 §7](14-长期记忆系统.md#7-recallformessage自动入口221242-行)）：规则识别"以前/还记得/上一版…"或事实型问题（"是什么/最喜欢…"）才有动作；命中后 `attachRecallContext`：
+`recallForMessage(user, text, userMessageId, &trace, scope.automaticReach)`（[卷14 §7](14-长期记忆系统.md#7-recallformessage自动入口)）：规则识别"以前/还记得/上一版…"或事实型问题（"是什么/最喜欢…"）才有动作；命中后 `attachRecallContext`：
 
 ```
 在最后一条 user 消息 content 前插：
@@ -141,14 +141,14 @@ flowchart TD
 5. `outbound_messages` 收进 `resultReply`；`context_content` 存入 `contextAnnotations`（最终持久化时追加到 assistant 内容后）；
 6. `terminatesToolRound`（terminal 或有出站消息）→ 记录 `terminalToolContent/suppressTerminalTextReply`，**break 整个循环**——不再请求模型。
 
-### 6.3 轮次上限（147–171 行）
+### 6.3 轮次上限（askWithTools）
 
 已执行 `max_tool_rounds`（5）轮后模型仍要工具时不是硬截断（循环调 `onRoundLimit`，至多一次）：
 
 - 第一次超限：追加一条 user 消息 `"[系统注] 工具调用轮次已达上限，不得再调用任何工具。必须基于已有证据直接回答…证据不足时说明缺了什么，不要请用户重试。"` 后**再请求一次**（wrapUpAttempted=true）。收尾指令放尾部 user 消息而不是清 tools/改 system——都在前缀最前端，动了全量缓存作废。
 - 收尾请求仍然要求调工具 → `status=Failed`、`failure=ToolRoundsExhausted`。
 
-### 6.4 终态选择（247–283 行）
+### 6.4 终态选择（answerOf、storeAnswer）
 
 ```
 LLM_content = terminalToolResult ? terminalToolContent : response.content
@@ -206,7 +206,7 @@ struct ChatReply {
 | `Truncated` | 系统提示：模型已超出最大长度限制，回答可能不全。 |
 | `ContentFiltered` | 系统提示：模型返回内容被AI morality filter拦截... |
 
-Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage总入口逐段messagecpp35121)）：先发 outbound，再按语音/文本处理 text；`recalled` 与 `toolRecalled` 连同回复前放进请求的认识、人物卡、群卡，写进执行记录的 `recall_json`（ADR-039）。
+Message 路由器消费方式（[卷07 §5.2](07-消息调度与路由.md#52-handlemessage-与-respond总入口逐段)）：先发 outbound，再按语音/文本处理 text；`recalled` 与 `toolRecalled` 连同回复前放进请求的认识、人物卡、群卡，写进执行记录的 `recall_json`（ADR-039）。
 
 ## 9. 并发与生命周期注意
 

@@ -69,7 +69,7 @@ struct ToolResult {
 inline bool terminatesToolRound(r) { return r.terminal || !r.outbound_messages.empty(); }
 ```
 
-**兜底规则**：只要产生了出站消息就视为终止（`terminatesToolRound`），即使工具忘了声明 terminal——防止图片重复发送（[卷10 §4](10-ChatService与Agent循环.md#4-图片路由与降级currentimagerouting--40134-行)）。
+**兜底规则**：只要产生了出站消息就视为终止（`terminatesToolRound`），即使工具忘了声明 terminal——防止图片重复发送（[卷10 §4](10-ChatService与Agent循环.md#4-图片路由与降级routecurrentimageaskfirst)）。
 
 `ToolRegistry`：`vector<unique_ptr<Tool>>`；`allSchemas()` 把每个工具拼成完整 OpenAI tool 定义 JSON 字符串（`{"type":"function","function":{name,description,parameters}}`）；`find(name)` 线性查找；`names()`。注册后不再变更（ChatService 持只读引用）。
 
@@ -173,7 +173,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 ### 6.7 RecallConversationTool `recall_conversation`
 
-参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。queries 空 → 错误文本；其余参数为 null 或类型不对当作没传（图片工具与 `admin_control` 同样处理，走各自的缺参数提示）。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回memoryservicecpp99219)），返回的事实、记忆与原始对话编号同时放进 `ToolResult::recalled`（ADR-039）。够得着哪些来源、怎么称呼它们取 `ToolContext::recall_reach`（ADR-049），由调用方给，参数里没有、模型改不了。
+参数：`queries[1..5]`（required）、`fact_queries[0..5]{subject,predicate,temporal}`、`limit[1..20]`（默认 8，最终还会被 `recallLimit` 封顶）。queries 空 → 错误文本；其余参数为 null 或类型不对当作没传（图片工具与 `admin_control` 同样处理，走各自的缺参数提示）。委托 `MemoryService.recall`（[卷14 §6](14-长期记忆系统.md#6-recall三路统一召回recallwith)），返回的事实、记忆与原始对话编号同时放进 `ToolResult::recalled`（ADR-039）。够得着哪些来源、怎么称呼它们取 `ToolContext::recall_reach`（ADR-049），由调用方给，参数里没有、模型改不了。
 
 ### 6.8 GenerateImageTool `generate_image`
 
