@@ -5,7 +5,6 @@
 #include "../Asset/ImageAssetStore.h"
 #include "../Asset/ImagePlaceholder.h"
 #include "../Application/ReplyContextRouting.h"
-#include "../Application/TypingIndicator.h"
 #include "../Perception/PerceptionChannel.h"
 #include "../Perception/GroupContextService.h"
 #include "../Affect/BaselinePolicy.h"
@@ -87,7 +86,7 @@ Message::Message(UserSessionService &userSession, ChatService &chatService,
                  MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
                  CommandRegistry &registry, const Live<MessageOptions> &options,
                  const Live<AffectOptions> &affectOptions,
-                 TypingIndicator *typingIndicator, PerceptionChannel *perception,
+                 TypingPort *typingIndicator, PerceptionChannel *perception,
                  GroupContextService *groupContext,
                  affect::DecisionRecorder *decisionRecorder,
                  ImageAssetStore *sharedAssets,
@@ -530,7 +529,7 @@ void Message::respond(const InboundMessage &current_data, const std::string &bur
 		return;
 	}
 
-	// 私聊 LLM 调用前触发"正在输入"（能力位门控在 TypingIndicator 内部，fire-and-forget）
+	// 私聊 LLM 调用前触发"正在输入"（平台做不到时什么都不做，见 TypingPort）
 	if (typingIndicator != nullptr && current_data.message_type != "group")
 		typingIndicator->begin(current_data.user_id);
 	ReplyExtras extras;

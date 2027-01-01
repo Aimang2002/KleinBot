@@ -83,12 +83,6 @@ PLATFORM_MODULES = {"Network", "Protocol", "Console"}
 PLATFORM_ALLOWED_OWNERS = PLATFORM_MODULES | {"Event", "Bootstrap", "WebUI", "main"}
 # 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同，同样只减不增
 KNOWN_PLATFORM_INCLUDES = {
-    ("Application/TypingIndicator.h", "Network/OneBotApiChannel.h"): (
-        "“正在输入”直接调 OneBot 的接口，等 QQ 改成插头时搬过去"
-    ),
-    ("Application/CapabilityBroker.h", "Network/OneBotApiChannel.h"): (
-        "能力探测直接调 OneBot 的接口，等 QQ 改成插头时搬过去"
-    ),
     ("Perception/GroupListService.h", "Network/OneBotApiChannel.h"): (
         "群列表直接从 OneBot 拉取，等 QQ 改成插头时搬过去"
     ),

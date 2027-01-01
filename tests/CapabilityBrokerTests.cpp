@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include "Application/CapabilityBroker.h"
+#include "Protocol/OneBot/CapabilityBroker.h"
 
 #include <string>
 #include <vector>

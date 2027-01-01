@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include "Application/TypingIndicator.h"
+#include "Protocol/OneBot/TypingIndicator.h"
 
 #include <memory>
 #include <string>

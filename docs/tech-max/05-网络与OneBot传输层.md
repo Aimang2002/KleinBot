@@ -357,4 +357,5 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | `src/Protocol/OneBot/OneBotEventDecoder.h/.cpp` | 事件 → InboundMessage；响应帧 → OneBotApiResult |
 | `src/Protocol/OneBot/OneBotEventTranslator.h/.cpp` | InboundMessage → 平台无关的 InboundEvent；编号的写法与解析（ADR-046，未接入运行路径） |
 | `src/Protocol/OneBot/OneBotMessageEncoder.h/.cpp` | OutboundDelivery → action |
+| `src/Protocol/OneBot/CapabilityBroker.h/.cpp`、`TypingIndicator.h/.cpp` | 探测协议端支持什么、“正在输入”（[卷18 §7](18-支撑模块.md)） |
 | `src/Protocol/OneBot/OneBotMessageId.h` | `data.message_id` 数字/字符串双形态读取（WS 与 HTTP 回执共用） |

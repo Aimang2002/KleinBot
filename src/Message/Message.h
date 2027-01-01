@@ -8,6 +8,7 @@
 #include "../Port/MessageSenderPort.h"
 #include "../Port/InboundMessage.h"
 #include "../Port/OutboundMessage.h"
+#include "../Port/TypingPort.h"
 #include "../ChatService/ChatService.h"
 #include "../Asset/ImageAssetStore.h"
 #include "../Action/Action.h"
@@ -53,7 +54,7 @@ public:
                      MessageSenderPort &sender, ImageAssetStore &imageAssetStore,
                      CommandRegistry &registry, const Live<MessageOptions> &options,
                      const Live<AffectOptions> &affectOptions,
-                     class TypingIndicator *typingIndicator = nullptr,
+                     TypingPort *typingIndicator = nullptr,
                      class PerceptionChannel *perception = nullptr,
                      class GroupContextService *groupContext = nullptr,
                      affect::DecisionRecorder *decisionRecorder = nullptr,
@@ -171,7 +172,7 @@ private:
 	ImageAssetStore &imageAssetStore;
 	CommandRegistry &registry;
     const Live<MessageOptions> &options;
-    class TypingIndicator *typingIndicator = nullptr; // 可空：未注入则无输入状态提示
+    TypingPort *typingIndicator = nullptr; // 可空：未注入则无输入状态提示
     class PerceptionChannel *perception = nullptr;    // 可空：未注入则无话题注记
     class GroupContextService *groupContext = nullptr; // 可空：未注入则无内容级群上下文
     affect::DecisionRecorder *decisionRecorder = nullptr; // 可空：M1 影子决策记录

@@ -6,7 +6,7 @@
 
 // 一个平台固有的能力与限制，由平台边缘填，运行期间不变。
 // 随协议端实现不同而不同、要探测才知道的能力（“正在输入”“戳一戳”等）不在这里，
-// 归 Application/CapabilityBroker：同一件事只有一个事实来源
+// 归各平台自己（QQ 是 Protocol/OneBot/CapabilityBroker）：同一件事只有一个事实来源
 struct PlatformCapabilities
 {
     std::string platformName;   // 提示词里需要提到平台时用的显示名

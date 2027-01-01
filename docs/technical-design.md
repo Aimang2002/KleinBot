@@ -382,7 +382,7 @@ flowchart TB
 
 反方向的约束：`Bootstrap/`（运行时设置映射、规则表、活值集合、重载入口）只允许组合根 `src/main.cpp` 与面板 `WebUI/` 包含，任何业务模块都不得包含（ADR-023，由 `ArchitectureDependencyPython` 机检）。
 
-平台的代码（`Network/`、`Protocol/`、`Console/`）只许边缘模块包含，其余模块默认禁止，同样机检；现有三处例外登记在 `KNOWN_PLATFORM_INCLUDES`（ADR-051）。
+平台的代码（`Network/`、`Protocol/`、`Console/`）只许边缘模块包含，其余模块默认禁止，同样机检；现有例外逐条登记在 `KNOWN_PLATFORM_INCLUDES`（ADR-051）。
 
 核心模块不得包含具体功能的头文件（[设计哲学](design-philosophy.md)），同样机检：核心与通用机制的名单在 `tests/architecture_dependency_test.py`，没列进去的模块一律当作功能；已有的包含逐条登记在 `KNOWN_CORE_FEATURE_INCLUDES`，只减不增（#52）。
 
@@ -459,7 +459,7 @@ flowchart TB
 | `OneBotEventTranslator`（未接入运行路径，ADR-046） | `InboundMessage`、`BotIdentity` | 平台无关的 `InboundEvent`；会话引用、消息引用与现有出站结构的互换 | 无 | 非 message 事件、指不出会话或发送者的消息、解析不了的编号返回空，不抛异常 |
 | `Platform`（插座，ADR-051） | 由各平台实现；现在只有命令行 `ConsolePlatform` | 能力、收到的 `InboundEvent`、往会话里送一条、多带来的工具、关于人与会话的事实 | 由实现决定 | 由实现决定 |
 | `DirectConversation`（只有 `kleinbot_console` 在用，ADR-051） | `Platform`、`ChatService`、参与者 → 内部编号的函数 | 收到一条就回一条，送回同一个会话 | 无（历史由 `ChatService` 写） | 按 `ChatReply` 的状态给固定句；出异常时记日志并告诉对方，不影响下一条；多人会话只记日志 |
-| `CapabilityBroker` | `poll(now)` 周期调用 | 能力位（`supports(BotFeature)`）与端点摘要 | 探测状态机（互斥锁） | 探测失败冷却后重试；未就绪/不支持一律 false（保守关闭） |
+| `CapabilityBroker`（`Protocol/OneBot`，只有“正在输入”在用） | `poll(now)` 周期调用 | 能力位（`supports(BotFeature)`）与端点摘要 | 探测状态机（互斥锁） | 探测失败冷却后重试；未就绪/不支持一律 false（保守关闭） |
 | `Message` | `InboundMessage` | 调用 sender | 无用户持久状态；仅持全局开关和适配器资源 | 单消息异常不得终止进程 |
 | `CommandRegistry` | 文本、`CommandContext` | `optional<CommandResult>` | 无 | 未匹配返回 nullopt；权限失败返回文本结果 |
 | `Command` | 调用上下文和注入依赖 | 语义化消息 | 仅通过注入服务修改领域状态 | 业务失败应返回明确消息，不伪装未匹配 |

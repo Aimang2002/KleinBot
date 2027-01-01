@@ -1,7 +1,7 @@
 #ifndef CAPABILITY_BROKER_H
 #define CAPABILITY_BROKER_H
 
-#include "../Network/OneBotApiChannel.h"
+#include "../../Network/OneBotApiChannel.h"
 
 #include <functional>
 #include <mutex>

@@ -11,10 +11,10 @@
 
 #include "Affect/DecisionStore.h"
 #include "Affect/JudgePolicy.h"
-#include "Application/TypingIndicator.h"
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContinuity.h"
 #include "Perception/PerceptionChannel.h"
+#include "Protocol/OneBot/TypingIndicator.h"
 
 #include <filesystem>
 #include <fstream>

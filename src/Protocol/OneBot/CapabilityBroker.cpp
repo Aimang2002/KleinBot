@@ -1,6 +1,6 @@
 #include "CapabilityBroker.h"
-#include "../Log/Log.h"
-#include "../utils/JsonRead.h"
+#include "../../Log/Log.h"
+#include "../../utils/JsonRead.h"
 
 #include <algorithm>
 #include <cctype>
