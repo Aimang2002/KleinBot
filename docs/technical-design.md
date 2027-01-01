@@ -382,7 +382,7 @@ flowchart TB
 
 反方向的约束：`Bootstrap/`（运行时设置映射、规则表、活值集合、重载入口）只允许组合根 `src/main.cpp` 与面板 `WebUI/` 包含，任何业务模块都不得包含（ADR-023，由 `ArchitectureDependencyPython` 机检）。
 
-平台的代码（`Network/`、`Protocol/`、`Console/`）只许边缘模块包含，其余模块默认禁止，同样机检；现有例外逐条登记在 `KNOWN_PLATFORM_INCLUDES`（ADR-051）。
+平台的代码（`Network/`、`Protocol/`、`Console/`）只许边缘模块包含，其余模块默认禁止，同样机检，没有例外（ADR-051）。核心要平台做的事经 `Port/` 里的端口，由组合根接上：发消息 `MessageSenderPort`、“正在输入” `TypingPort`、她在哪些群里 `JoinedGroupsPort`。
 
 核心模块不得包含具体功能的头文件（[设计哲学](design-philosophy.md)），同样机检：核心与通用机制的名单在 `tests/architecture_dependency_test.py`，没列进去的模块一律当作功能；已有的包含逐条登记在 `KNOWN_CORE_FEATURE_INCLUDES`，只减不增（#52）。
 

@@ -1,7 +1,8 @@
 #include <gtest/gtest.h>
 
+#include "FakeJoinedGroups.h"
+
 #include "Asset/ImageAssetStore.h"
-#include "Network/OneBotApiChannel.h"
 #include "Perception/GlanceService.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupContextStore.h"
@@ -49,17 +50,6 @@ public:
 
 private:
     std::string directory;
-};
-
-class NoopApiChannel final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override
-    {
-        OneBotApiResult result;
-        result.networkError = true;
-        return result;
-    }
 };
 
 // 测试用最小 base64 编码：给每张图造不同（或相同）的字节
@@ -592,8 +582,8 @@ TEST(GlanceServiceTest, DisabledOrUnconfiguredStaysNoop)
 TEST(GlanceServiceTest, ObservePathEnqueuesInboundStickerWithHintButNotOutbound)
 {
     Harness harness;
-    NoopApiChannel api;
-    GroupListService state(harness.directory.path() + "/state.db", api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService state(harness.directory.path() + "/state.db", joinedGroups);
     state.setFeatureEnabled(true);
     state.setMonitored(88, true);
     BotIdentity bot;

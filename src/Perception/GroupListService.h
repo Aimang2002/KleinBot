@@ -10,16 +10,17 @@
  *   - monitored_groups                 → 监控哪些群（有一行就是监控）
  * 配置体系不再有 perception 节；面板改动直接落库并**即时生效**，无需重启。
  *
- * 群列表只是状态服务的附属缓存：启动即从 group_cache 重建镜像（OneBot 未
- * 握手也有数据），就绪后 get_group_list 整表覆写并降频为日级刷新。
+ * 群列表只是状态服务的附属缓存：启动即从 group_cache 重建镜像（协议端
+ * 没连上也有数据），拿到新列表后整表覆写并降频为日级刷新。怎么向平台拿、
+ * 头像地址怎么拼归平台边缘（JoinedGroupsPort）。
  * 监控哪些群是部署者定的，不在缓存里：刷新只重写缓存，不碰 monitored_groups。
  *
  * group_cache.monitored 只是给旧程序看的副本（旧程序只认这一列），每次写库随手对齐；
  * 换回旧程序期间的改动，启动时从它并回 monitored_groups。
  */
 
-#include "../Network/OneBotApiChannel.h"
 #include "../Persistence/SqliteConnection.h"
+#include "../Port/JoinedGroupsPort.h"
 
 #include <cstdint>
 #include <ctime>
@@ -33,7 +34,7 @@ struct GroupListEntry
     std::uint64_t groupId = 0;
     std::string name;
     long memberCount = 0;
-    std::string avatarUrl; // qlogo 规则 URL，前端 <img> 直用，不落盘
+    std::string avatarUrl; // 平台给的头像地址，前端 <img> 直用，图不落盘
     bool monitored = false;
     std::int64_t refreshedTs = 0;
 };
@@ -41,7 +42,7 @@ struct GroupListEntry
 class GroupListService
 {
 public:
-    GroupListService(const std::string &dbPath, OneBotApiChannel &api);
+    GroupListService(const std::string &dbPath, JoinedGroupsPort &joinedGroups);
 
     GroupListService(const GroupListService &) = delete;
     GroupListService &operator=(const GroupListService &) = delete;
@@ -77,15 +78,14 @@ private:
     // 写一行缓存，已有这个群时覆盖；放在 writeTogether 里调用，出错抛 SqliteError
     void writeCacheRow(const GroupListEntry &entry);
     bool writeMeta(const std::string &key, const std::string &value);
-    static std::string avatarUrlFor(std::uint64_t groupId);
 
     SqliteConnection db;
-    OneBotApiChannel &api;
+    JoinedGroupsPort &joinedGroups;
     mutable std::mutex mutex_;
     std::vector<GroupListEntry> mirror_;
     bool enabled_ = false;              // mutex_ 保护
     std::set<std::uint64_t> monitored_; // mutex_ 保护：监控中的群号集合
-    bool ready_ = false;                // get_group_list 首次成功
+    bool ready_ = false;                // 首次拿到列表并写进了库
     std::int64_t nextAttemptTs_ = 0;
 };
 

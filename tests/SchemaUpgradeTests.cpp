@@ -5,7 +5,6 @@
 #include "Affect/KnowledgeLedger.h"
 #include "Asset/ImageAssetStore.h"
 #include "Memory/MemoryStore.h"
-#include "Network/OneBotApiChannel.h"
 #include "Perception/GroupContextStore.h"
 #include "Perception/GroupListService.h"
 #include "Persistence/ConversationStore.h"
@@ -14,6 +13,7 @@
 #include "Persistence/ReminderStore.h"
 #include "Persistence/SchemaUpgrade.h"
 #include "Persistence/SqliteStatement.h"
+#include "FakeJoinedGroups.h"
 #include "TestTempPath.h"
 
 #include <chrono>
@@ -217,12 +217,6 @@ private:
     const std::filesystem::path directory;
 };
 
-class NoApi final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override { return {}; }
-};
-
 // 除 GroupListService 外的全部模块，按组合根的方式打开同一个文件。
 // 它每次启动都要写一次库（并回旧程序记的监控群），与表结构无关，所以单列
 struct Stores
@@ -330,8 +324,8 @@ std::map<std::string, std::vector<std::string>> everyRow(sqlite3 *db)
 void openEveryStore(const TemporaryDatabase &database)
 {
     const Stores stores(database);
-    NoApi api;
-    const GroupListService groupList(database.path(), api);
+    FakeJoinedGroups joinedGroups;
+    const GroupListService groupList(database.path(), joinedGroups);
     EXPECT_TRUE(groupList.isOpen());
 }
 

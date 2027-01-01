@@ -81,12 +81,8 @@ KNOWN_UPWARD_INCLUDES = {
 # 新模块不用登记就受管
 PLATFORM_MODULES = {"Network", "Protocol", "Console"}
 PLATFORM_ALLOWED_OWNERS = PLATFORM_MODULES | {"Event", "Bootstrap", "WebUI", "main"}
-# 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同，同样只减不增
-KNOWN_PLATFORM_INCLUDES = {
-    ("Perception/GroupListService.h", "Network/OneBotApiChannel.h"): (
-        "群列表直接从 OneBot 拉取，等 QQ 改成插头时搬过去"
-    ),
-}
+# 已知例外，写法与 KNOWN_UPWARD_INCLUDES 相同。现在一条都没有，不要再往里加
+KNOWN_PLATFORM_INCLUDES = {}
 
 # 核心不认识具体功能（docs/design-philosophy.md）。
 # 核心照那份文档“核心与边缘”一节：消息路由 Message、对话编排 ChatService 与 Application、

@@ -12,7 +12,6 @@
 #include "Message/ConversationReach.h"
 #include "Message/Message.h"
 #include "ModelApiCaller/Dock.hpp"
-#include "Network/OneBotApiChannel.h"
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupContextStore.h"
@@ -21,6 +20,7 @@
 #include "Perception/PerceptionChannel.h"
 #include "Persistence/ConversationStore.h"
 #include "Port/BotIdentity.h"
+#include "Port/JoinedGroupsPort.h"
 #include "Protocol/OneBot/OneBotEventTranslator.h"
 #include "Tool/ReadPersonCardTool.h"
 #include "Tool/RecallConversationTool.h"
@@ -42,11 +42,12 @@ constexpr std::int64_t kSecondsPerDay = 86400;
 constexpr std::int64_t kDefaultClock = 20 * 3600; // sceneBaseTime() 就是当天 20:00
 constexpr const char *kDefaultModel = "replay-model";
 
-// 群列表服务要一个协议端通道；导出不连协议端
-class OfflineApiChannel final : public OneBotApiChannel
+// 导出不连协议端：拿不到群列表
+class OfflineJoinedGroups final : public JoinedGroupsPort
 {
 public:
-    OneBotApiResult call(const std::string &, json, std::chrono::milliseconds) override { return {}; }
+    std::optional<std::vector<JoinedGroup>> fetch() override { return std::nullopt; }
+    std::string avatarUrl(std::uint64_t) const override { return {}; }
 };
 
 // 场景里可以不写的数组：没写就当空数组
@@ -383,8 +384,8 @@ json dumpWith(const json &scene, const std::string &workDir, bool splitConversat
     const affect::DeployerFacts facts(factsPath);
 
     // ---- 群这一侧 ----
-    OfflineApiChannel api;
-    GroupListService groupList(dbPath, api);
+    OfflineJoinedGroups joinedGroups;
+    GroupListService groupList(dbPath, joinedGroups);
     groupList.setFeatureEnabled(true);
     groupList.setMonitored(kSceneGroup, scene.value("group_monitored", true));
     GroupContextStore groupStore(dbPath);

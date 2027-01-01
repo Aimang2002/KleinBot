@@ -13,6 +13,7 @@ using json = nlohmann::json;
 #include "ModelRegistry/ModelRegistry.h"
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupListService.h"
+#include "Protocol/OneBot/OneBotJoinedGroups.h"
 #include "Persistence/ModelUsageStore.h"
 #include "UserSession/DefaultPersona.h"
 #include "WebUI/ConfigPanelServer.h"
@@ -1456,7 +1457,8 @@ TEST_F(PanelServerFixture, GetGroupsReturnsInjectedServiceSnapshot)
     api.result.data = nlohmann::json::array({
         {{"group_id", 8823}, {"group_name", "原神群"}, {"member_count", 420}},
     });
-    groupsOwner = std::make_unique<GroupListService>(dir.string() + "/conversation.db", api);
+    OneBotJoinedGroups joinedGroups(api);
+    groupsOwner = std::make_unique<GroupListService>(dir.string() + "/conversation.db", joinedGroups);
     groupsOwner->poll(1000);                    // 拉取群列表（含 8823）
     groupsOwner->setFeatureEnabled(true);       // 总开关入库
     groupsOwner->setMonitored(8823, true);      // 监控状态入库
@@ -1561,7 +1563,8 @@ TEST_F(PanelServerFixture, PerceptionEndpointsToggleStateImmediately)
         {{"group_id", 8823}, {"group_name", "甲群"}, {"member_count", 10}},
         {{"group_id", 9001}, {"group_name", "乙群"}, {"member_count", 20}},
     });
-    groupsOwner = std::make_unique<GroupListService>(dir.string() + "/conversation.db", api);
+    OneBotJoinedGroups joinedGroups(api);
+    groupsOwner = std::make_unique<GroupListService>(dir.string() + "/conversation.db", joinedGroups);
     groupsOwner->poll(1000);
     groupsService = groupsOwner.get();
     server->stop();

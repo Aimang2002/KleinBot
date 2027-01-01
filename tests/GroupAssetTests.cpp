@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "FakeJoinedGroups.h"
+
 #include "Asset/ImageAssetStore.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupContextStore.h"
@@ -36,18 +38,6 @@ public:
 
 private:
     std::string directory;
-};
-
-// 无网络的"实现端"：GroupListService 需要一个 API 通道
-class NoopApiChannel final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override
-    {
-        OneBotApiResult result;
-        result.networkError = true;
-        return result;
-    }
 };
 } // namespace
 
@@ -221,8 +211,8 @@ TEST(GroupContextImageTest, ObserveImportsImageIntoSharedStoreAndWritesPlacehold
     const std::string dbPath = directory.path() + "/ctx.db";
     GroupContextStore store(dbPath);
     ImageAssetStore group(dbPath, directory.path() + "/g", "group_image_assets", "gimg_");
-    NoopApiChannel api;
-    GroupListService state(directory.path() + "/state.db", api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService state(directory.path() + "/state.db", joinedGroups);
     state.setFeatureEnabled(true);
     state.setMonitored(88, true);
     BotIdentity bot;
@@ -288,8 +278,8 @@ TEST(GroupContextImageTest, ObserveWritesAttachmentLabelsInsteadOfBarePlaceholde
     TemporaryDirectory directory;
     const std::string dbPath = directory.path() + "/ctx.db";
     GroupContextStore store(dbPath);
-    NoopApiChannel api;
-    GroupListService state(directory.path() + "/state.db", api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService state(directory.path() + "/state.db", joinedGroups);
     state.setFeatureEnabled(true);
     state.setMonitored(88, true);
     BotIdentity bot;
@@ -328,8 +318,8 @@ TEST(GroupContextImageTest, ObserveMarksStickerAndAppendsFaceSummaries)
     const std::string dbPath = directory.path() + "/ctx.db";
     GroupContextStore store(dbPath);
     ImageAssetStore group(dbPath, directory.path() + "/g", "group_image_assets", "gimg_");
-    NoopApiChannel api;
-    GroupListService state(directory.path() + "/state.db", api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService state(directory.path() + "/state.db", joinedGroups);
     state.setFeatureEnabled(true);
     state.setMonitored(88, true);
     BotIdentity bot;
@@ -421,8 +411,8 @@ TEST(GroupContextMentionTest, ObserveDetectsAliasesAndLabelsEmptyMessages)
     TemporaryDirectory directory;
     const std::string dbPath = directory.path() + "/ctx.db";
     GroupContextStore store(dbPath);
-    NoopApiChannel api;
-    GroupListService state(directory.path() + "/state.db", api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService state(directory.path() + "/state.db", joinedGroups);
     state.setFeatureEnabled(true);
     state.setMonitored(88, true);
     BotIdentity bot;

@@ -65,6 +65,7 @@
 #include "Version/VersionInfo.h"
 #include "Protocol/OneBot/CapabilityBroker.h"
 #include "Protocol/OneBot/OneBotEventTranslator.h"
+#include "Protocol/OneBot/OneBotJoinedGroups.h"
 #include "Protocol/OneBot/OneBotMessageEncoder.h"
 #include "Protocol/OneBot/OneBotEventDecoder.h"
 #include "Protocol/OneBot/TypingIndicator.h"
@@ -799,8 +800,9 @@ int main(int argc, char **argv)
 	// 观察通道状态与群列表（唯一真值在数据库，见 GroupListService）：
 	// 总开关与监控群集都是运行时状态，面板改动即时生效、无需重启；
 	// 状态服务恒构造（群列表选择器在功能关闭时也要可用）
+	OneBotJoinedGroups joinedGroups(activeApiChannel);
 	std::unique_ptr<GroupListService> groupListService =
-		std::make_unique<GroupListService>(dbPath, activeApiChannel);
+		std::make_unique<GroupListService>(dbPath, joinedGroups);
 	// 各 Store 仅在功能启用时构造：关闭时不动用户数据库（不改状态、不写表）
 	std::unique_ptr<GroupContextStore> groupContextStore;
 	if (groupListService->featureEnabled())

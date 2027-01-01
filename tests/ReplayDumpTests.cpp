@@ -3,6 +3,8 @@
 // 离线回放的请求导出（tools/replay）：导出的必须就是真实装配拼出来的那一份。
 // 不调模型；固定题库里的每个场景都要导得出来。
 
+#include "FakeJoinedGroups.h"
+
 #include "../tools/replay/AtReplyDump.h"
 #include "../tools/replay/ReplayDump.h"
 
@@ -16,7 +18,6 @@
 #include "Memory/MemoryService.h"
 #include "Message/Message.h"
 #include "ModelApiCaller/Dock.hpp"
-#include "Network/OneBotApiChannel.h"
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupContextStore.h"
@@ -518,12 +519,6 @@ private:
     std::vector<ChatRequest> *captured;
 };
 
-class NoopApiChannel final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, json, std::chrono::milliseconds) override { return {}; }
-};
-
 InboundMessage groupLine(std::uint64_t user, const std::string &nickname, const std::string &text, std::int64_t at,
                          const std::string &id)
 {
@@ -592,8 +587,8 @@ TEST(AtReplyDumpTest, RequestIsWhatTheRealAtReplyAssemblyProduces)
     ToolRegistry tools;
     tools.registerTool(std::make_unique<RecallConversationTool>(memory));
     ChatService chat(dock, sessions, registry, tools, memory, liveChat, replay::kSceneManager, clock);
-    NoopApiChannel api;
-    GroupListService groupList(dbPath, api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService groupList(dbPath, joinedGroups);
     groupList.setFeatureEnabled(true);
     groupList.setMonitored(replay::kSceneGroup, true);
     GroupContextStore groupStore(dbPath);

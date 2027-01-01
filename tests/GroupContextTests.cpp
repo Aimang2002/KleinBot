@@ -1,11 +1,15 @@
 #include <gtest/gtest.h>
 
+#include "FakeJoinedGroups.h"
+
 #include "Perception/GroupContextStore.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupListService.h"
 #include "Port/InboundMessage.h"
 #include "Port/MessageSenderPort.h"
 #include "Port/OutboundMessage.h"
+
+#include "../Library/nlohmann/json.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -261,23 +265,13 @@ TEST(GroupContextStoreTest, RestartRebuildsWithFieldsAndSharesSalt)
 
 namespace
 {
-// 观察状态的最小假通道：仅满足构造，测试不触发任何协议调用
-class NoopApiChannel final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override
-    {
-        return {};
-    }
-};
-
 // 观察状态服务（总开关 + 监控群集入库）：默认让 8823 处于监控中
 std::unique_ptr<GroupListService> observingState(const std::string &dbPath,
                                                  bool enabled = true,
                                                  std::uint64_t groupId = 8823)
 {
-    static NoopApiChannel api;
-    auto state = std::make_unique<GroupListService>(dbPath, api);
+    static FakeJoinedGroups joinedGroups;
+    auto state = std::make_unique<GroupListService>(dbPath, joinedGroups);
     state->setFeatureEnabled(enabled);
     if (enabled && groupId != 0)
         state->setMonitored(groupId, true);

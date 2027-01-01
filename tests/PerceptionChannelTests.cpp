@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
-#include "Network/OneBotApiChannel.h"
+#include "FakeJoinedGroups.h"
+
 #include "Perception/GroupListService.h"
 #include "Perception/PerceptionChannel.h"
 
@@ -61,21 +62,11 @@ InboundMessage privateMessage(std::uint64_t user, const std::string &text)
     return message;
 }
 
-// 观察状态的最小假通道：仅满足构造，测试不触发协议调用
-class NoopApiChannel final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override
-    {
-        return {};
-    }
-};
-
 // 观察状态服务（数据库真值）：默认开启总开关并监控 8823
 std::unique_ptr<GroupListService> observingState(const std::string &dbPath, bool enabled = true)
 {
-    static NoopApiChannel api;
-    auto state = std::make_unique<GroupListService>(dbPath, api);
+    static FakeJoinedGroups joinedGroups;
+    auto state = std::make_unique<GroupListService>(dbPath, joinedGroups);
     state->setFeatureEnabled(enabled);
     if (enabled)
         state->setMonitored(8823, true);

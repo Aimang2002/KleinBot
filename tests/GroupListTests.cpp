@@ -1,9 +1,14 @@
 #include <gtest/gtest.h>
 
+#include "FakeJoinedGroups.h"
+
 #include "Network/OneBotApiChannel.h"
 #include "Perception/GroupListService.h"
+#include "Protocol/OneBot/OneBotJoinedGroups.h"
 
+#include <chrono>
 #include <filesystem>
+#include <optional>
 #include <sqlite3.h>
 #include <string>
 #include <utility>
@@ -35,27 +40,9 @@ private:
     std::string directory;
 };
 
-class FakeApiChannel final : public OneBotApiChannel
+std::vector<JoinedGroup> twoGroups()
 {
-public:
-    OneBotApiResult call(const std::string &action, nlohmann::json params,
-                         std::chrono::milliseconds) override
-    {
-        (void)params;
-        actions.push_back(action);
-        return result;
-    }
-
-    std::vector<std::string> actions;
-    OneBotApiResult result;
-};
-
-nlohmann::json twoGroups()
-{
-    return nlohmann::json::array({
-        {{"group_id", 8823}, {"group_name", "原神交流群"}, {"member_count", 420}},
-        {{"group_id", 9001}, {"group_name", "闲聊群"}, {"member_count", 88}},
-    });
+    return {{8823, "原神交流群", 420}, {9001, "闲聊群", 88}};
 }
 
 const GroupListEntry *findEntry(const std::vector<GroupListEntry> &entries, std::uint64_t groupId)
@@ -143,27 +130,25 @@ TEST(GroupListServiceTest, FetchMergesMonitoredAndPersistsAcrossRestart)
 {
     TemporaryDirectory temporaryDirectory;
     const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    FakeApiChannel api;
-    api.result.retcode = 0;
-    api.result.data = twoGroups();
+    FakeJoinedGroups joined;
+    joined.list = twoGroups();
 
     {
-        GroupListService service(dbPath, api);
+        GroupListService service(dbPath, joined);
         ASSERT_TRUE(service.isOpen());
         EXPECT_TRUE(service.snapshot().empty()) << "首次启动：磁盘无缓存";
 
-        // 首次 poll：OneBot 未就绪（networkError）→ 冷却保留，不发第二次
-        api.result.networkError = true;
+        // 首次 poll：没拿到（协议端未就绪）→ 冷却保留，不发第二次
+        joined.list = std::nullopt;
         service.poll(1000);
         service.poll(1030); // 30s 后：仍在 60s 冷却内，不发第二次
-        EXPECT_EQ(api.actions.size(), 1U);
-        EXPECT_EQ(api.actions[0], "get_group_list");
+        EXPECT_EQ(joined.fetches, 1U);
 
         // 监控其一（状态入库），冷却过后再拉取
         EXPECT_TRUE(service.setMonitored(8823, true));
-        api.result.networkError = false;
+        joined.list = twoGroups();
         service.poll(1000 + 61);
-        EXPECT_EQ(api.actions.size(), 2U);
+        EXPECT_EQ(joined.fetches, 2U);
 
         auto entries = service.snapshot();
         ASSERT_EQ(entries.size(), 2U);
@@ -172,21 +157,20 @@ TEST(GroupListServiceTest, FetchMergesMonitoredAndPersistsAcrossRestart)
         EXPECT_TRUE(monitored->monitored);
         EXPECT_EQ(monitored->name, "原神交流群");
         EXPECT_EQ(monitored->memberCount, 420);
-        EXPECT_NE(monitored->avatarUrl.find("p.qlogo.cn/gh/8823"), std::string::npos);
+        EXPECT_EQ(monitored->avatarUrl, "https://avatar.test/8823");
         const GroupListEntry *unmonitored = findEntry(entries, 9001);
         ASSERT_NE(unmonitored, nullptr);
         EXPECT_FALSE(unmonitored->monitored);
 
         // 就绪后降频：短时间内不再拉取
         service.poll(2000);
-        EXPECT_EQ(api.actions.size(), 2U);
+        EXPECT_EQ(joined.fetches, 2U);
     }
 
     // 重启：镜像与监控集都从磁盘重建（OneBot 未连上也有数据）
     {
-        FakeApiChannel offlineApi;
-        offlineApi.result.networkError = true;
-        GroupListService service(dbPath, offlineApi);
+        FakeJoinedGroups offline;
+        GroupListService service(dbPath, offline);
         auto entries = service.snapshot();
         ASSERT_EQ(entries.size(), 2U);
         const GroupListEntry *monitored = findEntry(entries, 8823);
@@ -203,10 +187,9 @@ TEST(GroupListServiceTest, MonitorToggleIsDatabaseBackedAndImmediate)
 {
     TemporaryDirectory temporaryDirectory;
     const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    FakeApiChannel api;
-    api.result.retcode = 0;
-    api.result.data = twoGroups();
-    GroupListService service(dbPath, api);
+    FakeJoinedGroups joined;
+    joined.list = twoGroups();
+    GroupListService service(dbPath, joined);
     service.poll(1000);
 
     EXPECT_TRUE(service.setMonitored(9001, true));
@@ -241,21 +224,17 @@ TEST(GroupListServiceTest, RefreshPreservesMonitoredState)
 {
     TemporaryDirectory temporaryDirectory;
     const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    FakeApiChannel api;
-    api.result.retcode = 0;
-    api.result.data = twoGroups();
-    GroupListService service(dbPath, api);
+    FakeJoinedGroups joined;
+    joined.list = twoGroups();
+    GroupListService service(dbPath, joined);
     service.poll(1000);
     service.setMonitored(8823, true);
     service.setMonitored(7777, true); // 机器人不在该群
 
     // 模拟换机器人后重拉：只剩 8823 与另一个新群
-    api.result.data = nlohmann::json::array({
-        {{"group_id", 8823}, {"group_name", "改名的群"}, {"member_count", 500}},
-        {{"group_id", 5555}, {"group_name", "新群"}, {"member_count", 30}},
-    });
+    joined.list = {{8823, "改名的群", 500}, {5555, "新群", 30}};
     {
-        GroupListService reloaded(dbPath, api);
+        GroupListService reloaded(dbPath, joined);
         reloaded.poll(2000);
         auto entries = reloaded.snapshot();
         const GroupListEntry *kept = findEntry(entries, 8823);
@@ -272,11 +251,10 @@ TEST(GroupListServiceTest, ManualGroupSurvivesRefreshAndRestart)
 {
     TemporaryDirectory temporaryDirectory;
     const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    FakeApiChannel api;
-    api.result.retcode = 0;
-    api.result.data = twoGroups();
+    FakeJoinedGroups joined;
+    joined.list = twoGroups();
     {
-        GroupListService service(dbPath, api);
+        GroupListService service(dbPath, joined);
         EXPECT_TRUE(service.setMonitored(7777, true));
         EXPECT_NE(findEntry(service.snapshot(), 7777), nullptr) << "面板马上看得到";
         service.poll(1000);
@@ -285,11 +263,11 @@ TEST(GroupListServiceTest, ManualGroupSurvivesRefreshAndRestart)
         EXPECT_EQ(monitoredOf(readMonitoredFlags(dbPath), 7777), 1);
     }
     {
-        GroupListService restarted(dbPath, api);
+        GroupListService restarted(dbPath, joined);
         EXPECT_TRUE(restarted.isMonitored(7777));
         EXPECT_TRUE(restarted.setMonitored(7777, false));
     }
-    GroupListService restarted(dbPath, api);
+    GroupListService restarted(dbPath, joined);
     EXPECT_FALSE(restarted.isMonitored(7777));
 }
 
@@ -308,15 +286,15 @@ TEST(GroupListServiceTest, MonitoredStateMovesBetweenOldAndNewPrograms)
                                    " refreshed_ts INTEGER NOT NULL DEFAULT 0);"
                                    "INSERT INTO group_cache (group_id, name, monitored) VALUES"
                                    " (8823, '原神交流群', 1), (9001, '闲聊群', 0), (7777, '', 1);"));
-    FakeApiChannel api;
+    FakeJoinedGroups joined;
     {
-        GroupListService service(dbPath, api);
+        GroupListService service(dbPath, joined);
         EXPECT_EQ(service.monitoredGroups(), (std::vector<std::uint64_t>{7777, 8823}));
     }
     ASSERT_TRUE(executeSql(dbPath, "UPDATE group_cache SET monitored=0 WHERE group_id=8823;"
                                    "UPDATE group_cache SET monitored=1 WHERE group_id=9001;"
                                    "DELETE FROM group_cache WHERE group_id=7777;"));
-    GroupListService service(dbPath, api);
+    GroupListService service(dbPath, joined);
     EXPECT_EQ(service.monitoredGroups(), (std::vector<std::uint64_t>{7777, 9001}));
     EXPECT_NE(findEntry(service.snapshot(), 7777), nullptr) << "面板上还看得到";
 }
@@ -326,10 +304,9 @@ TEST(GroupListServiceTest, FailedWriteLeavesDatabaseAndMemoryUnchanged)
 {
     TemporaryDirectory temporaryDirectory;
     const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    FakeApiChannel api;
-    api.result.retcode = 0;
-    api.result.data = twoGroups();
-    GroupListService service(dbPath, api);
+    FakeJoinedGroups joined;
+    joined.list = twoGroups();
+    GroupListService service(dbPath, joined);
     EXPECT_TRUE(service.setMonitored(8823, true));
 
     // 让 9001 这一行写不进去
@@ -357,29 +334,169 @@ TEST(GroupListServiceTest, FeatureSwitchPersistedAsBoolean)
 {
     TemporaryDirectory temporaryDirectory;
     const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
-    FakeApiChannel api;
+    FakeJoinedGroups joined;
     {
-        GroupListService service(dbPath, api);
+        GroupListService service(dbPath, joined);
         EXPECT_FALSE(service.featureEnabled()) << "默认关闭（无历史状态）";
         EXPECT_TRUE(service.setFeatureEnabled(true));
         EXPECT_TRUE(service.featureEnabled());
     }
     {
-        GroupListService service(dbPath, api);
+        GroupListService service(dbPath, joined);
         EXPECT_TRUE(service.featureEnabled()) << "重启后开关状态从库恢复";
         EXPECT_EQ(readMeta(dbPath, "feature_enabled"), "1");
         EXPECT_TRUE(service.setFeatureEnabled(false));
         EXPECT_FALSE(service.featureEnabled());
     }
     {
-        GroupListService service(dbPath, api);
+        GroupListService service(dbPath, joined);
         EXPECT_FALSE(service.featureEnabled());
         EXPECT_EQ(readMeta(dbPath, "feature_enabled"), "0");
     }
 }
 
+// 没拿到与一个群都没有：缓存都不动，也都按失败的冷却重试
+TEST(GroupListServiceTest, FailedOrEmptyFetchLeavesTheCacheAlone)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    FakeJoinedGroups joined;
+    joined.list = twoGroups();
+    GroupListService(dbPath, joined).poll(1000);
+
+    for (const auto &nothing : {std::optional<std::vector<JoinedGroup>>{},
+                                std::optional<std::vector<JoinedGroup>>{std::vector<JoinedGroup>{}}})
+    {
+        SCOPED_TRACE(nothing ? "空列表" : "没拿到");
+        joined.list = nothing;
+        joined.fetches = 0;
+        GroupListService service(dbPath, joined);
+        service.poll(2000);
+        EXPECT_EQ(service.snapshot().size(), 2U);
+        EXPECT_EQ(readMonitoredFlags(dbPath).size(), 2U);
+        service.poll(2059);
+        EXPECT_EQ(joined.fetches, 1U);
+        service.poll(2060);
+        EXPECT_EQ(joined.fetches, 2U);
+    }
+}
+
+// 平台没报的群也有头像：手动加的，以及缓存里丢了、重启时补回来的
+TEST(GroupListServiceTest, GroupsThePlatformDidNotReportStillHaveAvatars)
+{
+    TemporaryDirectory temporaryDirectory;
+    const std::string dbPath = temporaryDirectory.path() + "/conversation.db";
+    FakeJoinedGroups joined;
+    {
+        GroupListService service(dbPath, joined);
+        ASSERT_TRUE(service.setMonitored(7777, true));
+        EXPECT_EQ(service.snapshot().at(0).avatarUrl, "https://avatar.test/7777");
+    }
+    ASSERT_TRUE(executeSql(dbPath, "DELETE FROM group_cache;"));
+    const GroupListService restarted(dbPath, joined);
+    ASSERT_EQ(restarted.snapshot().size(), 1U);
+    EXPECT_EQ(restarted.snapshot().at(0).avatarUrl, "https://avatar.test/7777");
+}
+
+// ---------- OneBot 一侧：get_group_list 的请求与响应 ----------
+
+namespace
+{
+class FakeApiChannel final : public OneBotApiChannel
+{
+public:
+    OneBotApiResult call(const std::string &action, nlohmann::json params,
+                         std::chrono::milliseconds timeout) override
+    {
+        actions.push_back(action);
+        lastParams = std::move(params);
+        lastTimeout = timeout;
+        return result;
+    }
+
+    std::vector<std::string> actions;
+    nlohmann::json lastParams;
+    std::chrono::milliseconds lastTimeout{0};
+    OneBotApiResult result;
+};
+} // namespace
+
+TEST(OneBotJoinedGroupsTest, AsksOnceAndReadsEachGroup)
+{
+    FakeApiChannel api;
+    api.result.data = nlohmann::json::array({
+        {{"group_id", 8823}, {"group_name", "原神交流群"}, {"member_count", 420}},
+        {{"group_name", "没有群号"}, {"member_count", 5}},
+        {{"group_id", 9001}},
+    });
+    const auto groups = OneBotJoinedGroups(api).fetch();
+
+    EXPECT_EQ(api.actions, std::vector<std::string>{"get_group_list"});
+    EXPECT_EQ(api.lastParams, nlohmann::json::object());
+    EXPECT_EQ(api.lastTimeout, std::chrono::seconds(5));
+    ASSERT_TRUE(groups.has_value());
+    ASSERT_EQ(groups->size(), 2U);
+    EXPECT_EQ(groups->at(0).groupId, 8823U);
+    EXPECT_EQ(groups->at(0).name, "原神交流群");
+    EXPECT_EQ(groups->at(0).memberCount, 420);
+    EXPECT_EQ(groups->at(1).groupId, 9001U);
+    EXPECT_TRUE(groups->at(1).name.empty());
+    EXPECT_EQ(groups->at(1).memberCount, 0);
+}
+
+// 没拿到与一个群都没有要分得开
+TEST(OneBotJoinedGroupsTest, FailureIsNotAnEmptyList)
+{
+    const nlohmann::json oneGroup = nlohmann::json::array({{{"group_id", 8823}}});
+    FakeApiChannel api;
+    OneBotJoinedGroups groups(api);
+
+    api.result.data = oneGroup;
+    api.result.networkError = true;
+    EXPECT_FALSE(groups.fetch().has_value()) << "网络错误";
+    api.result.networkError = false;
+    api.result.retcode = 1404;
+    EXPECT_FALSE(groups.fetch().has_value()) << "协议端拒绝";
+    api.result.retcode = 0;
+    for (const nlohmann::json &notAList : {nlohmann::json(nullptr), nlohmann::json{{"group_id", 8823}}})
+    {
+        api.result.data = notAList;
+        EXPECT_FALSE(groups.fetch().has_value()) << notAList.dump();
+    }
+
+    api.result.data = nlohmann::json::array();
+    const auto none = groups.fetch();
+    ASSERT_TRUE(none.has_value());
+    EXPECT_TRUE(none->empty());
+}
+
+TEST(OneBotJoinedGroupsTest, AvatarAddressIsBuiltFromTheGroupNumber)
+{
+    FakeApiChannel api;
+    EXPECT_EQ(OneBotJoinedGroups(api).avatarUrl(8823), "https://p.qlogo.cn/gh/8823/8823/100");
+    EXPECT_TRUE(api.actions.empty()) << "只拼地址，不联网";
+}
+
+// 一次至多收 2000 个群，按协议端给的顺序留前面的；认不出的不占名额
+TEST(OneBotJoinedGroupsTest, OversizedListKeepsTheFirstRecognizedGroups)
+{
+    TemporaryDirectory temporaryDirectory;
+    FakeApiChannel api;
+    api.result.data = nlohmann::json::array({{{"group_name", "没有群号"}}});
+    for (int id = 1; id <= 2001; ++id)
+        api.result.data.push_back({{"group_id", id}});
+    OneBotJoinedGroups joined(api);
+    GroupListService service(temporaryDirectory.path() + "/conversation.db", joined);
+    service.poll(1000);
+
+    const auto entries = service.snapshot();
+    EXPECT_EQ(entries.size(), 2000U);
+    EXPECT_NE(findEntry(entries, 2000), nullptr);
+    EXPECT_EQ(findEntry(entries, 2001), nullptr);
+}
+
 // Issue #21：一个群的字段是 null 或类型不符，不影响这个群的其余字段，更不影响别的群
-TEST(GroupListServiceTest, NullOrWrongTypedFieldsDoNotDropTheList)
+TEST(OneBotJoinedGroupsTest, NullOrWrongTypedFieldsDoNotDropTheList)
 {
     TemporaryDirectory temporaryDirectory;
     FakeApiChannel api;
@@ -391,7 +508,8 @@ TEST(GroupListServiceTest, NullOrWrongTypedFieldsDoNotDropTheList)
         {{"group_id", nullptr}},
         nullptr,
     });
-    GroupListService service(temporaryDirectory.path() + "/conversation.db", api);
+    OneBotJoinedGroups joined(api);
+    GroupListService service(temporaryDirectory.path() + "/conversation.db", joined);
     service.poll(1000);
 
     const auto entries = service.snapshot();

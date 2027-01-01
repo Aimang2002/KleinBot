@@ -314,6 +314,13 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 
 **HttpApiChannel**（HTTP 组合模式）：curl POST `${api_base_url}/${action}` 同步等响应体，无关联表（echo 仍随 body 发出便于对照）；总超时取调用方与 `requestTimeoutMs` 的较小者；curl 错误/非 2xx/响应解析失败/响应不是 JSON 对象均按 `networkError` 兑现；`status`、`echo` 为 null 或类型不符时按默认值（空、请求自己的 echo）。`retcode` 没写按 0，写了却不是数字算 `networkError`：默认值等于成功的字段，读不出时不能当成功。HTTP 投递的回执（`OneBotHttpTransport`）对 `status`、`retcode` 同理，读不出时回 `unknown`。v2.4.1 T1 已实现并测试，main 侧装配随 T2 消费者一起接线。
 
+**OneBotJoinedGroups**（`Protocol/OneBot`）是通道的一个使用者：实现端口 `src/Port/JoinedGroupsPort.h`，告诉群列表服务她在哪些群里。
+
+- `fetch()`：调一次 `get_group_list`。网络错误、`retcode` 非 0、`data` 不是数组都返回 nullopt；数组里认不出群号的跳过，群名、人数缺了或类型不符按空串、0。
+- `avatarUrl(群号)`：按 qlogo 的规则拼地址，不联网。
+
+多久拉一次、留多少个、怎么存，归 `Perception/GroupListService`（[卷22 §1](22-并发与线程模型.md#1-线程清单含数量上下界)、[卷23](23-观察通道与话题会话.md)）。
+
 ## 10. 行为边界
 
 | 边界 | 说明 |
@@ -357,5 +364,6 @@ v2.4.1 T1 落地的"问了要拿答案"地基。`OneBotApiChannel` 是纯虚接�
 | `src/Protocol/OneBot/OneBotEventDecoder.h/.cpp` | 事件 → InboundMessage；响应帧 → OneBotApiResult |
 | `src/Protocol/OneBot/OneBotEventTranslator.h/.cpp` | InboundMessage → 平台无关的 InboundEvent；编号的写法与解析（ADR-046，未接入运行路径） |
 | `src/Protocol/OneBot/OneBotMessageEncoder.h/.cpp` | OutboundDelivery → action |
+| `src/Protocol/OneBot/OneBotJoinedGroups.h/.cpp` | 她在哪些群里、群头像地址（§9） |
 | `src/Protocol/OneBot/CapabilityBroker.h/.cpp`、`TypingIndicator.h/.cpp` | 探测协议端支持什么、“正在输入”（[卷18 §7](18-支撑模块.md)） |
 | `src/Protocol/OneBot/OneBotMessageId.h` | `data.message_id` 数字/字符串双形态读取（WS 与 HTTP 回执共用） |

@@ -6,9 +6,9 @@
 #include "Action/ListRemindersAction.h"
 #include "Action/SetReminderAction.h"
 #include "Asset/ImageAssetStore.h"
+#include "FakeJoinedGroups.h"
 #include "GroupCardFixture.h"
 #include "MessageFixture.h"
-#include "Network/OneBotApiChannel.h"
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContextStore.h"
 #include "Perception/GroupListService.h"
@@ -538,12 +538,6 @@ GroupMessageRecord groupMessage(const std::string &text, std::int64_t at)
     return record;
 }
 
-class NoApi final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override { return result; }
-    OneBotApiResult result;
-};
 } // namespace
 
 // 不知道编号用到了哪里：接着写会撞上旧的行，按编号改写会改到别人的话。这次只存内存，过期的照样清
@@ -601,10 +595,10 @@ TEST(UnreadGroupTest, AnUnreadBaselineIsNotOverwritten)
 TEST(UnreadGroupTest, AnUnreadGroupListTouchesNothing)
 {
     TemporaryDatabase database;
-    NoApi api;
-    api.result.data = nlohmann::json::array({{{"group_id", 9001}, {"group_name", "闲聊群"}, {"member_count", 88}}});
+    FakeJoinedGroups joinedGroups;
+    joinedGroups.list = {{9001, "闲聊群", 88}};
     {
-        GroupListService service(database.path(), api);
+        GroupListService service(database.path(), joinedGroups);
         service.setFeatureEnabled(true);
         service.setMonitored(kSomeGroup, true);
         service.setMonitored(9001, true);
@@ -612,13 +606,13 @@ TEST(UnreadGroupTest, AnUnreadGroupListTouchesNothing)
     const Lines cached = runSql(database.path(), "SELECT group_id, monitored FROM group_cache ORDER BY 1;");
     {
         const Unreadable broken(database.path(), "perception_meta", "value");
-        GroupListService service(database.path(), api);
+        GroupListService service(database.path(), joinedGroups);
         EXPECT_FALSE(service.isOpen());
         EXPECT_FALSE(service.setMonitored(kSomeGroup, false));
         service.poll(1000);
     }
     EXPECT_EQ(runSql(database.path(), "SELECT group_id, monitored FROM group_cache ORDER BY 1;"), cached);
-    GroupListService recovered(database.path(), api);
+    GroupListService recovered(database.path(), joinedGroups);
     EXPECT_TRUE(recovered.featureEnabled());
     EXPECT_EQ(recovered.monitoredCount(), 2U);
 }
@@ -670,8 +664,8 @@ TEST(WriteFailureTest, EveryStoreReportsAWriteThatFailed)
     ModelUsageStore usage(path);
     ImageAssetStore images(path, database.images());
     GroupContextStore groups(path);
-    NoApi api;
-    GroupListService groupList(path, api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService groupList(path, joinedGroups);
     conversations.append(kUser, "user", "一句", 1);
     conversations.savePersona(kUser, "人格");
     const std::int64_t stored = backlog.store("memory", kUser, "系统", "用户", "{}");

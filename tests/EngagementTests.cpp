@@ -12,7 +12,6 @@
 #include "Perception/EngagementService.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupListService.h"
-#include "Network/OneBotApiChannel.h"
 #include "Port/OutboundDelivery.h"
 #include "Action/PersonCardAction.h"
 #include "Action/WebToolGuidance.h"
@@ -42,6 +41,7 @@
 
 #include <sqlite3.h>
 
+#include "FakeJoinedGroups.h"
 #include "GroupCardFixture.h"
 #include "LegacyKnowledgeSeed.h"
 
@@ -1870,15 +1870,6 @@ TEST(EngagementToolTest, WebSearchOfferedAndNoteAppendedWhenRegistered)
 
 namespace
 {
-class NoopEngageApiChannel final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override
-    {
-        return {};
-    }
-};
-
 InboundMessage inboundChat(std::uint64_t group, std::uint64_t user, const std::string &text,
                            std::int64_t ts, bool atBot = false)
 {
@@ -1903,8 +1894,8 @@ TEST(EngagementIntegrationTest, ObserveFeedsEngagementAndNameMentionActivates)
     TemporaryDirectory temporaryDirectory;
     GroupContextStore store(temporaryDirectory.path() + "/conversation.db");
     FakeSender sender;
-    NoopEngageApiChannel api;
-    GroupListService state(temporaryDirectory.path() + "/state.db", api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService state(temporaryDirectory.path() + "/state.db", joinedGroups);
     state.setFeatureEnabled(true);
     state.setMonitored(8823, true);
 
@@ -1953,8 +1944,8 @@ TEST(EngagementIntegrationTest, AtMentionHardActivatesSession)
     TemporaryDirectory temporaryDirectory;
     GroupContextStore store(temporaryDirectory.path() + "/conversation.db");
     FakeSender sender;
-    NoopEngageApiChannel api;
-    GroupListService state(temporaryDirectory.path() + "/state.db", api);
+    FakeJoinedGroups joinedGroups;
+    GroupListService state(temporaryDirectory.path() + "/state.db", joinedGroups);
     state.setFeatureEnabled(true);
     state.setMonitored(8823, true);
 

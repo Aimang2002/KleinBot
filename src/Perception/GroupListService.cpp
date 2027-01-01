@@ -2,14 +2,15 @@
 #include "../Log/Log.h"
 #include "../Persistence/SchemaUpgrade.h"
 #include "../Persistence/SqliteStatement.h"
-#include "../utils/JsonRead.h"
 
 #include <algorithm>
+#include <optional>
 #include <sqlite3.h>
+#include <utility>
 
 namespace
 {
-// 刷新冷却：探测失败/OneBot 未就绪时的静默重试间隔（同 CapabilityBroker 模式）；
+// 刷新冷却：没拿到列表（协议端没连上等）时的静默重试间隔；
 // 已就绪后降频为日级刷新（换机器人/群变动最终一致）
 constexpr std::int64_t kRetryCooldownSeconds = 60;
 constexpr std::int64_t kRefreshIntervalSeconds = 24 * 60 * 60;
@@ -46,8 +47,9 @@ void dropAffinity(sqlite3 *db)
 }
 }
 
-GroupListService::GroupListService(const std::string &dbPath, OneBotApiChannel &api)
-    : db(openStore(dbPath, "group_list", {createTables, dropAffinity}, "观察通道与面板群列表不可用")), api(api)
+GroupListService::GroupListService(const std::string &dbPath, JoinedGroupsPort &joinedGroups)
+    : db(openStore(dbPath, "group_list", {createTables, dropAffinity}, "观察通道与面板群列表不可用")),
+      joinedGroups(joinedGroups)
 {
     if (db == nullptr)
         return;
@@ -142,7 +144,7 @@ void GroupListService::rebuildMirrorFromDisk()
             continue;
         GroupListEntry entry;
         entry.groupId = groupId;
-        entry.avatarUrl = avatarUrlFor(groupId);
+        entry.avatarUrl = joinedGroups.avatarUrl(groupId);
         entry.monitored = true;
         mirror_.push_back(std::move(entry));
     }
@@ -193,7 +195,7 @@ bool GroupListService::setMonitored(std::uint64_t groupId, bool monitored)
         if (listed != mirror_.end())
             entry = *listed;
         entry.groupId = groupId;
-        entry.avatarUrl = avatarUrlFor(groupId);
+        entry.avatarUrl = joinedGroups.avatarUrl(groupId);
         entry.monitored = monitored;
 
         const std::string id = std::to_string(groupId);
@@ -246,14 +248,6 @@ void GroupListService::writeCacheRow(const GroupListEntry &entry)
     row.run();
 }
 
-std::string GroupListService::avatarUrlFor(std::uint64_t groupId)
-{
-    // qlogo 群头像规则 URL（各实现端 get_group_list 不返回头像，构造是通行做法）。
-    // 用 /100 而非 /640：面板展示尺寸只有 20~28px，640 原图约 9KB、100 约 1.6KB
-    return "https://p.qlogo.cn/gh/" + std::to_string(groupId) + "/" +
-           std::to_string(groupId) + "/100";
-}
-
 void GroupListService::poll(std::int64_t now)
 {
     {
@@ -263,25 +257,22 @@ void GroupListService::poll(std::int64_t now)
         nextAttemptTs_ = now + (ready_ ? kRefreshIntervalSeconds : kRetryCooldownSeconds);
     }
 
-    const OneBotApiResult result = api.call("get_group_list", nlohmann::json::object(),
-                                            std::chrono::seconds(5));
-    if (result.networkError || result.retcode != 0 || !result.data.is_array())
-        return; // OneBot 未就绪/不支持：保留旧缓存，冷却后重试
+    std::optional<std::vector<JoinedGroup>> joined = joinedGroups.fetch();
+    if (!joined)
+        return; // 没拿到：保留旧缓存，冷却后重试
+    if (joined->size() > kMaxGroups)
+        joined->resize(kMaxGroups);
 
     std::vector<GroupListEntry> fetched;
-    for (const auto &item : result.data)
+    for (JoinedGroup &group : *joined)
     {
         GroupListEntry entry;
-        entry.groupId = json_read::valueOr(item, "group_id", 0ULL);
-        if (entry.groupId == 0)
-            continue; // 没有群号或群号不是数字：认不出是哪个群
-        entry.name = json_read::valueOr(item, "group_name", "");
-        entry.memberCount = json_read::valueOr(item, "member_count", 0L);
-        entry.avatarUrl = avatarUrlFor(entry.groupId);
+        entry.groupId = group.groupId;
+        entry.name = std::move(group.name);
+        entry.memberCount = group.memberCount;
+        entry.avatarUrl = joinedGroups.avatarUrl(group.groupId);
         entry.refreshedTs = now;
         fetched.push_back(std::move(entry));
-        if (fetched.size() >= kMaxGroups)
-            break;
     }
     applyFetchedList(fetched, now);
 }

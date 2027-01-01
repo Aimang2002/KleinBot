@@ -12,10 +12,10 @@
 #include "ChatService/ChatService.h"
 #include "Command/CommandRegistry.h"
 #include "Memory/MemoryService.h"
+#include "FakeJoinedGroups.h"
 #include "Message/ConversationReach.h"
 #include "Message/Message.h"
 #include "ModelApiCaller/Dock.hpp"
-#include "Network/OneBotApiChannel.h"
 #include "Perception/GroupContextService.h"
 #include "Perception/GroupContextStore.h"
 #include "Perception/GroupListService.h"
@@ -262,15 +262,6 @@ struct SplitMessageFixture : PrivateMessageFixture
     }
 };
 
-class SilentApiChannel final : public OneBotApiChannel
-{
-public:
-    OneBotApiResult call(const std::string &, nlohmann::json, std::chrono::milliseconds) override
-    {
-        return {};
-    }
-};
-
 // 正在监控 groupAt 那个群的群缓冲
 struct ObservedGroup
 {
@@ -291,8 +282,8 @@ struct ObservedGroup
     }
 
     CoalesceTemporaryDirectory directory;
-    SilentApiChannel api;
-    GroupListService state{directory.path() + "/groups.db", api};
+    FakeJoinedGroups joinedGroups;
+    GroupListService state{directory.path() + "/groups.db", joinedGroups};
     GroupContextStore store{directory.path() + "/groups.db"};
     Live<BotIdentity> bot{BotIdentity{}};
     const DefaultPersona persona{"source/soul.md", bot};
