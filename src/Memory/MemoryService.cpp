@@ -807,6 +807,14 @@ void MemoryService::dropVoidBacklog()
         id = backlog->done(*id) ? voidBacklog.erase(id) : std::next(id);
 }
 
+bool MemoryService::idle()
+{
+    // 写库时一直持有 undoMutex，而 extracting 在写之前就清了：两把锁都要拿
+    std::lock_guard<std::mutex> undoing(undoMutex);
+    std::lock_guard<std::mutex> lock(queueMutex);
+    return pending.empty() && !extracting;
+}
+
 bool MemoryService::stillExtracting()
 {
     std::lock_guard<std::mutex> lock(queueMutex);

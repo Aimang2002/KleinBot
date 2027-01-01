@@ -202,24 +202,12 @@ struct UndoWorld
         const std::string sql = "SELECT id FROM memories WHERE memory_key='event." + std::to_string(number) + "';";
         return waitUntil([&] { return !runSql(dbPath, sql).empty(); });
     }
-    // 把剩下的都提取完，最后加一轮“收尾”确认前面的已经处理完；返回这期间发出的请求（不含收尾那次）
+    // 把剩下的都提取完；返回这期间发出的请求
     Lines promptsUntilIdle()
     {
         const std::size_t before = sentPrompts().size();
         extractEverythingNow();
-        // 每轮心跳取一批，等到两轮都没有新的
-        std::size_t seen = before;
-        auto quietSince = std::chrono::steady_clock::now();
-        EXPECT_TRUE(waitUntil([&]
-        {
-            const std::size_t now = sentPrompts().size();
-            if (now != seen)
-            {
-                seen = now;
-                quietSince = std::chrono::steady_clock::now();
-            }
-            return std::chrono::steady_clock::now() - quietSince > std::chrono::milliseconds(1300);
-        }));
+        EXPECT_TRUE(waitUntil([&] { return memory->idle(); })) << "到了上限时间还没提取完";
         const Lines all = sentPrompts();
         return Lines(all.begin() + static_cast<std::ptrdiff_t>(before), all.end());
     }

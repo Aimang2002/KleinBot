@@ -60,6 +60,9 @@ public:
     static constexpr const char *kBacklogKind = "memory";
     ~MemoryService();
 
+    // 测试观测：排着的、正在提取的都处理完了，结果也已经写进库。到点的学习积压不算在内
+    bool idle();
+
     MemoryService(const MemoryService &) = delete;
     MemoryService &operator=(const MemoryService &) = delete;
 
