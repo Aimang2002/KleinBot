@@ -869,6 +869,147 @@ EngagementService::ContextRecall EngagementService::runContextRecall(
     return result;
 }
 
+std::optional<TurnStart> EngagementService::takeTurn(TurnInProgress &progress)
+{
+    const std::uint64_t groupId = progress.groupId;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = sessions.find(groupId);
+    if (it == sessions.end() || !claimTurnLocked(it->second, progress))
+        return std::nullopt;
+    EngagementSession &session = it->second;
+    const std::int64_t now = clock();
+    // 排队期间消息量可能到了上限
+    if (session.messagesSeen >= kMaxSessionMessages)
+    {
+        endSessionLocked(session, now, "消息量达上限", true);
+        return std::nullopt;
+    }
+    // 触发句、情绪基调、摘要是忘掉之前记的，不能再用
+    if (session.contextMark != progress.contextMark)
+    {
+        session.contextMark = progress.contextMark;
+        session.moodLine.clear();
+        session.topicLine.clear();
+        session.digest.clear();
+    }
+
+    TurnStart start;
+    start.records = recordsOf(groupId);
+    if (start.records.empty())
+        return std::nullopt;
+    start.groupId = groupId;
+    start.reason = *progress.reason;
+    start.digest = session.digest;
+    start.compressedUpToSeq = session.compressedUpToSeq;
+    start.recallAvailable = session.recallUsed < kRecallBudget;
+    start.moodLine = session.moodLine;
+    start.topicLine = session.topicLine;
+    start.previousSpeechDecision = session.lastSpeechDecisionId;
+
+    affect::SituationCard &stats = start.stats;
+    stats.turnCount = session.turnCount;
+    stats.consecutivePasses = session.consecutivePasses;
+    stats.newMessagesSinceTurn = session.newMessagesSinceTurn;
+    stats.messagesSeen = session.messagesSeen;
+    stats.followUpTurnsUsed = session.followUpTurnsUsed;
+    stats.secondsSinceLastTurn = session.lastTurnTs > 0 ? now - session.lastTurnTs : -1;
+    stats.secondsSinceLastSpeech = session.lastSpeakTs > 0 ? now - session.lastSpeakTs : -1;
+    stats.lullTurnsThisHour = static_cast<int>(session.recentTurnTs.countAt(now));
+    stats.lullHourlyCap = static_cast<int>(kLullHourlyCap);
+    // 在场账本只记账（2026-11-21 起不做门）：数字交给判定器，要不要再主动开口由她定
+    const affect::PresenceView presence = presenceLocked(groupId).view(now);
+    stats.unpromptedInWindow = presence.unprompted;
+    stats.answersInWindow = presence.answers;
+    stats.othersMessagesInWindow = presence.othersMessages;
+    stats.otherSpeakersInWindow = presence.otherSpeakers;
+    return start;
+}
+
+std::optional<TurnEffects> EngagementService::settleTurn(TurnInProgress &progress, const EngagementTurn &turn)
+{
+    const std::uint64_t groupId = progress.groupId;
+    const TurnReason reason = *progress.reason;
+    const std::int64_t now = clock();
+    TurnEffects effects;
+    bool submitReopened = false; // 离场时还有人叫她，重新开的那一段要交出去
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        EngagementSession *const current = currentSessionLocked(progress);
+        if (current == nullptr)
+            return std::nullopt; // 模型调用期间会话已被结束或替换
+        EngagementSession &session = *current;
+        progress.settled = true;
+        session.lastTurnTs = now;
+        session.newMessagesSinceTurn = 0;
+        // 入场轮她决定不加入，可期间又有人叫：不收场，接着看那一句
+        const bool staysForCall = isEntry(reason) && session.wanted == TurnReason::Address;
+        effects.speak = turn.kind != EngagementTurn::Kind::Pass && !utils::trim(turn.text).empty();
+        if (effects.speak)
+            noteSpeechLocked(session, reason, now);
+
+        if (turn.kind == EngagementTurn::Kind::Leave)
+        {
+            LOG_INFO("会话离场：群 " + std::to_string(groupId) + "（理由 " + log_text::charCount(turn.reason) +
+                     (turn.stepBack ? "，暂时退开" : "") + "）");
+            // 与 @ 回复路径的 leave_topic 工具同一实现（ADR-024）
+            if (turn.stepBack || !staysForCall)
+                submitReopened =
+                    leaveLocked(groupId, now, turn.stepBack, turn.reason.empty() ? "模型离场" : turn.reason);
+        }
+        else if (effects.speak)
+        {
+            session.turnCount += 1;
+            session.consecutivePasses = 0;
+            session.lastActivityTs = now;
+            session.lastMessageAtSelf = false;
+            if (++session.turnsSinceMood >= kMoodUpdateEveryTurns)
+            {
+                session.turnsSinceMood = 0;
+                effects.moodSpeech = turn.text;
+            }
+            LOG_INFO("会话轮发言：群 " + std::to_string(groupId) + "（第 " + std::to_string(session.turnCount) +
+                     " 轮）");
+        }
+        else if (turn.kind == EngagementTurn::Kind::Pass && isEntry(reason) && !staysForCall)
+        {
+            // 入场轮沉默 = 她决定不加入，直接收场（2026-10-31：顺口提到也会开会话，沉默若不收场，
+            // 她会被后续轮次反复追问）
+            endSessionLocked(session, now,
+                             reason == TurnReason::ColdEntry ? "冷启动自决：暂不介入" : "提名字自决：不接", false);
+        }
+        else
+        {
+            // 只计数，不收场（2026-11-21）：会话只因群内沉寂、消息量上限或她自己离场结束
+            session.consecutivePasses += 1;
+            if (turn.kind == EngagementTurn::Kind::Pass)
+                LOG_INFO("会话轮沉默：群 " + std::to_string(groupId) + "（连续 " +
+                         std::to_string(session.consecutivePasses) + " 拍）");
+        }
+    }
+    if (submitReopened)
+        submitQueuedTurn(groupId);
+    return effects;
+}
+
+void EngagementService::noteSpeechLocked(EngagementSession &session, TurnReason reason, std::int64_t now)
+{
+    // 在账本里算应答还是主动（ADR-024）：被点名、引用回复、提名字入场是有人叫她；追问窗口、lull、
+    // 冷启动都是她主动开口，占发言份额
+    const bool called = reason == TurnReason::Address || reason == TurnReason::NameEntry;
+    presenceLocked(session.groupId).noteSpeech(now, called ? affect::SpeechKind::Answer : affect::SpeechKind::Unprompted);
+    // 追问窗口从这一句起算，追问轮预算归零（只管“什么时候看一眼”，不让主动开口的份额变多）
+    session.lastSpeakTs = now;
+    session.followUpTurnsUsed = 0;
+}
+
+EngagementSession *EngagementService::currentSessionLocked(const TurnInProgress &progress)
+{
+    auto it = sessions.find(progress.groupId);
+    const bool current = it != sessions.end() && it->second.state == EngagementState::Active &&
+                         it->second.id == progress.sessionId;
+    return current ? &it->second : nullptr;
+}
+
 void EngagementService::runTurn(std::uint64_t groupId)
 {
     if (mainAgent == nullptr || store == nullptr)
@@ -896,64 +1037,19 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     // 先于一切材料取：取了之后被要求忘掉，这份材料就作废
     const ContinuousContext::Mark contextMark = continuity != nullptr ? continuity->contextOf(groupId).mark() : 0;
 
-    std::vector<GroupMessageRecord> records;
-    std::string digest;
-    std::int64_t compressedUpToSeq = 0;
-    bool recallAvailable = false;
-    std::string moodLine;
-    std::string topicLine; // 提名字入场轮：提到她的那句（激活时的触发句）
-    TurnReason reason = TurnReason::Lull;
-    std::string previousSpeechDecision; // 当场察觉：她上一句话的决策 id（锁内快照）
-    affect::SituationCard card; // 会话统计在锁内快照，只有非基线策略才用
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it = sessions.find(groupId);
-        if (it == sessions.end() || !claimTurnLocked(it->second, progress))
-            return false;
-        EngagementSession &session = it->second;
-        reason = *progress.reason;
-
-        // 锁内快照触发语境与硬后盖（模型调用在锁外，可能耗时数秒）
-        if (session.messagesSeen >= kMaxSessionMessages)
-        {
-            endSessionLocked(session, clock(), "消息量达上限", true);
-            return false;
-        }
-        const std::int64_t snapshotNow = clock();
-        card.turnCount = session.turnCount;
-        card.consecutivePasses = session.consecutivePasses;
-        card.newMessagesSinceTurn = session.newMessagesSinceTurn;
-        card.messagesSeen = session.messagesSeen;
-        card.followUpTurnsUsed = session.followUpTurnsUsed;
-        {
-            // 在场账本只记账（2026-11-21 起不做门）：数字交给判定器，要不要再主动开口由她定
-            const affect::PresenceView presence = presenceLocked(groupId).view(snapshotNow);
-            card.unpromptedInWindow = presence.unprompted;
-            card.answersInWindow = presence.answers;
-            card.othersMessagesInWindow = presence.othersMessages;
-            card.otherSpeakersInWindow = presence.otherSpeakers;
-        }
-        card.secondsSinceLastTurn = session.lastTurnTs > 0 ? snapshotNow - session.lastTurnTs : -1;
-        card.secondsSinceLastSpeech =
-            session.lastSpeakTs > 0 ? snapshotNow - session.lastSpeakTs : -1;
-        card.lullTurnsThisHour = static_cast<int>(session.recentTurnTs.countAt(snapshotNow));
-        if (session.contextMark != contextMark)
-        {
-            session.contextMark = contextMark;
-            session.moodLine.clear();
-            session.topicLine.clear();
-            session.digest.clear();
-        }
-        previousSpeechDecision = session.lastSpeechDecisionId;
-        digest = session.digest;
-        compressedUpToSeq = session.compressedUpToSeq;
-        recallAvailable = session.recallUsed < kRecallBudget;
-        moodLine = session.moodLine;
-        topicLine = session.topicLine;
-        records = recordsOf(groupId);
-        if (records.empty())
-            return false;
-    }
+    progress.contextMark = contextMark;
+    const std::optional<TurnStart> start = takeTurn(progress);
+    if (!start)
+        return false;
+    const TurnReason reason = start->reason;
+    const std::vector<GroupMessageRecord> &records = start->records;
+    const std::string &digest = start->digest;
+    const std::int64_t compressedUpToSeq = start->compressedUpToSeq;
+    const bool recallAvailable = start->recallAvailable;
+    const std::string &moodLine = start->moodLine;
+    const std::string &topicLine = start->topicLine;
+    const std::string &previousSpeechDecision = start->previousSpeechDecision;
+    affect::SituationCard card = start->stats;
 
     // 材料装配（可能调 worker 压缩，在锁外）
     PreparedContext context = continuous
@@ -1120,7 +1216,6 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         card.groupId = groupId;
         card.recentSummary = context.digest;
         card.moodLine = moodLine;
-        card.lullHourlyCap = static_cast<int>(kLullHourlyCap);
         if (const std::optional<affect::HourlyUse> use = activePolicy->hourlyUse(groupId))
         {
             card.judgeCallsThisHour = use->used;
@@ -1372,98 +1467,13 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
                 LOG_INFO("结构核对偏差：" + checkDeviation + "：群 " + std::to_string(groupId));
         }
     }
-    const std::int64_t now = clock();
-    bool moodDue = false;
-    std::string latestSpeech;
-    // 发言延后到锁外、且在执行记录落库之后再投递（R0.2）：回执可能很快回来，
-    // 行必须先存在；锁内只改会话状态
-    bool deliverPending = false;
-    bool submitReopened = false; // 离场时还有人叫她，重新开的那一段要交出去
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it = sessions.find(groupId);
-        if (it == sessions.end() || it->second.state != EngagementState::Active ||
-            it->second.id != progress.sessionId)
-            return false; // 模型调用期间会话已被结束或替换
-        EngagementSession &session = it->second;
-        progress.settled = true;
-        // 入场轮她决定不加入，可期间又有人叫：不收场，接着看那一句
-        const bool staysForCall = isEntry(reason) && session.wanted == TurnReason::Address;
-        session.lastTurnTs = now;
-        session.newMessagesSinceTurn = 0;
-        // 这一轮她若开口，在账本里算应答还是主动（ADR-024）：被点名/引用回复、提名字入场
-        // 是有人叫她；追问窗口、lull、冷启动都是她主动开口，占发言份额
-        const affect::SpeechKind speechKind =
-            (reason == TurnReason::Address || reason == TurnReason::NameEntry) ? affect::SpeechKind::Answer
-                                                                  : affect::SpeechKind::Unprompted;
-
-        switch (turn.kind)
-        {
-        case EngagementTurn::Kind::Speak:
-        {
-            if (utils::trim(turn.text).empty())
-            {
-                // group_say 带了空文本：按沉默处理（只计数，不收场）
-                session.consecutivePasses += 1;
-                break;
-            }
-            deliverPending = true;
-            session.turnCount += 1;
-            session.consecutivePasses = 0;
-            session.lastActivityTs = now;
-            session.lastMessageAtSelf = false;
-            presenceLocked(groupId).noteSpeech(now, speechKind);
-            // 追问窗口：从这一句起算，追问轮预算归零（只管“什么时候看一眼”；
-            // 她能不能再主动开口由账本的份额决定，不因这里归零而变多）
-            session.lastSpeakTs = now;
-            session.followUpTurnsUsed = 0;
-            if (++session.turnsSinceMood >= kMoodUpdateEveryTurns)
-            {
-                session.turnsSinceMood = 0;
-                moodDue = true;
-                latestSpeech = turn.text;
-            }
-            LOG_INFO("会话轮发言：群 " + std::to_string(groupId) + "（第 " +
-                     std::to_string(session.turnCount) + " 轮）");
-            break;
-        }
-        case EngagementTurn::Kind::Leave:
-            LOG_INFO("会话离场：群 " + std::to_string(groupId) + "（理由 " +
-                     log_text::charCount(turn.reason) + (turn.stepBack ? "，暂时退开" : "") + "）");
-            if (!utils::trim(turn.text).empty())
-            {
-                deliverPending = true;
-                session.lastSpeakTs = now; // 会话随即结束，仅保持"她最近开口"语义一致
-                session.followUpTurnsUsed = 0;
-                presenceLocked(groupId).noteSpeech(now, speechKind);
-            }
-            // 与 @ 回复路径的 leave_topic 工具同一实现（ADR-024）
-            if (turn.stepBack || !staysForCall)
-                submitReopened = leaveLocked(groupId, now, turn.stepBack,
-                                             turn.reason.empty() ? "模型离场" : turn.reason);
-            break;
-        case EngagementTurn::Kind::Pass:
-        default:
-            if (isEntry(reason) && !staysForCall)
-            {
-                // 入场轮沉默 = 她决定不加入，直接收场（不是 pass 计数）：冷启动是没人叫她，
-                // 提名字是她读完现场判断"不是在叫我/不想接"（2026-10-31，判定器去掉后
-                // 顺口提到也会开会话，沉默若不收场她会被后续轮次反复追问）
-                endSessionLocked(session, now,
-                                 reason == TurnReason::ColdEntry ? "冷启动自决：暂不介入"
-                                                             : "提名字自决：不接",
-                                 false);
-                break;
-            }
-            // 连续沉默不再强制收场（2026-11-21）：会话只因群内沉寂、消息量上限或她自己离场结束
-            session.consecutivePasses += 1;
-            LOG_INFO("会话轮沉默：群 " + std::to_string(groupId) + "（连续 " +
-                     std::to_string(session.consecutivePasses) + " 拍）");
-            break;
-        }
-    }
-    if (submitReopened)
-        submitQueuedTurn(groupId);
+    const std::optional<TurnEffects> effects = settleTurn(progress, turn);
+    if (!effects)
+        return false;
+    // 发言在锁外、执行记录落库之后再投递（R0.2）：回执可能很快回来，行必须先存在
+    const bool deliverPending = effects->speak;
+    const std::string &latestSpeech = effects->moodSpeech;
+    const bool moodDue = !latestSpeech.empty();
 
     // M1 影子记录：会话锁外写 SQLite，避免阻塞其它群的 pump/onGroupMessage。
     // 基线：只记录实际发生的动作（事后）；策略决策时记录它的计划。都不改变动作；

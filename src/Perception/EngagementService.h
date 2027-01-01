@@ -62,6 +62,7 @@
 #include "../utils/RecentTimes.h"
 #include "GroupContextStore.h"
 #include "GroupContinuity.h"
+#include "GroupTurn.h"
 #include "../../Library/nlohmann/json_fwd.hpp"
 #include "../Port/ChatRequest.h"
 #include "../Port/ChatResponse.h"
@@ -93,16 +94,6 @@ enum class EngagementState
 {
     Active, // 存活：接受消息喂食、可触发轮次
     Ended,  // 结束：保留 2h 供续接判断，之后清扫
-};
-
-// 一轮为什么开始。越靠后越要紧：同时有几个原因时取最后面的，有人叫她排最前
-enum class TurnReason
-{
-    Lull,           // 攒够了新消息、静下来了
-    FollowUpWindow, // 她开口后有人接话
-    NameEntry,      // 提名字开的会话，第一轮
-    ColdEntry,      // 群里忽然热闹开的会话，第一轮
-    Address,        // 会话里有人叫她的名字或回复了她
 };
 
 struct EngagementSession
@@ -298,6 +289,7 @@ private:
         const std::uint64_t groupId;
         std::uint64_t sessionId = 0;
         std::optional<TurnReason> reason; // 空 = 还没领到
+        ContinuousContext::Mark contextMark = 0; // 读材料之前的忘记标记
         bool settled = false;             // 走到了写回会话那一步；没走到就是没成
     };
 
@@ -308,6 +300,14 @@ private:
     // 这一轮开始：领走原因。没有要做的返回假。材料作废重来时再调一次，把这期间新来的原因并进去
     static bool claimTurnLocked(EngagementSession &session, TurnInProgress &turn);
     void finishTurn(const TurnInProgress &turn);
+    // 这一轮说的还是不是它：会话还开着、没换过。不是就返回空
+    EngagementSession *currentSessionLocked(const TurnInProgress &progress);
+    // 领走这一轮，取会话快照；没有要做的返回空
+    std::optional<TurnStart> takeTurn(TurnInProgress &progress);
+    // 把结果写回会话；会话已经不是那一段了返回空
+    std::optional<TurnEffects> settleTurn(TurnInProgress &progress, const EngagementTurn &turn);
+    // 她在这一轮里开口了：记进在场账本，重开追问窗口
+    void noteSpeechLocked(EngagementSession &session, TurnReason reason, std::int64_t now);
     // 跑一遍；返回真 = 读完材料之后被要求忘掉了，要从头来
     bool runTurnOnce(TurnInProgress &progress);
     // 因为有人提到她的名字开一段会话；返回要不要交出去
