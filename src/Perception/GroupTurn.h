@@ -206,6 +206,8 @@ class TurnSession
 public:
     virtual ~TurnSession() = default;
     virtual bool spendRecall() = 0; // 用掉一次召回；没有次数了返回假
+    virtual void noteSpeechDecision(const std::string &decisionId) = 0;
+    virtual void keepMood(const std::string &mood) = 0;
 };
 
 class GroupTurn
@@ -225,9 +227,10 @@ public:
     TurnPlan plan(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material) const;
     TurnOutcome ask(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
                     const TurnPlan &plan, TurnSession &session) const;
-    // 她的一条出站：先入群缓冲，再投递（会话轮唯一出站路径）。correlationId 是回执关联键（R0.2），两边
-    // 共用同一个：回执到达后执行记录推进 sent/failed/unknown、自消息补上真实 message_id
-    void emitOutbound(std::uint64_t groupId, const OutboundMessage &message, const std::string &correlationId) const;
+    // 先落执行记录，再投递，最后更新情绪
+    void carryOut(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                  const TurnPlan &plan, const TurnOutcome &outcome, const TurnEffects &effects,
+                  TurnSession &session) const;
 
 private:
     struct ContextRecall
@@ -266,6 +269,14 @@ private:
                      const std::vector<ChatMessage> &history,
                      const std::function<ToolLoopResult(std::vector<ChatMessage> &)> &say,
                      TurnOutcome &outcome) const;
+    // 决定与执行的记录；返回执行 id，没开记录时为空
+    std::string record(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                       const TurnPlan &plan, const TurnOutcome &outcome, bool speak, TurnSession &session) const;
+    void speak(std::uint64_t groupId, const EngagementTurn &turn, const std::string &correlationId) const;
+    void updateMood(std::uint64_t groupId, const std::string &speech, TurnSession &session) const;
+    // 她的一条出站：先入群缓冲，再投递（会话轮唯一出站路径）。correlationId 是回执关联键（R0.2），两边
+    // 共用同一个：回执到达后执行记录推进 sent/failed/unknown、自消息补上真实 message_id
+    void emitOutbound(std::uint64_t groupId, const OutboundMessage &message, const std::string &correlationId) const;
 
     const GroupTurnParts &parts;
 };

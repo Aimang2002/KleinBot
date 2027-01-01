@@ -1,39 +1,14 @@
 #include "EngagementService.h"
-#include "../Affect/BaselinePolicy.h"
-#include "../Affect/DecisionRecord.h"
-#include "../Affect/DecisionRecorder.h"
-#include "../Affect/FactsCard.h"
-#include "../Affect/InTheMoment.h"
-#include "../Affect/DecisionPolicy.h"
-#include "../Affect/KnowledgeRecall.h"
-#include "../Affect/PlanTask.h"
-#include "../Affect/ReplyCheck.h"
-#include "../Affect/SituationCard.h"
-#include "EngagementTurn.h"
-#include "../Application/ReplyConstraints.h"
-#include "../Application/ToolGuidance.h"
-#include "../Application/ToolLoop.h"
-#include "../Application/ToolPolicyFilter.h"
-#include "GroupLineFormat.h"
-#include "GroupTurnMaterial.h"
-#include "../Port/ToolNames.h"
-#include "../utils/LocalDate.h"
 #include "../Log/Log.h"
 #include "../Log/LogText.h"
-#include "../Memory/TextRecall.h"
-#include "../Tool/ToolArgumentParser.h"
-#include "../Tool/ToolContext.h"
-#include "../Memory/GroupCard.h"
-#include "../Memory/PersonCard.h"
 #include "../Tool/ToolRegistry.h"
-#include "../utils/TextSplit.h"
+#include "../utils/LocalDate.h"
 #include "../utils/TextTokenize.h"
-#include "../utils/UniqueId.h"
 #include "../utils/Utils.hpp"
-#include "../Port/RecallTrace.h"
 
 #include <algorithm>
 #include <ctime>
+#include <utility>
 
 namespace
 {
@@ -712,6 +687,24 @@ bool EngagementService::TurnInProgress::spendRecall()
     return true;
 }
 
+void EngagementService::TurnInProgress::noteSpeechDecision(const std::string &decisionId)
+{
+    // 离场时说的最后一句也算，所以不看会话是不是还开着
+    std::lock_guard<std::mutex> lock(service.mutex);
+    auto it = service.sessions.find(groupId);
+    if (it != service.sessions.end() && it->second.id == sessionId)
+        it->second.lastSpeechDecisionId = decisionId;
+}
+
+void EngagementService::TurnInProgress::keepMood(const std::string &mood)
+{
+    std::lock_guard<std::mutex> lock(service.mutex);
+    EngagementSession *const session = service.currentSessionLocked(*this);
+    // 这期间被要求忘掉了：这一句是照着旧内容说的，不留
+    if (session != nullptr && service.contextMarkOf(groupId) == contextMark)
+        session->moodLine = mood;
+}
+
 void EngagementService::runTurn(std::uint64_t groupId)
 {
     if (parts.mainAgent == nullptr || parts.store == nullptr)
@@ -735,7 +728,7 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
         return false; // 会话已被结束/替换
     if (window.text.empty())
         return false;
-    std::optional<TurnMaterial> material = groupTurn.prepare(settings, *start, std::move(window));
+    const std::optional<TurnMaterial> material = groupTurn.prepare(settings, *start, std::move(window));
     if (!material)
         return true; // 读完材料之后被要求忘掉了：重新读一遍，从头来
 
@@ -743,118 +736,10 @@ bool EngagementService::runTurnOnce(TurnInProgress &progress)
     const TurnOutcome outcome = groupTurn.ask(settings, *start, *material, plan, progress);
     if (outcome.failed)
         return false;
-    const EngagementTurn &turn = outcome.turn;
-    const std::optional<TurnEffects> effects = settleTurn(progress, turn);
+    const std::optional<TurnEffects> effects = settleTurn(progress, outcome.turn);
     if (!effects)
-        return false;
-    // 发言在锁外、执行记录落库之后再投递（R0.2）：回执可能很快回来，行必须先存在
-    const bool deliverPending = effects->speak;
-    const std::string &latestSpeech = effects->moodSpeech;
-    const bool moodDue = !latestSpeech.empty();
-
-    // M1 影子记录：会话锁外写 SQLite，避免阻塞其它群的 pump/onGroupMessage。
-    // 基线：只记录实际发生的动作（事后）；策略决策时记录它的计划。都不改变动作；
-    // recorder 关闭时 no-op。
-    std::string decisionId;
-    const char *const action = turn.kind == EngagementTurn::Kind::Speak
-                                   ? "group_say"
-                                   : turn.kind == EngagementTurn::Kind::Leave ? "leave_topic"
-                                                                              : "no_reply";
-    const char *const decisionSource =
-        start->reason == TurnReason::ColdEntry ? "engagement_cold_entry" : "engagement_turn";
-    if (settings.recording)
-    {
-        affect::DecisionRecord decision =
-            settings.policyDecides
-                ? affect::makePolicyDecision(decisionSource, groupId, 0, std::string(), plan.decision,
-                                             *settings.policy, plan.card)
-                : affect::makeBaselineDecision(decisionSource, groupId, 0, std::string(), action);
-        decisionId = parts.decisionRecorder->recordDecision(std::move(decision));
-    }
-    // 当场察觉（经历层 E2，ADR-028）：本轮计划 v2 写了她对上一句之后大家反应的读法，就记成上一句
-    // 那次决策的反馈（source=in_the_moment）。不加调用，只归档判定器已写下的派生文字；影子期同样记
-    if (!decisionId.empty() && settings.policyDecides)
-    {
-        if (std::optional<affect::FeedbackRecord> feedback =
-                affect::inTheMomentFeedback(start->previousSpeechDecision, decisionId, plan.decision.plan))
-            parts.decisionRecorder->recordFeedback(std::move(*feedback));
-    }
-    if (!decisionId.empty() && deliverPending)
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        auto it = sessions.find(groupId);
-        if (it != sessions.end() && it->second.id == progress.sessionId)
-            it->second.lastSpeechDecisionId = decisionId;
-    }
-
-    // 执行记录：queued 只代表已交给出站队列；协议端答复到达后由回执（R0.2）把它
-    // 推进为 sent/failed/unknown 并回填真实 message_id。先落行、后投递。
-    std::string executionId;
-    if (!decisionId.empty() && parts.decisionRecorder != nullptr)
-    {
-        const bool hasText = !utils::trim(turn.text).empty();
-        executionId = affect::DecisionRecorder::newExecutionId();
-        affect::ExecutionRecord execution;
-        execution.executionId = executionId;
-        execution.decisionId = decisionId;
-        execution.status = deliverPending && parts.sender != nullptr ? "queued" : "skipped";
-        execution.actualText = hasText ? turn.text : std::string();
-        // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
-        if (!plan.silent)
-            execution.recallJson = recallJson(material->recalled, outcome.lookedUp);
-        // 影子期：计划只记录、未约束她，实际动作与计划之差留给导出分析；
-        // 生效期：她（L2）与计划不符时记下她实际做了什么
-        if (settings.policyDecides && !plan.enforced)
-            execution.deviationReason = affect::kShadowMark;
-        else if (settings.policyDecides && plan.decision.plan.action != action)
-            execution.deviationReason = std::string("model_override:") + action;
-        if (!outcome.deviation.empty())
-            execution.deviationReason +=
-                (execution.deviationReason.empty() ? "" : ";") + outcome.deviation;
-        parts.decisionRecorder->recordExecution(std::move(execution));
-    }
-
-    if (deliverPending)
-    {
-        // 关联键 = execution_id；无记录器时也要一个键，自消息 message_id 回填靠它
-        const std::string correlationId =
-            executionId.empty() ? utils::uniqueId("dlv") : executionId;
-        const std::string spoken = utils::trim(turn.text);
-        // 用语音说（send_voice）：交给与对话路径同一个 send_voice 工具合成与送达——合成失败时
-        // 它给的出站就是原话文字。工具此刻不可用（语音被关、服务不可达）时按文字发出
-        Tool *voiceTool = (turn.voice && parts.tools != nullptr) ? parts.tools->find(KleinSendVoiceToolName)
-                                                           : nullptr;
-        if (voiceTool != nullptr && voiceTool->available())
-        {
-            const ToolResult spokenResult = voiceTool->execute(
-                nlohmann::json{{"text", spoken}}.dump(), ToolContext{0, 0, std::string(), groupId});
-            for (std::size_t index = 0; index < spokenResult.outbound_messages.size(); ++index)
-                groupTurn.emitOutbound(groupId, spokenResult.outbound_messages[index],
-                             index == 0 ? correlationId : std::string());
-        }
-        else
-        {
-            groupTurn.emitOutbound(groupId, TextMessage{spoken}, correlationId);
-        }
-    }
-
-    // 情绪基调更新（worker 调用在锁外；每 N 个发言轮一次，失败保留旧基调）——
-    // 真机反馈 2026-09-18：情绪过于稳定/调节太快，需要跨轮的情绪连续性
-    if (moodDue && parts.worker)
-    {
-        const std::string mood = utils::trim(parts.worker(
-            "你是情绪观察员。根据助手的最新群聊发言，用不超过 16 个字概括她此刻的情绪基调"
-            "（例：有点困但来劲／被夸了有点不好意思／认真干活中）。只输出这一句，不要解释。",
-            "她最新的发言：" + latestSpeech, parts.conversationIdOf(ConversationKind::Multi, groupId)));
-        std::lock_guard<std::mutex> lock(mutex);
-        auto moodIt = sessions.find(groupId);
-        if (!mood.empty() && moodIt != sessions.end() &&
-            moodIt->second.state == EngagementState::Active &&
-            moodIt->second.id == progress.sessionId &&
-            // 这期间被要求忘掉了：这一句是照着旧内容说的，不留
-            (parts.continuity == nullptr || parts.continuity->contextOf(groupId).mark() == settings.contextMark))
-            moodIt->second.moodLine = mood;
-    }
+        return false; // 模型调用期间会话已被结束或替换
+    groupTurn.carryOut(settings, *start, *material, plan, outcome, *effects, progress);
     return false;
 }
 

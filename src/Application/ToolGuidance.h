@@ -4,7 +4,7 @@
 /*
  * 工具使用规则的唯一组装点（ADR-022 机制复用）：规则文本和它排在第几都由各工具自带
  * （usageGuidance / guidancePlace），这里只负责排序、合并，不认识任何一个工具。
- * ChatService（Conversation）与 EngagementService（GroupTurn）共用。
+ * ChatService（Conversation）与 Perception/GroupTurn（GroupTurn 场景）共用。
  *
  * 怎么拼：
  *   - 按 GuidancePlace::order 从小到大；没有声明位置的工具按 offeredNames 的顺序接在最后；

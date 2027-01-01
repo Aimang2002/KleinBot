@@ -3,7 +3,7 @@
 
 /*
  * 工具循环的唯一实现（ADR-022 机制复用）：ChatService::reply（一对一对话）与
- * EngagementService::runTurn（群话题会话轮）共用。
+ * GroupTurn::ask（群话题会话轮）共用。
  *
  * 一趟 = 把模型的 tool_calls（参数归一化后）作为一条 assistant 消息追加进 history →
  * 逐个执行（本地工具 / 注册表工具 / 未开放 / 未注册 / 无权限，try/catch 兜底）→

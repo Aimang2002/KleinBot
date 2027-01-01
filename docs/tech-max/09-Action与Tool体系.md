@@ -140,7 +140,7 @@ ToolResult ActionTool::execute(args, ctx) {
 
 - 开放（`available`）：管理员语音总开关 `liveSettings.globalVoice` 为真（每次列工具时取，L1.c），且组合根给的可达性 seam（`Voice::reachable`，带缓存的一次 TCP 探测，[卷11 §7](11-模型调用层.md)）为真；否则工具表与使用规则都没有它。私聊与群聊都开放。
 - 执行：合成 seam（`Voice::toAudio`）成功 → 出站 `VoiceMessage{audio_path, transcript=原话}`；失败 → 出站原话 `TextMessage` 并记 WARNING。语音不能引用或 @ 人。历史与群缓冲都只存原话、不存音频：几张表都没有消息类型字段可打标签。两种都 `terminal=true`、`suppress_text_reply=true`，`model_content` 就是原话——对话路径写进历史的回复是原话。text 为空回灌错误、不终止。
-- 话题会话轮：同名定案动词（[卷23](23-观察通道与话题会话.md)），由 `EngagementService` 定案后调用这个工具的 `execute` 送达，语音入群缓冲存原话。
+- 话题会话轮：同名定案动词（[卷23](23-观察通道与话题会话.md)），由 `GroupTurn` 定案后调用这个工具的 `execute` 送达，语音入群缓冲存原话。
 - 规则文本：Conversation 场景排在布局里原 `set_voice_mode` 的位置；GroupTurn 场景接在最后，带 `[系统注]` 前缀。
 - 已删除：`VoiceModeAction`、`VoiceSwitchCommand`、`USS::voiceSwitch/isVoiceMode`、`Person::isOpenVoiceMode`、`Message` 的语音分支与 `textToVoice`、`Application/SpokenForm.h`（失败退回文字的规则移进本工具）。
 

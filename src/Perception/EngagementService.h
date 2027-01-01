@@ -12,22 +12,9 @@
  * 会话存活期间，新的点名/提及一律并入本会话，不再重复激活；
  * 其中 @ 只算活动（回答由 Message 的 @ 路径给出），提名字/引用回复她才触发会话轮。
  *
- * 轮次循环：主 Agent（人格 system + 公共上下文材料 + 动作工具表）每轮
- * 三选一——group_say（说话）/ 不调用工具（pass，这一拍沉默；连续沉默不会让会话结束）/
- * leave_topic（离场，可带最后一句）。发进群里的只有 group_say 的话与离场最后一句：
- * 不调工具、直接写出的文字按沉默处理，不发出（L3 护栏，判定见 Perception/EngagementTurn）。
- * 定案前可走至多 3 趟工具轮（recall_context 召回 + setTools 开放的注册表工具，
- * 如 inspect_image / generate_image / klein_web_search），结果回灌后再定案；
- * 工具产出的出站消息（图）当场投递并入群缓冲。
- * 工具轮走 Application/ToolLoop（与一对一对话共用同一实现），开放工具的使用规则
- * 由工具自带、经 Application/ToolGuidance 组装（GroupTurn 场景）。
- * 材料每一行经 Perception/GroupLineFormat（唯一的行格式化点），画出回复的是谁的哪句。
- * 事实卡（经历层 E0，ADR-026）：affect.enabled 为真且接了部署者事实时，契约最前是部署者
- * 事实段（进 system），现场事实（日期、星期、时刻）作为一行放在材料之后（本轮 user 侧）。
- * 先定、再说、后核（经历层 E1，ADR-027）：affect.enforce 为真且 judge 给出计划 v2 时，契约只留
- * 机制（怎么说、怎么沉默、怎么离场），不追加服务契约，提问语换成中性的“以上是群聊现场。”加本轮
- * 任务句；她要说出口的那句经 affect::checkReply 结构核对，不合格重说一次。影子期、回退基线、
- * affect 关着时请求与此前逐字相同。
+ * 一轮怎么做（材料、判定器、请求主模型、记录与投递）在 Perception/GroupTurn。这里管什么时候看一眼，
+ * 轮次开始时领走它（takeTurn），结束时把结果写回会话（settleTurn）——只有这两处和 TurnInProgress 的几个
+ * 方法在一轮里碰会话。轮次三选一：说话 / 这一拍沉默（连续沉默不会让会话结束）/ 离场，可带最后一句。
  * 轮次触发：点名/引用回复她（立即）、追问窗口（她开口后 120s 内群友接话 + 静默，
  * 每次开口至多 2 轮）、lull（攒 5 条 + 静默 + 节流 + 每小时帽）——都只是资源预算，
  * 每轮说不说由她决定。
@@ -275,6 +262,8 @@ private:
         // 旧消息压成了摘要，记回会话；会话已经不是那一段了返回假
         bool keepDigest(const std::string &digest, std::int64_t compressedUpToSeq);
         bool spendRecall() override;
+        void noteSpeechDecision(const std::string &decisionId) override;
+        void keepMood(const std::string &mood) override;
     };
 
     // 记下想要一轮；返回要不要交出去（已经有一轮在等就不用，合在一起）

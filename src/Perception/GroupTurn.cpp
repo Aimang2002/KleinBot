@@ -221,6 +221,20 @@ void appendRetryNote(std::vector<ChatMessage> &history, const std::string &note)
     else
         history.push_back({"user", "[系统注] " + note});
 }
+
+const char *actionOf(EngagementTurn::Kind kind)
+{
+    switch (kind)
+    {
+    case EngagementTurn::Kind::Speak:
+        return "group_say";
+    case EngagementTurn::Kind::Leave:
+        return "leave_topic";
+    case EngagementTurn::Kind::Pass:
+        break;
+    }
+    return "no_reply";
+}
 } // namespace
 
 TurnSettings GroupTurn::settingsFor(std::uint64_t groupId) const
@@ -791,6 +805,96 @@ void GroupTurn::sendToolOutput(std::uint64_t groupId, const std::string &toolNam
         emitOutbound(groupId, messages[index], index == 0 ? utils::uniqueId("dlv") : std::string());
     LOG_INFO("会话轮工具 " + toolName + " 投递出站消息 " + std::to_string(messages.size()) + " 条：群 " +
              std::to_string(groupId));
+}
+
+void GroupTurn::carryOut(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                         const TurnPlan &plan, const TurnOutcome &outcome, const TurnEffects &effects,
+                         TurnSession &session) const
+{
+    // 回执可能很快回来，执行记录必须先在（R0.2）
+    const std::string executionId = record(settings, start, material, plan, outcome, effects.speak, session);
+    if (effects.speak)
+        // 关联键 = execution_id；没开记录时也要一个，自消息回填 message_id 靠它
+        speak(start.groupId, outcome.turn, executionId.empty() ? utils::uniqueId("dlv") : executionId);
+    if (!effects.moodSpeech.empty() && parts.worker)
+        updateMood(start.groupId, effects.moodSpeech, session);
+}
+
+std::string GroupTurn::record(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
+                              const TurnPlan &plan, const TurnOutcome &outcome, bool speak,
+                              TurnSession &session) const
+{
+    if (!settings.recording)
+        return {};
+    const char *const action = actionOf(outcome.turn.kind);
+    const char *const source = decisionSourceOf(start.reason);
+    // 没先问策略时，事后记下实际发生的动作
+    const std::string decisionId = parts.decisionRecorder->recordDecision(
+        settings.policyDecides
+            ? affect::makePolicyDecision(source, start.groupId, 0, std::string(), plan.decision, *settings.policy,
+                                         plan.card)
+            : affect::makeBaselineDecision(source, start.groupId, 0, std::string(), action));
+    if (decisionId.empty())
+        return {};
+    // 当场察觉（经历层 E2，ADR-028）：计划里写了她对上一句之后大家反应的读法，就记成上一句那次决策的
+    // 反馈。不加调用；影子期同样记
+    if (settings.policyDecides)
+    {
+        if (std::optional<affect::FeedbackRecord> feedback =
+                affect::inTheMomentFeedback(start.previousSpeechDecision, decisionId, plan.decision.plan))
+            parts.decisionRecorder->recordFeedback(std::move(*feedback));
+    }
+    if (speak)
+        session.noteSpeechDecision(decisionId);
+
+    // queued 只代表已交给出站队列，协议端答复到达后由回执推进
+    affect::ExecutionRecord execution;
+    execution.executionId = affect::DecisionRecorder::newExecutionId();
+    execution.decisionId = decisionId;
+    execution.status = speak && parts.sender != nullptr ? "queued" : "skipped";
+    execution.actualText = utils::trim(outcome.turn.text).empty() ? std::string() : outcome.turn.text;
+    // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
+    if (!plan.silent)
+        execution.recallJson = recallJson(material.recalled, outcome.lookedUp);
+    // 影子期计划没约束她，与实际动作之差留给导出分析；生效期记下她实际做了什么
+    if (settings.policyDecides && !plan.enforced)
+        execution.deviationReason = affect::kShadowMark;
+    else if (settings.policyDecides && plan.decision.plan.action != action)
+        execution.deviationReason = std::string("model_override:") + action;
+    if (!outcome.deviation.empty())
+        execution.deviationReason += (execution.deviationReason.empty() ? "" : ";") + outcome.deviation;
+    const std::string executionId = execution.executionId;
+    parts.decisionRecorder->recordExecution(std::move(execution));
+    return executionId;
+}
+
+void GroupTurn::speak(std::uint64_t groupId, const EngagementTurn &turn, const std::string &correlationId) const
+{
+    const std::string spoken = utils::trim(turn.text);
+    // 用语音说：交给与对话路径同一个 send_voice 工具合成与送达——合成失败时它给的出站就是原话文字。
+    // 工具此刻不可用（语音被关、服务不可达）时按文字发出
+    Tool *voiceTool =
+        turn.voice && parts.tools != nullptr ? parts.tools->find(KleinSendVoiceToolName) : nullptr;
+    if (voiceTool == nullptr || !voiceTool->available())
+    {
+        emitOutbound(groupId, TextMessage{spoken}, correlationId);
+        return;
+    }
+    const ToolResult voiced = voiceTool->execute(nlohmann::json{{"text", spoken}}.dump(),
+                                                 ToolContext{0, 0, std::string(), groupId});
+    for (std::size_t index = 0; index < voiced.outbound_messages.size(); ++index)
+        emitOutbound(groupId, voiced.outbound_messages[index], index == 0 ? correlationId : std::string());
+}
+
+void GroupTurn::updateMood(std::uint64_t groupId, const std::string &speech, TurnSession &session) const
+{
+    // 失败保留旧基调。真机反馈 2026-09-18：情绪过于稳定/调节太快，需要跨轮的情绪连续性
+    const std::string mood = utils::trim(parts.worker(
+        "你是情绪观察员。根据助手的最新群聊发言，用不超过 16 个字概括她此刻的情绪基调"
+        "（例：有点困但来劲／被夸了有点不好意思／认真干活中）。只输出这一句，不要解释。",
+        "她最新的发言：" + speech, parts.conversationIdOf(ConversationKind::Multi, groupId)));
+    if (!mood.empty())
+        session.keepMood(mood);
 }
 
 void GroupTurn::emitOutbound(std::uint64_t groupId, const OutboundMessage &message,

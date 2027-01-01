@@ -12,7 +12,7 @@
 enum class GuidanceScene
 {
     Conversation, // 一对一对话（ChatService::reply 的 system prompt）
-    GroupTurn,    // 群话题会话轮（EngagementService::runTurn 的会话契约）
+    GroupTurn,    // 群话题会话轮（Perception/GroupTurn 的会话契约）
     OutOfSight,   // 请求里没带、她可以自己去翻的。群里被 @ 接在连续上下文后面时，另加在 Conversation 之外
 };
 

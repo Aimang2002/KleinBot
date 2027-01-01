@@ -2,7 +2,7 @@
 #define GROUP_TURN_MATERIAL_H
 
 /*
- * 群聊一轮的材料怎么从群缓冲里取：她主动接话（EngagementService）和被 @ 时（Message/ContinuousAtReply）
+ * 群聊一轮的材料怎么从群缓冲里取：她主动接话（GroupTurn）和被 @ 时（Message/ContinuousAtReply）
  * 共用。两条路接的是同一个连续上下文（ADR-056），取法不一样就会互相判成“资料变了”，反复重开。
  */
 #include "../Application/ContextDigest.h"
