@@ -303,10 +303,23 @@ void EngagementService::finishTurn(const TurnInProgress &turn)
         return;
     EngagementSession &session = it->second;
     session.running = false;
+    if (session.state != EngagementState::Active)
+        return;
+    const std::int64_t now = parts.clock();
     // 入场轮没成：当作没进来过。这期间又有人叫她就留着，接着看那一句
-    const bool sameSession = session.id == turn.sessionId && session.state == EngagementState::Active;
-    if (!turn.settled && sameSession && isEntry(*turn.reason) && !session.wanted)
-        endSessionLocked(session, parts.clock(), "入场轮没成", false);
+    if (!turn.settled && session.id == turn.sessionId && isEntry(*turn.reason) && !session.wanted)
+    {
+        endSessionLocked(session, now, "入场轮没成", false);
+        return;
+    }
+    // 想的时候到了消息量上限：pump 让它先说完，说完这一刻就收，不在这一段里再来一轮
+    if (session.messagesSeen < kMaxSessionMessages)
+        return;
+    const std::optional<EngagementSession::Call> waiting = session.waitingCall;
+    endSessionLocked(session, now, "消息量达上限", true);
+    // 还要交出去的留给 pump：这里在析构里，提交可能抛异常
+    if (reopenForCallLocked(turn.groupId, waiting, now))
+        sessions[turn.groupId].queued = false;
 }
 
 void EngagementService::pump(std::int64_t now)
@@ -336,9 +349,15 @@ void EngagementService::pump(std::int64_t now)
                 continue;
             }
 
-            // 硬后盖：不依赖模型自觉（消息量上限 = 会话最多陪聊 300 条）
+            // 硬后盖：不依赖模型自觉（消息量上限 = 会话最多陪聊 300 条）。
+            // 正在想的先让她说完，由 finishTurn 收，不然想好的回答会被丢掉
             if (session.messagesSeen >= kMaxSessionMessages)
             {
+                if (session.running)
+                {
+                    ++it;
+                    continue;
+                }
                 if (session.waitingCall)
                     cappedWithCall.emplace_back(session.groupId, *session.waitingCall);
                 endSessionLocked(session, now, "消息量达上限", true);

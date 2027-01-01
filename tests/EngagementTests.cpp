@@ -2435,6 +2435,81 @@ TEST(EngagementMessageCapTest, SentAwayStaysAway)
     EXPECT_EQ(harness.service->sessionOf(8823)->state, EngagementState::Ended);
 }
 
+// 她正在想的时候到了上限：先把这一轮说完，说完那一刻就收场
+TEST(EngagementMessageCapTest, TurnInProgressFinishesThenTheSessionEnds)
+{
+    CalledHarness harness;
+    harness.duringModelCall = [&harness]
+    {
+        fillToCap(harness);
+        harness.service->pump(harness.now);
+    };
+    harness.turnResponses = {sayResponse("回第一句")};
+    harness.runQueued();
+
+    EXPECT_EQ(harness.sender->texts, std::vector<std::string>{"回第一句"});
+    EXPECT_EQ(harness.agentHistories.size(), 1U);
+    EXPECT_EQ(harness.service->sessionOf(8823)->endReason, "forced: 消息量达上限");
+    EXPECT_FALSE(harness.service->sessionOf(8823)->running);
+}
+
+// 想的时候又有人叫：说完收场，另开一段看那一句，不在旧的那段里再来一轮
+TEST(EngagementMessageCapTest, CallDuringTheLastTurnGetsANewSession)
+{
+    for (const int refused : {0, 1})
+    {
+        SCOPED_TRACE(refused == 0 ? "已经在排队" : "队列满了没交出去");
+        CalledHarness harness;
+        harness.duringModelCall = [&harness, refused]
+        {
+            harness.refusedSubmits = refused;
+            harness.feed(8823, "Klein 第二句", harness.now, true);
+            fillToCap(harness);
+        };
+        harness.turnResponses = {sayResponse("回第一句"), sayResponse("回第二句")};
+        harness.submittedTurns.clear();
+        harness.service->runTurn(8823);
+        EXPECT_EQ(harness.service->sessionOf(8823)->topicLine, "Klein 第二句");
+        EXPECT_EQ(harness.service->sessionOf(8823)->messagesSeen, 0);
+
+        harness.service->pump(harness.now + 3);
+        EXPECT_EQ(harness.submittedTurns.size(), 1U);
+        harness.runQueued();
+        EXPECT_EQ(harness.sender->texts, (std::vector<std::string>{"回第一句", "回第二句"}));
+        ASSERT_EQ(harness.agentHistories.size(), 2U);
+        EXPECT_NE(harness.agentHistories[1].back().content.find("提到你的那句是：「Klein 第二句」"), std::string::npos);
+    }
+}
+
+// 次数用完了不另开；已经排上的那个任务也不能在旧的那段里再来一轮
+TEST(EngagementMessageCapTest, NoFurtherTurnInTheFullSession)
+{
+    Harness harness;
+    harness.feed(8823, "Klein 在吗", harness.now, true); // 用掉一次，最小间隔还没到
+    harness.duringModelCall = [&harness]
+    {
+        harness.feed(8823, "Klein 第二句", harness.now, true);
+        fillToCap(harness);
+    };
+    harness.turnResponses = {sayResponse("在")};
+    harness.runQueued();
+    EXPECT_EQ(harness.agentHistories.size(), 1U);
+    EXPECT_EQ(harness.service->sessionOf(8823)->endReason, "forced: 消息量达上限");
+}
+
+// 这一轮抛了异常也照样收场
+TEST(EngagementMessageCapTest, TurnThatThrowsStillEndsTheFullSession)
+{
+    CalledHarness harness;
+    harness.duringModelCall = [&harness]
+    {
+        fillToCap(harness);
+        throw std::runtime_error("模型出错");
+    };
+    EXPECT_THROW(harness.runQueued(), std::runtime_error);
+    EXPECT_EQ(harness.service->sessionOf(8823)->endReason, "forced: 消息量达上限");
+}
+
 TEST(EngagementCallTest, CallWhileBeingSentAwayIsIgnored)
 {
     CalledHarness harness;

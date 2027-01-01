@@ -273,6 +273,7 @@ private:
     void submitQueuedTurn(std::uint64_t groupId);
     // 这一轮开始：领走原因。没有要做的返回假。材料作废重来时再调一次，把这期间新来的原因并进去
     static bool claimTurnLocked(EngagementSession &session, TurnInProgress &turn);
+    // 一轮到此为止，不论成没成；想的时候到了消息量上限的，在这里收场
     void finishTurn(const TurnInProgress &turn);
     // 这一轮说的还是不是它：会话还开着、没换过。不是就返回空
     EngagementSession *currentSessionLocked(const TurnInProgress &progress);
