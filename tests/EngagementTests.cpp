@@ -3470,6 +3470,109 @@ OneTurnOutcome runOneLullTurn(const ChatResponse &response, const std::string &m
 }
 } // namespace
 
+// ===== 一轮中途走不下去的几个出口 =====
+namespace
+{
+class CancelledTool : public Tool
+{
+public:
+    std::string name() const override { return "inspect_image"; }
+    std::string description() const override { return "查看图片。"; }
+    std::string parametersSchema() const override { return R"({"type":"object","properties":{}})"; }
+    ToolResult execute(const std::string &, const ToolContext &) override
+    {
+        ToolResult result;
+        result.cancelled = true;
+        return result;
+    }
+};
+} // namespace
+
+// 工具报告取消（停机）：什么也不说，也不算一拍沉默
+TEST(EngagementTurnExitTest, CancelledToolEndsTheTurnWithoutATrace)
+{
+    ToolRegistry registry;
+    registry.registerTool(std::make_unique<CancelledTool>());
+    EnforcedHarness enforced(planWithTools("inherit"));
+    Harness &harness = enforced.harness;
+    harness.service->setTools(&registry, {"inspect_image"});
+    lullWithCandidate(harness, {inspectResponse("ii-1", "{}"), sayResponse("不该说")});
+
+    EXPECT_EQ(harness.agentHistories.size(), 1U);
+    EXPECT_TRUE(harness.sender->texts.empty());
+    EXPECT_EQ(harness.service->sessionOf(8823)->consecutivePasses, 0);
+    EXPECT_TRUE(enforced.store.recentDecisions(1).empty());
+}
+
+// 重说那一趟没成：用第一次那句，偏差照记
+TEST(EngagementTurnExitTest, FailedRetryFallsBackToTheFirstAnswer)
+{
+    EnforcedHarness enforced(planWithTools("inherit", "[]", "follow", "short", R"("m-1")"));
+    lullWithCandidate(enforced.harness, {sayResponse(han(30)), failedResponse()});
+    EXPECT_EQ(enforced.harness.sender->texts, std::vector<std::string>{han(30)});
+    EXPECT_EQ(enforced.latestDeviation(), "reply_check:length");
+}
+
+// 先查了东西再说、说得不合格：重说时查到的还在，说明另起一条接在后面
+TEST(EngagementTurnExitTest, RetryKeepsWhatTheToolsReturned)
+{
+    ToolRegistry registry;
+    registry.registerTool(std::make_unique<FakeInspectTool>());
+    EnforcedHarness enforced(planWithTools("inherit", "[]", "follow", "short", R"("m-1")"));
+    Harness &harness = enforced.harness;
+    harness.service->setTools(&registry, {"inspect_image"});
+    lullWithCandidate(harness, {inspectResponse("ii-1", R"({"question":"什么图"})"), sayResponse(han(30)),
+                                sayResponse("好听")});
+    ASSERT_EQ(harness.agentHistories.size(), 3U);
+    const std::vector<ChatMessage> &retry = harness.agentHistories[2];
+    ASSERT_EQ(retry.size(), harness.agentHistories[1].size() + 1);
+    EXPECT_NE(retry[retry.size() - 2].content.find("一只猫"), std::string::npos);
+    EXPECT_EQ(retry.back().role, "user");
+    EXPECT_EQ(retry.back().content.find("[系统注] 你刚才要说的"), 0U) << retry.back().content;
+    EXPECT_EQ(harness.sender->texts, std::vector<std::string>{"好听"});
+}
+
+TEST(EngagementTurnExitTest, ToolCancelledDuringTheRetrySendsNothing)
+{
+    ToolRegistry registry;
+    registry.registerTool(std::make_unique<CancelledTool>());
+    EnforcedHarness enforced(planWithTools("inherit", "[]", "follow", "short", R"("m-1")"));
+    enforced.harness.service->setTools(&registry, {"inspect_image"});
+    lullWithCandidate(enforced.harness, {sayResponse(han(30)), inspectResponse("ii-1", "{}")});
+    EXPECT_TRUE(enforced.harness.sender->texts.empty());
+    EXPECT_TRUE(enforced.store.recentDecisions(1).empty());
+}
+
+// 压缩旧消息时会话没了：不再往下请求主模型
+TEST(EngagementTurnExitTest, SessionGoneWhileCompressingStopsTheTurn)
+{
+    Harness harness;
+    harness.service->onAtActivated(8823, "话题");
+    for (int index = 0; index < 10; ++index)
+        harness.feedRaw(8823, "消息" + std::to_string(index) + repeatUtf8("讨论", 175), harness.now + index);
+    harness.service->setWorker(
+        [&harness](const std::string &, const std::string &, const std::string &)
+        {
+            harness.service->leaveTopic(8823, false, "聊完了");
+            return std::string("合并后的摘要");
+        });
+    harness.service->runTurn(8823);
+    EXPECT_TRUE(harness.agentHistories.empty());
+    EXPECT_TRUE(harness.service->sessionOf(8823)->digest.empty());
+}
+
+// 排队期间消息量到了上限：开始时就收场，不请求主模型
+TEST(EngagementTurnExitTest, MessageCapIsCheckedAgainWhenTheTurnStarts)
+{
+    Harness harness;
+    harness.service->onAtActivated(8823, "话题");
+    for (int index = 0; index < 300; ++index)
+        harness.feed(8823, "群聊" + std::to_string(index), harness.now);
+    harness.service->runTurn(8823);
+    EXPECT_TRUE(harness.agentHistories.empty());
+    EXPECT_EQ(harness.service->sessionOf(8823)->endReason, "forced: 消息量达上限");
+}
+
 // 裸文本那一拍与她主动选择沉默逐项一致：会话推进、决策行、执行行（skipped、actual_text 为空、
 // 偏差标记相同），旁白原文不进记录。基线、影子期 judge、生效期 judge 三种记录模式各对拍一次
 TEST(EngagementDecisionRecordTest, BareTextTurnRecordsLikeChosenSilence)
