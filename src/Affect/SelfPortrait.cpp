@@ -305,7 +305,7 @@ std::string selfPortraitSystemPrompt()
         "text：\n"
         "- 一条只写一句，用“我”来说，连标点不超过 " + std::to_string(SelfPortraitRules::kMaxTextCodepoints) +
         " 个字。\n"
-        "- 写看得见的说法和做法，让人能看出你和别人哪里不一样。“我说话自然真诚”这种换谁都成立的不算。\n"
+        "- 写看得见的说法和做法，让人能看出你和别人哪里不一样；换谁都成立的不算。\n"
         "- 用自己的话写。和说话形态的原句连着 " + std::to_string(utils::kQuoteRunCodepoints) + " 个字相同的不收。\n"
         "- 不写编号，不写是哪一处、哪个人，不写号码。\n\n"
         "“部署者教的”只供对照：不能改，不能放下，不能写进 from；你写的不能和它们相反。\n"
