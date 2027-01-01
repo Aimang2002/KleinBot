@@ -116,7 +116,8 @@ private:
     {
         HandedOver,  // 交给了发送通道或渲染执行器
         NoRateSlot,  // 这一小时的名额用完了
-        RendererFull // 渲染执行器收不下
+        RendererFull, // 渲染执行器收不下
+        Failed       // 出了异常，按没发成处理，不再重试
     };
 
     // 这一轮没发出去、要放回队列的投递，以及两种原因各有几条
@@ -136,17 +137,18 @@ private:
     // 可合并的 System 消息合成一条，落在其中最早那条的位置上；其余各自一条
     static std::vector<OutgoingMessage> groupIntoMessages(std::vector<QueuedNotice> notices);
     SendOutcome send(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now);
-    void sendSystem(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now);
+    SendOutcome sendSystem(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now);
     void logUnsent(const Unsent &unsent);
 
     // 清理一小时前的计数，再尝试占一个全局名额
     bool reserveRateSlot(std::int64_t now);
     void markTopicSent(const QueuedNotice &notice, std::int64_t now);
-    // 这条到底没发出去：退还它在 now 时刻占的每小时名额与冷却
+    void releaseRateSlot(std::int64_t now);
+    // 这条 Persona 到底没发出去：退还它在 now 时刻占的每小时名额与冷却
     void undoReservation(const QueuedNotice &notice, std::int64_t now);
 
-    // 交给执行器渲染并发送；执行器收不下时返回假，占的名额与冷却都已退还
-    bool startPersona(const QueuedNotice &notice, const OutboundTarget &target, std::int64_t now);
+    // 交给执行器渲染并发送；没交出去时占的名额与冷却都已退还
+    SendOutcome startPersona(const QueuedNotice &notice, const OutboundTarget &target, std::int64_t now);
     // 在执行器上跑
     void renderAndDeliver(const QueuedNotice &notice, const OutboundTarget &target, std::int64_t now);
     // 生成失败或抛异常时用兜底文字；兜底也没有则为空
@@ -155,9 +157,12 @@ private:
     void requeueFront(std::vector<QueuedNotice> deferred);
 
     // 生成记录、分配 correlation_id、经端口发出。origins 非空，target 由调用方取好。
-    void deliverText(const std::string &text, OutreachVoice voice,
+    // 发送通道抛异常时记录标为失败、记日志并返回假，异常不往外传：同一轮还有别的消息要发
+    bool deliverText(const std::string &text, OutreachVoice voice,
                      const std::vector<OutreachRecordOrigin> &origins,
                      const OutboundTarget &target, std::int64_t now);
+
+    void markFailed(const std::string &correlationId);
 
     std::string correlationIdFor(std::uint64_t sequence) const;
 

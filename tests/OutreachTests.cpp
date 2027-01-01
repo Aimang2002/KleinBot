@@ -12,6 +12,7 @@
 #include <functional>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -1079,6 +1080,116 @@ TEST(OutreachOutboxTest, SendingHoldsNoLockAndCooldownStartsAfterwards)
     ASSERT_EQ(sender.deliveries.size(), 4U);
     EXPECT_EQ(textOf(sender.deliveries[2]), "延后的");
     EXPECT_EQ(textOf(sender.deliveries[3]), "发送途中投的");
+}
+
+// 发送通道对某一条抛异常：那一条按没发成处理、不再重试，同一轮的其余照发，等名额的照样留着
+TEST(OutreachOutboxTest, SenderExceptionOnlyLosesThatMessage)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("s", OutreachVoice::System, 3600));
+    registry.registerSource(makeSource("limited", OutreachVoice::System, 0, false, true));
+    CallbackSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+    useRateSlots(outbox, "limited", OutreachOutbox::kMaxRateLimitedPerHour, 1000);
+    sender.deliveries.clear();
+
+    int attempts = 0;
+    sender.onDeliver = [&attempts]
+    {
+        if (++attempts == 1)
+            throw std::runtime_error("通道坏了");
+    };
+    outbox.post(makeNotice("limited", "wait1", "等名额一"));
+    outbox.post(makeNotice("s", "bad", "一段私话"));
+    outbox.post(makeNotice("s", "good", "照发"));
+    outbox.post(makeNotice("limited", "wait2", "等名额二"));
+    std::string log;
+    EXPECT_NO_THROW(log = flushAndCaptureLog(outbox, 1001));
+    ASSERT_EQ(sender.deliveries.size(), 1U);
+    EXPECT_EQ(textOf(sender.deliveries[0]), "照发");
+    EXPECT_EQ(countOf(log, "没发成"), 1U) << log;
+    EXPECT_EQ(countOf(log, "通道坏了"), 1U) << log;
+    EXPECT_EQ(countOf(log, "一段私话"), 0U) << "正文不进日志：" << log;
+    const std::vector<OutreachRecord> records = outbox.recent(2);
+    ASSERT_EQ(records.size(), 2U);
+    EXPECT_EQ(records[0].status, OutreachDeliveryStatus::Failed);
+    EXPECT_EQ(records[1].status, OutreachDeliveryStatus::Pending);
+
+    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds);
+    ASSERT_EQ(sender.deliveries.size(), 3U) << "没发成的那条不重试";
+    EXPECT_EQ(textOf(sender.deliveries[1]), "等名额一");
+    EXPECT_EQ(textOf(sender.deliveries[2]), "等名额二");
+}
+
+// 没发成就不占名额、不进冷却；合成一条的只占过一个名额，也只退一个
+TEST(OutreachOutboxTest, FailedSendReturnsItsSlotAndCooldown)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("merge", OutreachVoice::System, 3600, true, true));
+    registry.registerSource(makeSource("single", OutreachVoice::System, 0, false, true));
+    CallbackSender sender;
+    OutreachOutbox outbox(registry, sender, fixedRecipient());
+    useRateSlots(outbox, "single", 2, 1000);
+
+    sender.onDeliver = [] { throw std::runtime_error("通道坏了"); };
+    outbox.post(makeNotice("merge", "m1", "M1"));
+    outbox.post(makeNotice("merge", "m2", "M2"));
+    EXPECT_NO_THROW(outbox.flush(1000));
+    EXPECT_EQ(outbox.cooldownEntryCount(), 0U);
+
+    sender.onDeliver = nullptr;
+    sender.deliveries.clear();
+    useRateSlots(outbox, "single", OutreachOutbox::kMaxRateLimitedPerHour, 1001);
+    EXPECT_EQ(sender.deliveries.size(), OutreachOutbox::kMaxRateLimitedPerHour - 2);
+}
+
+// 渲染执行器抛异常同样只影响那一条：占的名额与冷却退还，后面的照交
+TEST(OutreachOutboxTest, ExecutorExceptionOnlyLosesThatMessage)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("persona", OutreachVoice::Persona, 3600, false, true));
+    registry.registerSource(makeSource("alert"));
+    RecordingSender sender;
+    int handedOver = 0;
+    OutreachOutbox outbox(registry, sender, fixedRecipient(), renderPrompt, kStartedAt,
+                          [&handedOver](const std::function<void()> &task)
+                          {
+                              if (++handedOver == 1)
+                                  throw std::runtime_error("执行器坏了");
+                              task();
+                              return true;
+                          });
+    outbox.post(makeNotice("persona", "p1", "提示词一"));
+    outbox.post(makeNotice("persona", "p2", "提示词二"));
+    outbox.post(makeNotice("alert", "a", "报警"));
+    std::string log;
+    EXPECT_NO_THROW(log = flushAndCaptureLog(outbox, 1000));
+    ASSERT_EQ(sender.deliveries.size(), 2U);
+    EXPECT_EQ(textOf(sender.deliveries[0]), "渲染:提示词二");
+    EXPECT_EQ(textOf(sender.deliveries[1]), "报警");
+    EXPECT_EQ(outbox.cooldownEntryCount(), 1U);
+    EXPECT_EQ(countOf(log, "执行器坏了"), 1U) << log;
+    EXPECT_EQ(countOf(log, "提示词一"), 0U) << "正文不进日志：" << log;
+
+    outbox.flush(1003);
+    EXPECT_EQ(handedOver, 2) << "没交出去的那条不重试";
+}
+
+// 渲染好了、发送时抛异常（在执行器的线程上）：同样按没发成处理，同一主题可以再投
+TEST(OutreachOutboxTest, PersonaSendFailureFreesTheTopic)
+{
+    OutreachSourceRegistry registry;
+    registry.registerSource(makeSource("persona", OutreachVoice::Persona, 3600, false, true));
+    CallbackSender sender;
+    sender.onDeliver = [] { throw std::runtime_error("通道坏了"); };
+    ManualExecutor executor;
+    OutreachOutbox outbox(registry, sender, fixedRecipient(), renderPrompt, kStartedAt, executor.submitter());
+    outbox.post(makeNotice("persona", "p", "早安"));
+    outbox.flush(1000);
+    EXPECT_NO_THROW(executor.runAll());
+    EXPECT_EQ(outbox.cooldownEntryCount(), 0U);
+    ASSERT_EQ(outbox.recent(1).size(), 1U);
+    EXPECT_EQ(outbox.recent(1)[0].status, OutreachDeliveryStatus::Failed);
 }
 
 // Persona 相反：交给执行器之前冷却就已经记上，交出去时也不持锁

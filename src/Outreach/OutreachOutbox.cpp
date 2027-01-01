@@ -1,12 +1,14 @@
 #include "OutreachOutbox.h"
 
 #include "../Log/Log.h"
+#include "../Log/LogText.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <iterator>
 #include <optional>
@@ -32,6 +34,23 @@ bool runInPlace(const std::function<void()> &task)
 {
     task();
     return true;
+}
+
+// 正在处理的异常的原因，写日志用
+std::string currentReason()
+{
+    try
+    {
+        throw;
+    }
+    catch (const std::exception &error)
+    {
+        return log_text::reasonOf(error);
+    }
+    catch (...)
+    {
+        return "未知异常";
+    }
 }
 
 bool isTerminal(OutreachDeliveryStatus status)
@@ -105,7 +124,7 @@ void OutreachOutbox::flush(std::int64_t now)
     for (OutgoingMessage &message : groupIntoMessages(dropRepeats(std::move(pending), now)))
     {
         const SendOutcome outcome = send(message, *recipient, now);
-        if (outcome == SendOutcome::HandedOver)
+        if (outcome == SendOutcome::HandedOver || outcome == SendOutcome::Failed)
             continue;
         if (outcome == SendOutcome::NoRateSlot)
             unsent.noRateSlot += message.size();
@@ -194,15 +213,16 @@ OutreachOutbox::SendOutcome OutreachOutbox::send(const OutgoingMessage &message,
 
     // Persona 不合并，只有一条
     if (message.front().source.voice == OutreachVoice::Persona)
-        return startPersona(message.front(), target, now) ? SendOutcome::HandedOver
-                                                          : SendOutcome::RendererFull;
+        return startPersona(message.front(), target, now);
 
-    sendSystem(message, target, now);
-    return SendOutcome::HandedOver;
+    const SendOutcome outcome = sendSystem(message, target, now);
+    if (outcome == SendOutcome::Failed && rateLimited)
+        releaseRateSlot(now);
+    return outcome;
 }
 
-void OutreachOutbox::sendSystem(const OutgoingMessage &message, const OutboundTarget &target,
-                                std::int64_t now)
+OutreachOutbox::SendOutcome OutreachOutbox::sendSystem(const OutgoingMessage &message,
+                                                       const OutboundTarget &target, std::int64_t now)
 {
     std::string text;
     std::vector<OutreachRecordOrigin> origins;
@@ -214,9 +234,11 @@ void OutreachOutbox::sendSystem(const OutgoingMessage &message, const OutboundTa
         text += part.notice.text;
         origins.push_back(OutreachRecordOrigin{part.notice.sourceId, part.topicKey});
     }
-    deliverText(text, OutreachVoice::System, origins, target, now);
+    if (!deliverText(text, OutreachVoice::System, origins, target, now))
+        return SendOutcome::Failed;
     for (const QueuedNotice &part : message)
         markTopicSent(part, now);
+    return SendOutcome::HandedOver;
 }
 
 void OutreachOutbox::logUnsent(const Unsent &unsent)
@@ -240,15 +262,25 @@ void OutreachOutbox::logUnsent(const Unsent &unsent)
                   " 条主动消息下一轮再试");
 }
 
-bool OutreachOutbox::startPersona(const QueuedNotice &notice, const OutboundTarget &target,
-                                  std::int64_t now)
+OutreachOutbox::SendOutcome OutreachOutbox::startPersona(const QueuedNotice &notice,
+                                                         const OutboundTarget &target, std::int64_t now)
 {
     // 交出去之前就开始算冷却：渲染要等模型，这期间同一主题再投进来不能又发一条
     markTopicSent(notice, now);
-    if (renderExecutor_([this, notice, target, now] { renderAndDeliver(notice, target, now); }))
-        return true;
+    SendOutcome outcome = SendOutcome::RendererFull;
+    try
+    {
+        if (renderExecutor_([this, notice, target, now] { renderAndDeliver(notice, target, now); }))
+            return SendOutcome::HandedOver;
+    }
+    catch (...)
+    {
+        outcome = SendOutcome::Failed;
+        LOG_WARNING("主动消息没发成：渲染执行器抛出异常，source=" + notice.notice.sourceId + "，topic=" +
+                    notice.topicKey + "，原因：" + currentReason());
+    }
     undoReservation(notice, now);
-    return false;
+    return outcome;
 }
 
 void OutreachOutbox::renderAndDeliver(const QueuedNotice &notice, const OutboundTarget &target,
@@ -262,8 +294,9 @@ void OutreachOutbox::renderAndDeliver(const QueuedNotice &notice, const Outbound
                     "，topic=" + notice.topicKey);
         return;
     }
-    deliverText(text, OutreachVoice::Persona,
-                {OutreachRecordOrigin{notice.notice.sourceId, notice.topicKey}}, target, now);
+    if (!deliverText(text, OutreachVoice::Persona,
+                     {OutreachRecordOrigin{notice.notice.sourceId, notice.topicKey}}, target, now))
+        undoReservation(notice, now);
 }
 
 std::string OutreachOutbox::renderText(const OutreachNotice &notice, const std::string &topicKey) const
@@ -337,15 +370,19 @@ bool OutreachOutbox::reserveRateSlot(std::int64_t now)
     return true;
 }
 
-void OutreachOutbox::undoReservation(const QueuedNotice &notice, std::int64_t now)
+void OutreachOutbox::releaseRateSlot(std::int64_t now)
 {
     std::lock_guard<std::mutex> lock(stateMutex_);
+    const auto slot = std::find(rateSentAt_.begin(), rateSentAt_.end(), now);
+    if (slot != rateSentAt_.end())
+        rateSentAt_.erase(slot);
+}
+
+void OutreachOutbox::undoReservation(const QueuedNotice &notice, std::int64_t now)
+{
     if (notice.source.rateLimited)
-    {
-        const auto slot = std::find(rateSentAt_.begin(), rateSentAt_.end(), now);
-        if (slot != rateSentAt_.end())
-            rateSentAt_.erase(slot);
-    }
+        releaseRateSlot(now);
+    std::lock_guard<std::mutex> lock(stateMutex_);
     const auto cooldown = lastSentAt_.find(TopicKey{notice.notice.sourceId, notice.topicKey});
     if (cooldown != lastSentAt_.end() && cooldown->second.lastSentAt == now)
         lastSentAt_.erase(cooldown);
@@ -417,7 +454,15 @@ std::string OutreachOutbox::correlationIdFor(std::uint64_t sequence) const
     return "outreach-" + std::to_string(startedAtSeconds_) + "-" + std::to_string(sequence);
 }
 
-void OutreachOutbox::deliverText(const std::string &text, OutreachVoice voice,
+void OutreachOutbox::markFailed(const std::string &correlationId)
+{
+    std::lock_guard<std::mutex> lock(recordsMutex_);
+    for (OutreachRecord &record : records_)
+        if (record.correlationId == correlationId)
+            record.status = OutreachDeliveryStatus::Failed;
+}
+
+bool OutreachOutbox::deliverText(const std::string &text, OutreachVoice voice,
                                  const std::vector<OutreachRecordOrigin> &origins,
                                  const OutboundTarget &target, std::int64_t now)
 {
@@ -472,5 +517,16 @@ void OutreachOutbox::deliverText(const std::string &text, OutreachVoice voice,
     delivery.target = target;
     delivery.message = TextMessage{text};
     delivery.correlation_id = correlationId;
-    sender_.deliver(std::move(delivery));
+    try
+    {
+        sender_.deliver(std::move(delivery));
+        return true;
+    }
+    catch (...)
+    {
+        LOG_WARNING("主动消息没发成：发送通道抛出异常（" + correlationId + "，来源 " + from + "），原因：" +
+                    currentReason());
+    }
+    markFailed(correlationId);
+    return false;
 }
