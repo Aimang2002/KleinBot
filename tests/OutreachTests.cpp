@@ -918,8 +918,8 @@ TEST(OutreachOutboxTest, MergedBatchUsesOneRateSlot)
     EXPECT_EQ(sender.deliveries.size(), OutreachOutbox::kMaxRateLimitedPerHour);
 }
 
-// 合并批次里只要有一条计入上限，整批就一起等名额；都不计入则不受上限约束
-TEST(OutreachOutboxTest, MergedBatchWaitsWhenAnyOfItIsRateLimited)
+// 没有名额时，合并批次里只有计入上限的留下等；不计入的先合成一条发出，不被它们拖住
+TEST(OutreachOutboxTest, OnlyRateLimitedPartsOfAMergedBatchWait)
 {
     OutreachSourceRegistry registry;
     registry.registerSource(makeSource("single", OutreachVoice::System, 0, false, true));
@@ -940,11 +940,14 @@ TEST(OutreachOutboxTest, MergedBatchWaitsWhenAnyOfItIsRateLimited)
     outbox.post(makeNotice("merge-limited", "l1", "L1"));
     outbox.post(makeNotice("merge-free", "f4", "F4"));
     outbox.flush(1020);
-    EXPECT_EQ(sender.deliveries.size(), 1U);
-
-    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds);
     ASSERT_EQ(sender.deliveries.size(), 2U);
-    EXPECT_EQ(textOf(sender.deliveries[1]), "F3\nL1\nF4");
+    EXPECT_EQ(textOf(sender.deliveries[1]), "F3\nF4");
+
+    // 名额回来以后又能合在一起，仍按投递顺序
+    outbox.post(makeNotice("merge-free", "f5", "F5"));
+    outbox.flush(1000 + OutreachOutbox::kRateWindowSeconds);
+    ASSERT_EQ(sender.deliveries.size(), 3U);
+    EXPECT_EQ(textOf(sender.deliveries[2]), "L1\nF5");
 }
 
 // 合并批次里的每个主题都各自进入冷却

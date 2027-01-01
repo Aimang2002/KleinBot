@@ -114,10 +114,9 @@ private:
 
     enum class SendOutcome
     {
-        HandedOver,  // 交给了发送通道或渲染执行器
-        NoRateSlot,  // 这一小时的名额用完了
+        HandedOver,   // 交给了发送通道或渲染执行器
         RendererFull, // 渲染执行器收不下
-        Failed       // 出了异常，按没发成处理，不再重试
+        Failed        // 出了异常，按没发成处理，不再重试
     };
 
     // 这一轮没发出去、要放回队列的投递，以及两种原因各有几条
@@ -136,7 +135,9 @@ private:
     std::vector<QueuedNotice> dropRepeats(std::deque<QueuedNotice> pending, std::int64_t now) const;
     // 可合并的 System 消息合成一条，落在其中最早那条的位置上；其余各自一条
     static std::vector<OutgoingMessage> groupIntoMessages(std::vector<QueuedNotice> notices);
-    SendOutcome send(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now);
+    // 名额已经占好（hasRateSlot）再调用；没发成时由它退还
+    SendOutcome send(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now,
+                     bool hasRateSlot);
     SendOutcome sendSystem(const OutgoingMessage &message, const OutboundTarget &target, std::int64_t now);
     void logUnsent(const Unsent &unsent);
 

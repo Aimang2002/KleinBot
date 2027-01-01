@@ -53,6 +53,17 @@ std::string currentReason()
     }
 }
 
+// 把计入每小时上限的几条从 message 里拿出来，两边都保持原来的先后
+template <typename Notice>
+std::vector<Notice> takeRateLimited(std::vector<Notice> &message)
+{
+    const auto firstLimited = std::stable_partition(message.begin(), message.end(), [](const Notice &part)
+                                                    { return !part.source.rateLimited; });
+    std::vector<Notice> limited(std::make_move_iterator(firstLimited), std::make_move_iterator(message.end()));
+    message.erase(firstLimited, message.end());
+    return limited;
+}
+
 bool isTerminal(OutreachDeliveryStatus status)
 {
     return status == OutreachDeliveryStatus::Sent || status == OutreachDeliveryStatus::Failed;
@@ -123,13 +134,22 @@ void OutreachOutbox::flush(std::int64_t now)
     Unsent unsent;
     for (OutgoingMessage &message : groupIntoMessages(dropRepeats(std::move(pending), now)))
     {
-        const SendOutcome outcome = send(message, *recipient, now);
-        if (outcome == SendOutcome::HandedOver || outcome == SendOutcome::Failed)
+        // 合成一条的只占一个名额。Persona 也先占名额再渲染：渲染要调模型，不能白花一次调用
+        const bool rateLimited = std::any_of(message.begin(), message.end(), [](const QueuedNotice &part)
+                                             { return part.source.rateLimited; });
+        const bool hasRateSlot = rateLimited && reserveRateSlot(now);
+        if (rateLimited && !hasRateSlot)
+        {
+            // 只有计入上限的要等；和它们合在一起的其余几条先发，紧急的不该被普通的拖住
+            OutgoingMessage waiting = takeRateLimited(message);
+            unsent.noRateSlot += waiting.size();
+            std::move(waiting.begin(), waiting.end(), std::back_inserter(unsent.notices));
+            if (message.empty())
+                continue;
+        }
+        if (send(message, *recipient, now, hasRateSlot) != SendOutcome::RendererFull)
             continue;
-        if (outcome == SendOutcome::NoRateSlot)
-            unsent.noRateSlot += message.size();
-        else
-            unsent.rendererFull += message.size();
+        unsent.rendererFull += message.size();
         std::move(message.begin(), message.end(), std::back_inserter(unsent.notices));
     }
     logUnsent(unsent);
@@ -203,20 +223,15 @@ std::vector<OutreachOutbox::OutgoingMessage> OutreachOutbox::groupIntoMessages(
 }
 
 OutreachOutbox::SendOutcome OutreachOutbox::send(const OutgoingMessage &message,
-                                                 const OutboundTarget &target, std::int64_t now)
+                                                 const OutboundTarget &target, std::int64_t now,
+                                                 bool hasRateSlot)
 {
-    // 合成一条的只占一个名额。Persona 也先占名额再渲染：渲染要调模型，不能白花一次调用
-    const bool rateLimited = std::any_of(message.begin(), message.end(), [](const QueuedNotice &part)
-                                         { return part.source.rateLimited; });
-    if (rateLimited && !reserveRateSlot(now))
-        return SendOutcome::NoRateSlot;
-
     // Persona 不合并，只有一条
     if (message.front().source.voice == OutreachVoice::Persona)
         return startPersona(message.front(), target, now);
 
     const SendOutcome outcome = sendSystem(message, target, now);
-    if (outcome == SendOutcome::Failed && rateLimited)
+    if (outcome == SendOutcome::Failed && hasRateSlot)
         releaseRateSlot(now);
     return outcome;
 }
