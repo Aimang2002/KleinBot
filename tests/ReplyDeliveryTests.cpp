@@ -175,6 +175,44 @@ TEST(ReplyDeliveryTest, ErrorAfterAPictureDoesNotQuoteAgain)
     EXPECT_EQ(world.executions(), Lines{"queued||program_error"});
 }
 
+// 工具给会话留的注记只进历史，跟在那句话后面；发出去的没有它
+TEST(ReplyDeliveryTest, NotesFromToolsStayInTheHistoryOnly)
+{
+    ReplyWorld world;
+    ToolResult drawn;
+    drawn.outbound_messages = {picture("a.png")};
+    drawn.terminal = true;
+    drawn.model_content = "画好了";
+    drawn.context_content = "[图在这里]";
+    world.addTool("draw", drawn);
+    world.chat = [](const ChatRequest &) { return callTool("draw", "{}"); };
+    world.message.handleMessage(privateText(kAsker, "画一张"));
+    EXPECT_EQ(world.parts.sender.texts, Lines{"画好了"});
+    EXPECT_EQ(world.parts.store.loadAll(kAsker).at(1).content, "画好了\n[图在这里]");
+}
+
+// 一直要工具：五轮之后只说一句“别再调了”，工具表不动（动了前缀缓存就作废），她照着已有的回答
+TEST(ReplyDeliveryTest, AfterTooManyToolRoundsSheAnswersWithWhatSheHas)
+{
+    ReplyWorld world;
+    ToolResult found;
+    found.model_content = "查到一点";
+    world.addTool("look", found);
+    const std::string wrapUp = "[系统注] 工具调用轮次已达上限，不得再调用任何工具。"
+                               "必须基于对话中已有的工具证据直接回答用户最初的问题，"
+                               "证据不足时明确说明具体缺了什么，不要请用户重试。";
+    world.chat = [wrapUp](const ChatRequest &request)
+    { return request.history.back().content == wrapUp ? answer("只查到这些") : callTool("look", "{}"); };
+    world.message.handleMessage(privateText(kAsker, "查一下"));
+
+    EXPECT_EQ(world.parts.sender.texts, Lines{"只查到这些"});
+    ASSERT_EQ(world.seen.chats.size(), 7U) << "第一次、五轮之后各一次、收尾一次";
+    EXPECT_EQ(world.seen.chats.back().tools, world.seen.chats.front().tools);
+    EXPECT_EQ(world.seen.chats.front().usage_label, "私聊回复");
+    for (std::size_t index = 1; index < world.seen.chats.size(); ++index)
+        EXPECT_EQ(world.seen.chats[index].usage_label, "私聊回复后续") << index;
+}
+
 // ---------- 太长与没说完 ----------
 
 // 只有第一段引用；每段的键都认得出是同一轮。段与段之间真的会停半秒，所以各只切两段

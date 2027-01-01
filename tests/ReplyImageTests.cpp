@@ -158,3 +158,48 @@ TEST(ReplyImageTest, ImageThatCannotBeFetchedIsDescribedAndNothingIsKept)
         EXPECT_EQ(groupImages(world), Lines{});
     }
 }
+
+// 图没附上、附上了、附上又被退回，当轮各说一句，只跟在那句话后面，一个字都不能变
+TEST(ReplyImageTest, TheModelIsToldWhetherItCanSeeThePicture)
+{
+    const std::string attached = "\n[系统注] 如果当前请求直接附带用户刚发送的图片，你可以查看它并直接回答，"
+                                 "不需要为了查看这张当前图片调用 inspect_image。";
+    const std::string notAttached =
+        "\n[系统注] 当前用户消息中的图片没有直接提供给你；涉及其内容时必须调用 inspect_image。";
+    const std::string takenBack =
+        "\n[系统注] 更正：上方提到的当前图片未能直接附上，涉及其内容时必须调用 inspect_image。";
+    enum class Model { CannotSee, Sees, RefusesThePicture };
+    for (const Model model : {Model::CannotSee, Model::Sees, Model::RefusesThePicture})
+    {
+        SCOPED_TRACE(static_cast<int>(model));
+        ReplyWorld world;
+        if (model != Model::CannotSee)
+            letTheModelSee(world);
+        if (model == Model::RefusesThePicture)
+            world.chat = [](const ChatRequest &request)
+            {
+                ChatResponse response = answer("好");
+                response.multimodal_unsupported = !request.history.back().images.empty();
+                return response;
+            };
+
+        world.message.handleMessage(withImage(privateText(kAsker, "看看这张"), savedPicture(world)));
+
+        const std::string words = world.parts.store.loadAll(kAsker).at(0).content;
+        EXPECT_EQ(world.lastWords(), words + (model == Model::CannotSee ? notAttached : attached));
+        ASSERT_EQ(world.seen.chats.size(), model == Model::RefusesThePicture ? 2U : 1U);
+        if (model == Model::RefusesThePicture)
+        {
+            EXPECT_EQ(world.seen.chats[1].history.back().content, words + attached + takenBack);
+            EXPECT_TRUE(world.seen.chats[1].history.back().images.empty());
+        }
+    }
+}
+
+// 没有图就一句都不说
+TEST(ReplyImageTest, WithoutAPictureNothingIsSaidAboutIt)
+{
+    ReplyWorld world;
+    world.message.handleMessage(privateText(kAsker, "在吗"));
+    EXPECT_EQ(world.lastWords(), "在吗");
+}
