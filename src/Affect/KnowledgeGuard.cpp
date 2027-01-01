@@ -254,178 +254,182 @@ bool KnowledgeGuard::markersHeard(const std::vector<std::string> &markers,
     return true;
 }
 
-bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunContext &context,
-                           std::string &reason)
+namespace
+{
+// 下面每个函数查一件事：返回没收的原因，空 = 没问题
+
+bool writesText(const KnowledgeChange &change)
+{
+    return change.op == "add" || change.op == "modify" || change.op == "merge";
+}
+
+bool addsEntry(const KnowledgeChange &change)
+{
+    return change.op == "add" || change.op == "merge";
+}
+
+// 合并（ADR-041）：写明合并哪几条
+std::string mergeProblem(const KnowledgeChange &change)
+{
+    std::vector<std::int64_t> sorted = change.mergeFrom;
+    std::sort(sorted.begin(), sorted.end());
+    const bool repeated = std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+    if (sorted.empty() || sorted.size() > KnowledgeRules::kMaxMergeSources || sorted.front() <= 0 || repeated ||
+        change.targetId != 0)
+        return "合并要写明合并哪几条，至多 " + std::to_string(KnowledgeRules::kMaxMergeSources) + " 条，不能重复";
+    return {};
+}
+
+// 谁能做什么（ADR-040 / ADR-041）：撤回是部署者的事；放下与检验是她自己在回想里的事；
+// 整理只做合并与放下，合并也只在整理里做
+std::string operationProblem(const KnowledgeChange &change, const KnowledgeRunContext &context)
 {
     const bool tidying = context.origin == "consolidation";
     if (context.origin != "reflection" && context.origin != "teaching" && !tidying)
-    {
-        reason = "来源只能是回想、教导或整理";
-        return false;
-    }
-    // 整理（ADR-041）只做合并与放下；合并也只在整理里做
-    const bool isMerge = change.op == "merge";
-    if (isMerge != tidying && !(tidying && change.op == "retire"))
-    {
-        reason = isMerge ? "合并只在整理里做" : "整理只做合并与放下";
-        return false;
-    }
-    if (isMerge)
-    {
-        std::vector<std::int64_t> sorted = change.mergeFrom;
-        std::sort(sorted.begin(), sorted.end());
-        if (sorted.empty() || sorted.size() > KnowledgeRules::kMaxMergeSources || sorted.front() <= 0 ||
-            std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end() || change.targetId != 0)
-        {
-            reason = "合并要写明合并哪几条，至多 " + std::to_string(KnowledgeRules::kMaxMergeSources) + " 条，不能重复";
-            return false;
-        }
-    }
-    else if (!oneOf(change.op, std::begin(kOps), std::end(kOps)))
-    {
-        reason = "op 只能是 add / modify / retire / withdraw / confirm / contradict";
-        return false;
-    }
-    // 谁能做什么（ADR-040）：撤回是部署者的事；放下与检验是她自己在回想里的事
+        return "来源只能是回想、教导或整理";
+    if (change.op == "merge")
+        return tidying ? mergeProblem(change) : std::string("合并只在整理里做");
+    if (tidying && change.op != "retire")
+        return "整理只做合并与放下";
+    if (!oneOf(change.op, std::begin(kOps), std::end(kOps)))
+        return "op 只能是 add / modify / retire / withdraw / confirm / contradict";
+
     const bool isCheck = change.op == "confirm" || change.op == "contradict";
     if (context.origin == "reflection" && change.op == "withdraw")
-    {
-        reason = "撤回是部署者的事；她自己放下用 retire";
-        return false;
-    }
+        return "撤回是部署者的事；她自己放下用 retire";
     if (context.origin == "teaching" && (isCheck || change.op == "retire"))
-    {
-        reason = "检验与放下只在回想里做";
-        return false;
-    }
+        return "检验与放下只在回想里做";
     // 一条检验对应一次经历：依据只能是那一次的 decision
     if (isCheck && (change.evidence.size() != 1 || change.evidence.front().rfind("decision:", 0) != 0))
-    {
-        reason = "检验要指明是哪一次经历";
-        return false;
-    }
-    if (change.targetId == 0)
-    {
-        if (!oneOf(change.kind, std::begin(kKinds), std::end(kKinds)))
-        {
-            reason = "kind 只能是 habit / style / group / person";
-            return false;
-        }
-        if (!validKey(change.key))
-        {
-            reason = "key 不能为空、不能含空白、不超过 64 字节";
-            return false;
-        }
-        // 新条目一律是全局的习惯或说话方式（ADR-035 / ADR-044）：行为不挂群、不挂人；关于群和人的事实
-        // 归群卡与人物卡。合并出来的只是习惯（整理不收说话方式，ADR-041）。按 kind/scope/key 找已有旧条目的
-        // 其余操作照旧核对作用域
-        const bool newKindAllowed = change.kind == "habit" || (change.kind == "style" && !isMerge);
-        if ((change.op == "add" || isMerge) &&
-            (!newKindAllowed || change.scopeGroup != 0 || change.scopeUser != 0))
-        {
-            reason = "新的认识一律是全局的习惯或说话方式，不挂群和人";
-            return false;
-        }
-        if (!scopeLegal(change.kind, change.scopeGroup, change.scopeUser, context, reason))
-            return false;
-    }
-    else if (change.targetId < 0)
-    {
-        reason = "编号不对";
-        return false;
-    }
+        return "检验要指明是哪一次经历";
+    return {};
+}
 
-    const bool writesText = change.op == "add" || change.op == "modify" || isMerge;
-    if (writesText)
-    {
-        if (blank(change.text))
-        {
-            reason = "正文不能为空";
-            return false;
-        }
-        if (!singleLine(change.text))
-        {
-            reason = "正文只能是一行";
-            return false;
-        }
-        if (!templateShaped(change.text, reason))
-            return false;
-    }
-    if ((change.op == "add" || isMerge) && blank(change.searchText))
-    {
-        reason = "新的认识要写检索词";
-        return false;
-    }
+// 动的是哪一条：给了编号的由账本去找，没给的要写明种类、key 与作用域
+std::string targetProblem(const KnowledgeChange &change, const KnowledgeRunContext &context)
+{
+    if (change.targetId != 0)
+        return change.targetId < 0 ? "编号不对" : "";
+    if (!oneOf(change.kind, std::begin(kKinds), std::end(kKinds)))
+        return "kind 只能是 habit / style / group / person";
+    if (!validKey(change.key))
+        return "key 不能为空、不能含空白、不超过 64 字节";
+    // 新条目一律是全局的习惯或说话方式（ADR-035 / ADR-044）：行为不挂群、不挂人；关于群和人的事实
+    // 归群卡与人物卡。合并出来的只是习惯（整理不收说话方式，ADR-041）。按 kind/scope/key 找已有旧条目的
+    // 其余操作照旧核对作用域
+    const bool newKindAllowed = change.kind == "habit" || (change.kind == "style" && change.op != "merge");
+    if (addsEntry(change) && (!newKindAllowed || change.scopeGroup != 0 || change.scopeUser != 0))
+        return "新的认识一律是全局的习惯或说话方式，不挂群和人";
+    std::string reason;
+    KnowledgeGuard::scopeLegal(change.kind, change.scopeGroup, change.scopeUser, context, reason);
+    return reason;
+}
+
+std::string textProblem(const KnowledgeChange &change)
+{
+    if (!writesText(change))
+        return {};
+    if (blank(change.text))
+        return "正文不能为空";
+    if (!singleLine(change.text))
+        return "正文只能是一行";
+    std::string reason;
+    KnowledgeGuard::templateShaped(change.text, reason);
+    return reason;
+}
+
+std::string searchTextProblem(const KnowledgeChange &change)
+{
+    if (addsEntry(change) && blank(change.searchText))
+        return "新的认识要写检索词";
     if (!singleLine(change.searchText) ||
         codepointsOf(change.searchText).size() > KnowledgeRules::kMaxSearchTextCodepoints)
-    {
-        reason = "检索词只能是一行、不超过 120 个字";
-        return false;
-    }
-    if (writesText && (utils::hasLongNumber(change.text) || utils::hasLongNumber(change.searchText)))
-    {
-        reason = "不能写群号或 QQ 号";
-        return false;
-    }
-    if (writesText && (KnowledgeGuard::mentionsNickname(change.text, context.presentNicknames) ||
-                       KnowledgeGuard::mentionsNickname(change.searchText, context.presentNicknames)))
-    {
-        reason = "不能写在场的人的昵称";
-        return false;
-    }
-    // 说话方式（ADR-044）：kind 是这一条自己的（改已有条目时由账本换成那一条的 kind）。正文要有标记；
-    // 回想写的，每个标记都要有多人、多条消息的证据——一个人的说法、偶然的一两句不算群里的说话方式
-    if (change.kind == "style" && writesText)
-    {
-        const std::vector<std::string> markers = styleMarkers(change.text, MarkerSpan::BeforeExample);
-        if (markers.empty())
-        {
-            reason = "说话方式要把那个词或符号原样写出来，用引号“”括起（不超过 " +
-                     std::to_string(kMaxMarkerCodepoints) + " 个字）";
-            return false;
-        }
-        if (context.origin == "reflection" && !markersHeard(markers, context.utterances, reason))
-            return false;
-    }
-    // 照抄：与 habit 同一条规则查原文。说话方式另把正文、检索词与材料都去掉引号符号再查一次：几个相邻的
-    // 标记拼起来、或材料里本来带着引号，都不能让一整句绕过去。单个标记至多 kMaxMarkerCodepoints 个码点，
-    // 自己不会凑满照抄的长度，所以原样写出标记不用另开口子
-    bool copied = !context.material.empty() && (utils::quotesMaterial(change.text, context.material) ||
-                                                utils::quotesMaterial(change.searchText, context.material));
-    if (!copied && change.kind == "style" && writesText && !context.material.empty())
-    {
-        std::vector<std::string> plainMaterial;
-        for (const std::string &line : context.material)
-            plainMaterial.push_back(withoutQuoteMarks(line));
-        copied = utils::quotesMaterial(withoutQuoteMarks(change.text), plainMaterial) ||
-                 utils::quotesMaterial(withoutQuoteMarks(change.searchText), plainMaterial);
-    }
-    if (copied)
-    {
-        reason = "照抄了群聊原文";
-        return false;
-    }
+        return "检索词只能是一行、不超过 120 个字";
+    return {};
+}
 
-    if (context.origin == "reflection" && change.evidence.empty())
-    {
-        reason = "回想的改动必须带依据";
+std::string identityProblem(const KnowledgeChange &change, const KnowledgeRunContext &context)
+{
+    if (!writesText(change))
+        return {};
+    if (utils::hasLongNumber(change.text) || utils::hasLongNumber(change.searchText))
+        return "不能写群号或 QQ 号";
+    if (KnowledgeGuard::mentionsNickname(change.text, context.presentNicknames) ||
+        KnowledgeGuard::mentionsNickname(change.searchText, context.presentNicknames))
+        return "不能写在场的人的昵称";
+    return {};
+}
+
+// 说话方式（ADR-044）：kind 是这一条自己的（改已有条目时由账本换成那一条的 kind）。正文要有标记；
+// 回想写的，每个标记都要有多人、多条消息的证据——一个人的说法、偶然的一两句不算群里的说话方式
+std::string styleProblem(const KnowledgeChange &change, const KnowledgeRunContext &context)
+{
+    if (change.kind != "style" || !writesText(change))
+        return {};
+    const std::vector<std::string> markers =
+        KnowledgeGuard::styleMarkers(change.text, KnowledgeGuard::MarkerSpan::BeforeExample);
+    if (markers.empty())
+        return "说话方式要把那个词或符号原样写出来，用引号“”括起（不超过 " +
+               std::to_string(KnowledgeGuard::kMaxMarkerCodepoints) + " 个字）";
+    std::string reason;
+    if (context.origin == "reflection")
+        KnowledgeGuard::markersHeard(markers, context.utterances, reason);
+    return reason;
+}
+
+// 照抄：与 habit 同一条规则查原文。说话方式另把正文、检索词与材料都去掉引号符号再查一次：几个相邻的
+// 标记拼起来、或材料里本来带着引号，都不能让一整句绕过去。单个标记至多 kMaxMarkerCodepoints 个码点，
+// 自己不会凑满照抄的长度，所以原样写出标记不用另开口子
+bool copiesMaterial(const KnowledgeChange &change, const std::vector<std::string> &material)
+{
+    if (material.empty())
         return false;
-    }
+    if (utils::quotesMaterial(change.text, material) || utils::quotesMaterial(change.searchText, material))
+        return true;
+    if (change.kind != "style" || !writesText(change))
+        return false;
+    std::vector<std::string> plainMaterial;
+    for (const std::string &line : material)
+        plainMaterial.push_back(withoutQuoteMarks(line));
+    return utils::quotesMaterial(withoutQuoteMarks(change.text), plainMaterial) ||
+           utils::quotesMaterial(withoutQuoteMarks(change.searchText), plainMaterial);
+}
+
+std::string evidenceProblem(const KnowledgeChange &change, const KnowledgeRunContext &context)
+{
+    if (context.origin == "reflection" && change.evidence.empty())
+        return "回想的改动必须带依据";
     for (const std::string &id : change.evidence)
     {
-        const bool shaped = id.rfind("decision:", 0) == 0 || id.rfind("feedback:", 0) == 0;
-        if (!shaped)
-        {
-            reason = "依据只能是 decision:<id> 或 feedback:<id>";
-            return false;
-        }
+        if (id.rfind("decision:", 0) != 0 && id.rfind("feedback:", 0) != 0)
+            return "依据只能是 decision:<id> 或 feedback:<id>";
         if (!context.evidenceExists || !context.evidenceExists(id))
-        {
-            reason = "依据不存在";
-            return false;
-        }
+            return "依据不存在";
     }
-    return true;
+    return {};
+}
+} // namespace
+
+// 按顺序查，报第一个问题。依据放最后：只有它要读决策库
+bool KnowledgeGuard::check(const KnowledgeChange &change, const KnowledgeRunContext &context,
+                           std::string &reason)
+{
+    reason = operationProblem(change, context);
+    if (reason.empty())
+        reason = targetProblem(change, context);
+    if (reason.empty())
+        reason = textProblem(change);
+    if (reason.empty())
+        reason = searchTextProblem(change);
+    if (reason.empty())
+        reason = identityProblem(change, context);
+    if (reason.empty())
+        reason = styleProblem(change, context);
+    if (reason.empty() && copiesMaterial(change, context.material))
+        reason = "照抄了群聊原文";
+    if (reason.empty())
+        reason = evidenceProblem(change, context);
+    return reason.empty();
 }
 
 std::function<bool(const std::string &)> evidenceCheckerFor(const DecisionStore &store)

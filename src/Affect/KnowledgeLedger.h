@@ -273,7 +273,21 @@ public:
     bool writeMeta(const std::string &key, const std::string &value);
 
 private:
+    // 过了代码护栏的一条改动；rejected 非空 = 没过，写原因
+    struct GuardedChange
+    {
+        KnowledgeChange change; // 按编号改的，kind 换成那一条自己的；不能长期保存的理由已经去掉
+        std::string rejected;
+    };
+
     std::int64_t now() const { return clock(); }
+    // 锁外：代码校验与条数上限
+    std::vector<GuardedChange> guard(const std::vector<KnowledgeChange> &changes, const KnowledgeRunContext &context,
+                                     const std::string &runId) const;
+    std::vector<GuardedChange> withOwnKinds(const std::vector<KnowledgeChange> &changes) const;
+    // 锁内、事务内：逐条对照账本状态核对并写入（KnowledgeChanges）；返回 false = 库没写进去，要整次撤销
+    bool writeLocked(const std::vector<GuardedChange> &guarded, const KnowledgeRunContext &context,
+                     KnowledgeRunResult &result);
 
     const std::string path;
     const std::function<std::int64_t()> clock;
