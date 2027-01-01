@@ -269,9 +269,11 @@ private:
                      const std::vector<ChatMessage> &history,
                      const std::function<ToolLoopResult(std::vector<ChatMessage> &)> &say,
                      TurnOutcome &outcome) const;
-    // 决定与执行的记录；返回执行 id，没开记录时为空
+    // 决定与执行的记录（落哪几行归 affect::TurnRecord）；返回执行 id，没开记录时为空
     std::string record(const TurnSettings &settings, const TurnStart &start, const TurnMaterial &material,
                        const TurnPlan &plan, const TurnOutcome &outcome, bool speak, TurnSession &session) const;
+    void fileReaction(const std::string &previousDecision, const std::string &thisDecision,
+                      const affect::BehaviorPlan &plan) const;
     void speak(std::uint64_t groupId, const EngagementTurn &turn, const std::string &correlationId) const;
     void updateMood(std::uint64_t groupId, const std::string &speech, TurnSession &session) const;
     // 她的一条出站：先入群缓冲，再投递（会话轮唯一出站路径）。correlationId 是回执关联键（R0.2），两边

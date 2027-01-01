@@ -6,6 +6,7 @@
 #include "../Affect/InTheMoment.h"
 #include "../Affect/PlanTask.h"
 #include "../Affect/ReplyCheck.h"
+#include "../Affect/TurnRecord.h"
 #include "../Application/ReplyConstraints.h"
 #include "../Application/ToolGuidance.h"
 #include "../Application/ToolPolicyFilter.h"
@@ -234,6 +235,17 @@ const char *actionOf(EngagementTurn::Kind kind)
         break;
     }
     return "no_reply";
+}
+
+// 写进记录的：她这一轮做了什么、说了什么
+affect::TurnOutcome doneIn(const TurnOutcome &outcome)
+{
+    affect::TurnOutcome done;
+    done.action = actionOf(outcome.turn.kind);
+    if (!utils::trim(outcome.turn.text).empty())
+        done.text = outcome.turn.text;
+    done.checkDeviation = outcome.deviation;
+    return done;
 }
 } // namespace
 
@@ -824,48 +836,39 @@ std::string GroupTurn::record(const TurnSettings &settings, const TurnStart &sta
                               const TurnPlan &plan, const TurnOutcome &outcome, bool speak,
                               TurnSession &session) const
 {
-    if (!settings.recording)
-        return {};
-    const char *const action = actionOf(outcome.turn.kind);
-    const char *const source = decisionSourceOf(start.reason);
-    // 没先问策略时，事后记下实际发生的动作
-    const std::string decisionId = parts.decisionRecorder->recordDecision(
-        settings.policyDecides
-            ? affect::makePolicyDecision(source, start.groupId, 0, std::string(), plan.decision, *settings.policy,
-                                         plan.card)
-            : affect::makeBaselineDecision(source, start.groupId, 0, std::string(), action));
-    if (decisionId.empty())
-        return {};
-    // 当场察觉（经历层 E2，ADR-028）：计划里写了她对上一句之后大家反应的读法，就记成上一句那次决策的
-    // 反馈。不加调用；影子期同样记
-    if (settings.policyDecides)
-    {
-        if (std::optional<affect::FeedbackRecord> feedback =
-                affect::inTheMomentFeedback(start.previousSpeechDecision, decisionId, plan.decision.plan))
-            parts.decisionRecorder->recordFeedback(std::move(*feedback));
-    }
-    if (speak)
-        session.noteSpeechDecision(decisionId);
-
-    // queued 只代表已交给出站队列，协议端答复到达后由回执推进
-    affect::ExecutionRecord execution;
-    execution.executionId = affect::DecisionRecorder::newExecutionId();
-    execution.decisionId = decisionId;
-    execution.status = speak && parts.sender != nullptr ? "queued" : "skipped";
-    execution.actualText = utils::trim(outcome.turn.text).empty() ? std::string() : outcome.turn.text;
+    // 记不记在一轮开头就定了：想的时候才打开，判定器没问过，这一轮不补记
+    affect::TurnRecord record(settings.recording ? parts.decisionRecorder : nullptr,
+                              {decisionSourceOf(start.reason), start.groupId, 0, std::string()});
+    affect::TurnOutcome done = doneIn(outcome);
+    done.sending = speak && parts.sender != nullptr;
     // 可追溯（S3d，ADR-039）：按计划沉默时没请求主模型，什么也没拿到
     if (!plan.silent)
-        execution.recallJson = recallJson(material.recalled, outcome.lookedUp);
-    // 影子期计划没约束她，与实际动作之差留给导出分析；生效期记下她实际做了什么
-    if (settings.policyDecides && !plan.enforced)
-        execution.deviationReason = affect::kShadowMark;
-    else if (settings.policyDecides && plan.decision.plan.action != action)
-        execution.deviationReason = std::string("model_override:") + action;
-    if (!outcome.deviation.empty())
-        execution.deviationReason += (execution.deviationReason.empty() ? "" : ";") + outcome.deviation;
-    const std::string executionId = execution.executionId;
-    parts.decisionRecorder->recordExecution(std::move(execution));
-    return executionId;
+    {
+        done.given = material.recalled;
+        done.lookedUp = outcome.lookedUp;
+    }
+
+    if (settings.policyDecides)
+        record.decidedByPolicy(plan.decision, *settings.policy, plan.card, plan.enforced);
+    else
+        record.decidedAsBaseline(done.action);
+    if (record.decisionId().empty())
+        return {};
+    if (settings.policyDecides)
+        fileReaction(start.previousSpeechDecision, record.decisionId(), plan.decision.plan);
+    if (speak)
+        session.noteSpeechDecision(record.decisionId());
+    return record.aboutToSend(done);
+}
+
+// 当场察觉（经历层 E2，ADR-028）：计划里写了她对上一句之后大家反应的读法，就记成上一句那次决策的
+// 反馈。不加调用；影子期同样记
+void GroupTurn::fileReaction(const std::string &previousDecision, const std::string &thisDecision,
+                             const affect::BehaviorPlan &plan) const
+{
+    if (std::optional<affect::FeedbackRecord> feedback =
+            affect::inTheMomentFeedback(previousDecision, thisDecision, plan))
+        parts.decisionRecorder->recordFeedback(std::move(*feedback));
 }
 
 void GroupTurn::speak(std::uint64_t groupId, const EngagementTurn &turn, const std::string &correlationId) const
