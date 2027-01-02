@@ -1,8 +1,10 @@
 #ifndef CHATREQUEST_H
 #define CHATREQUEST_H
 
-#include <vector>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 // 单条工具调用请求（assistant 决定要调的工具）
 struct ToolCallRequest
@@ -12,11 +14,20 @@ struct ToolCallRequest
     std::string arguments; // JSON 字符串形式的参数
 };
 
+// 一张编码成文字的图，常有几 MB。同一轮里请求会整份复制（改几句再问、重说一次），图不跟着复制：
+// 大家指着同一份，谁也不改，最后一个用完的释放
+using EncodedImage = std::shared_ptr<const std::string>;
+
+inline EncodedImage encodedImage(std::string base64)
+{
+    return std::make_shared<const std::string>(std::move(base64));
+}
+
 struct ChatImageContent
 {
     std::string asset_id;
     std::string mime_type = "image/jpeg";
-    std::string base64_data;
+    EncodedImage base64_data; // 放进请求的一定有值（routeCurrentImage 挡掉没读到的）
 };
 
 struct ChatMessage

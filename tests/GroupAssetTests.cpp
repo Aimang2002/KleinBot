@@ -66,6 +66,19 @@ TEST(GroupAssetStoreTest, SecondInstanceUsesOwnTableAndPrefixInSameDatabase)
     EXPECT_TRUE(group.find(88, ours->asset_id).has_value());
     EXPECT_EQ(group.readBase64(*ours), "d29ybGQ=");
 
+    // 大图分段读、分段编：段的边界前后、末尾补几个“=”，都和整张一次编的一样
+    for (const std::size_t groups : {16383U, 16384U, 16385U, 40000U}) // 一段 48 KB = 16384 组
+        for (const std::string tail : {"", "aA==", "aGk="})
+        {
+            std::string expected;
+            for (std::size_t index = 0; index < groups; ++index)
+                expected += index % 7 == 0 ? "a+/9" : "d29y";
+            expected += tail;
+            const auto large = group.saveBase64(88, expected, "inbound", "", 0);
+            ASSERT_TRUE(large.has_value());
+            EXPECT_TRUE(group.readBase64(*large) == expected) << groups << " 组，结尾 " << tail;
+        }
+
     // 按来源消息 / 本地路径反查
     EXPECT_EQ(group.findBySourceMessage(88, 2)->asset_id, ours->asset_id);
     EXPECT_FALSE(group.findBySourceMessage(88, 0).has_value());

@@ -840,7 +840,7 @@ int main(int argc, char **argv)
 	// store 为空，不起线程）；glance.enabled 与视觉是否就绪（按活值与注册表现判，注册表形态
 	// 只填名字也算）都在每张图入队时判断，改了下一张图即生效。seam 每次调用按活值解析端点；
 	// 每群每分钟预算每张图取一次
-	GlanceService glanceService(groupContextStore.get(), &groupImageAssets, liveSettings.glance);
+	GlanceService glanceService(groupContextStore.get(), liveSettings.glance);
 	glanceService.setVisionReady([visionEndpoint]()
 		{ return modelEndpointReadinessText(visionEndpoint(), "视觉", "models.vision").empty(); });
 	glanceService.setVision(

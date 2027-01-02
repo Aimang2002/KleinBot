@@ -16,7 +16,7 @@ namespace
 {
 ChatImageContent sampleImage()
 {
-    return {"asset-1", "image/png", "aGVsbG8="};
+    return {"asset-1", "image/png", encodedImage("aGVsbG8=")};
 }
 }
 
@@ -553,4 +553,31 @@ TEST(ModelRegistryTest, ReadsVisionCapabilityInLegacyAndPerModelForms)
     ASSERT_TRUE(plain.has_value());
     EXPECT_FALSE(plain->hasVision("plain-model"));
     std::filesystem::remove(path);
+}
+
+// 一轮里要重发、重说时会复制整份请求：图有几 MB，几份请求共用同一份
+TEST(CurrentImageRoutingTest, CopiedRequestsShareTheSameImage)
+{
+    ChatRequest request;
+    request.history.push_back({"user", "看一下"});
+    request.history.back().images.push_back(sampleImage());
+    const ChatRequest retry = request;
+    EXPECT_EQ(retry.history[0].images[0].base64_data.get(), request.history[0].images[0].base64_data.get());
+
+    removeRequestImages(request);
+    EXPECT_EQ(*retry.history[0].images[0].base64_data, "aGVsbG8=") << "一份请求放下了图，另一份还在用";
+}
+
+// 两条 user 消息并成一条时图是挪过去的，不能丢
+TEST(ChatPayloadBuilderTest, AnthropicKeepsTheImageWhenMergingUserMessages)
+{
+    ChatRequest request;
+    request.history.push_back({"user", "前一句"});
+    request.history.push_back({"user", "看这张"});
+    request.history.back().images.push_back(sampleImage());
+    const nlohmann::json messages = ChatPayloadBuilder::anthropic("m", request, 100)["messages"];
+    ASSERT_EQ(messages.size(), 1U);
+    ASSERT_EQ(messages[0]["content"].size(), 3U);
+    EXPECT_EQ(messages[0]["content"][1]["source"]["data"], "aGVsbG8=");
+    EXPECT_EQ(messages[0]["content"][2]["text"], "看这张");
 }

@@ -38,6 +38,25 @@ std::string unifiedFinishReason(const std::string &stopReason)
         return "content_filter";
     return stopReason;
 }
+
+// 图有几 MB，一层层往里放时都是挪，不复制；拼请求用的 JSON 出了这里就释放，等模型回答时只留着要发的那一份
+std::string visionPayload(const std::string &modelName, const std::string &prompt, const std::string &base64)
+{
+    nlohmann::json content = nlohmann::json::array();
+    content.push_back({{"type", "image"},
+                       {"source",
+                        {{"type", "base64"}, {"media_type", image_mime::fromBase64(base64)}, {"data", base64}}}});
+    content.push_back({{"type", "text"}, {"text", prompt}});
+
+    nlohmann::json messages = nlohmann::json::array();
+    messages.push_back({{"role", "user"}, {"content", std::move(content)}});
+
+    nlohmann::json payload;
+    payload["model"] = modelName;
+    payload["max_tokens"] = DEFAULT_MAX_TOKENS;
+    payload["messages"] = std::move(messages);
+    return request_body::serialize(payload);
+}
 }
 
 ChatResponse AnthropicStandard::request_chat(const ChatModel &model, const std::string &model_name, const ChatRequest &request)
@@ -49,10 +68,9 @@ ChatResponse AnthropicStandard::request_chat(const ChatModel &model, const std::
         return deserialize_result;
     }
 
-    nlohmann::json payload_json = ChatPayloadBuilder::anthropic(
-        model_name, request, DEFAULT_MAX_TOKENS);
     const bool multimodalRequest = ChatPayloadBuilder::imageCount(request) > 0;
-    std::string payload = request_body::serialize(payload_json);
+    const std::string payload =
+        request_body::serialize(ChatPayloadBuilder::anthropic(model_name, request, DEFAULT_MAX_TOKENS));
     LOG_DEBUG("发送模型请求：消息数 " + std::to_string(request.history.size()) +
               "，图片数 " + std::to_string(ChatPayloadBuilder::imageCount(request)));
 
@@ -80,23 +98,7 @@ VisionResponse AnthropicStandard::request_vision(const ChatModel &model, const s
         response.cancelled = true;
         return response;
     }
-    nlohmann::json image_source;
-    image_source["type"] = "base64";
-    image_source["media_type"] = image_mime::fromBase64(base64);
-    image_source["data"] = base64;
-
-    nlohmann::json content = nlohmann::json::array();
-    content.push_back({{"type", "image"}, {"source", image_source}});
-    content.push_back({{"type", "text"}, {"text", prompt}});
-
-    nlohmann::json messages = nlohmann::json::array();
-    messages.push_back({{"role", "user"}, {"content", content}});
-
-    nlohmann::json payload_json;
-    payload_json["model"] = model_name;
-    payload_json["max_tokens"] = DEFAULT_MAX_TOKENS;
-    payload_json["messages"] = messages;
-    std::string payload = request_body::serialize(payload_json);
+    const std::string payload = visionPayload(model_name, prompt, base64);
 
     const model_http::Reply reply =
         model_http::postJson(model, authHeaders, payload, network.get()->proxy, running);

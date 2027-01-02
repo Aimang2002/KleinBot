@@ -335,6 +335,7 @@ TEST(KnowledgeRecallTest, Fnv1a64KnownVectors)
     EXPECT_EQ(utils::fnv1a64(""), 14695981039346656037ULL);
     EXPECT_EQ(utils::fnv1a64("a"), 0xaf63dc4c8601ec8cULL);
     EXPECT_EQ(utils::fnv1a64("foobar"), 0x85944171f73967e8ULL);
+    EXPECT_EQ(utils::fnv1a64("bar", utils::fnv1a64("foo")), utils::fnv1a64("foobar")) << "分段算与一次算完相同";
 }
 
 // ---- 说话方式（ADR-044）：不占 6 / 10 条的名额，按这一轮现场里群友有没有在用它的标记带 ----

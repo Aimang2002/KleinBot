@@ -338,7 +338,7 @@ TEST(ContinuousAtReplyTest, AModelThatRefusesTheImageOnlyChangesTheTail)
 {
     ContinuousWorld world;
     letTheModelSee(world);
-    ChatImageContent image{"gimg_1", "image/png", "aGVsbG8="};
+    ChatImageContent image{"gimg_1", "image/png", encodedImage("aGVsbG8=")};
     ConversationScope scope;
     scope.speaker = kAsker;
     ReplyExtras extras;

@@ -50,11 +50,17 @@ std::string base64Decode(std::string input)
     return output;
 }
 
+std::size_t base64Length(std::size_t byteCount)
+{
+    return (byteCount + 2) / 3 * 4;
+}
+
 std::string base64Encode(const std::string &bytes)
 {
     const std::string alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string result;
+    result.reserve(base64Length(bytes.size()));
     unsigned int value = 0;
     int bits = -6;
     for (unsigned char character : bytes)
@@ -439,8 +445,21 @@ std::string ImageAssetStore::readBase64(const ImageAsset &asset) const
     std::ifstream file(asset.local_path, std::ios::binary);
     if (!file.is_open())
         return {};
-    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    return base64Encode(bytes);
+    std::error_code unknownSize; // 取不到大小也照样读，只是边读边扩
+    const std::uintmax_t size = std::filesystem::file_size(asset.local_path, unknownSize);
+    std::string base64;
+    if (!unknownSize)
+        base64.reserve(base64Length(static_cast<std::size_t>(size)));
+
+    // 读一段编一段，原图不整个进内存。每段是 3 的倍数，只有最后一段才会补“=”
+    constexpr std::size_t kPieceBytes = 48 * 1024;
+    std::string piece(kPieceBytes, '\0');
+    while (file.read(piece.data(), static_cast<std::streamsize>(piece.size())) || file.gcount() > 0)
+    {
+        piece.resize(static_cast<std::size_t>(file.gcount()));
+        base64 += base64Encode(piece);
+    }
+    return base64;
 }
 
 void ImageAssetStore::attachToConversation(uint64_t user_id, const std::string &asset_id,

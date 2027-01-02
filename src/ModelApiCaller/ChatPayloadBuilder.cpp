@@ -20,7 +20,7 @@ nlohmann::json openAIContent(const ChatMessage &message)
     {
         content.push_back({
             {"type", "image_url"},
-            {"image_url", {{"url", "data:" + image.mime_type + ";base64," + image.base64_data}}}
+            {"image_url", {{"url", "data:" + image.mime_type + ";base64," + *image.base64_data}}}
         });
     }
     return content;
@@ -39,7 +39,7 @@ nlohmann::json anthropicContent(const ChatMessage &message)
             {"source", {
                 {"type", "base64"},
                 {"media_type", image.mime_type},
-                {"data", image.base64_data}
+                {"data", *image.base64_data}
             }}
         });
     }
@@ -218,15 +218,15 @@ nlohmann::json ChatPayloadBuilder::anthropic(const std::string &modelName,
                 target = nlohmann::json::array(
                     {{{"type", "text"}, {"text", text}}});
             }
-            const nlohmann::json &source = messages[i]["content"];
+            nlohmann::json &source = messages[i]["content"]; // 这一条接着就删，里面的图直接挪走
             if (source.is_string())
             {
                 target.push_back({{"type", "text"}, {"text", source.get<std::string>()}});
             }
             else if (source.is_array())
             {
-                for (const auto &block : source)
-                    target.push_back(block);
+                for (nlohmann::json &block : source)
+                    target.push_back(std::move(block));
             }
             messages.erase(messages.begin() + static_cast<long>(i));
         }

@@ -32,7 +32,7 @@ IncomingWords readIncoming(const InboundMessage &message, ImageAssetStore &perso
     }
     words.text = describeForReply(message, formatImagePlaceholder(asset->asset_id, "inbound"));
     words.image = ChatImageContent{asset->asset_id, asset->mime_type.empty() ? "image/jpeg" : asset->mime_type,
-                                   personalImages.readBase64(*asset)};
+                                   encodedImage(personalImages.readBase64(*asset))};
     if (!inGroupLibrary)
         words.personalAssetId = asset->asset_id;
     return words;

@@ -45,7 +45,6 @@
 #include <unordered_map>
 
 class GroupContextStore;
-class ImageAssetStore;
 
 // 一张待瞥视的群图片：seq 定位群缓冲里的记录，asset 是已入群库的图片
 struct GlanceJob
@@ -73,8 +72,7 @@ public:
     static constexpr std::size_t kMaxCaptionCodePoints = 80;
 
     // options：组合根的活值（ADR-023）。enabled 在入队时读，预算每张图开头取一次
-    GlanceService(GroupContextStore *store, const ImageAssetStore *assets,
-                  const Live<GlanceOptions> &options);
+    GlanceService(GroupContextStore *store, const Live<GlanceOptions> &options);
     ~GlanceService();
 
     GlanceService(const GlanceService &) = delete;
@@ -115,10 +113,8 @@ private:
     bool takeBudget(std::uint64_t groupId, int perGroupPerMinute);
     void writeCaption(const GlanceJob &job, const std::string &caption);
     void markUnseen(const GlanceJob &job);
-    std::string readFingerprintSource(const ImageAsset &asset) const;
 
     GroupContextStore *const store;
-    const ImageAssetStore *const assets;
     const Live<GlanceOptions> &options;
     Vision vision;
     VisionReady visionReady;

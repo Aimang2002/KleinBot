@@ -12,6 +12,7 @@
 #include "../../utils/JsonRead.h"
 #include "../../Library/nlohmann/json.hpp"
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -30,6 +31,33 @@ std::string argumentsText(const nlohmann::json &function)
     const nlohmann::json &arguments = function["arguments"];
     return arguments.is_structured() ? arguments.dump() : json_read::valueOr(function, "arguments", "{}");
 }
+
+// 等模型回答可能要几十秒，这段时间只留着要发的那一份：拼请求用的 JSON 出了下面两个函数就释放
+std::string chatPayload(const std::string &modelName, const ChatRequest &request, bool withSampling)
+{
+    nlohmann::json payload = ChatPayloadBuilder::openAI(modelName, request);
+    if (!withSampling)
+        for (const char *name : {"temperature", "frequency_penalty", "presence_penalty"})
+            payload.erase(name);
+    return request_body::serialize(payload);
+}
+
+std::string visionPayload(const std::string &modelName, const std::string &prompt, const std::string &base64)
+{
+    // 图有几 MB，一层层往里放时都是挪，不复制
+    nlohmann::json content = nlohmann::json::array();
+    content.push_back({{"type", "text"}, {"text", prompt}});
+    content.push_back({{"type", "image_url"},
+                       {"image_url", {{"url", "data:" + image_mime::fromBase64(base64) + ";base64," + base64}}}});
+
+    nlohmann::json messages = nlohmann::json::array();
+    messages.push_back({{"role", "user"}, {"content", std::move(content)}});
+
+    nlohmann::json payload;
+    payload["model"] = modelName;
+    payload["messages"] = std::move(messages);
+    return request_body::serialize(payload);
+}
 }
 
 ChatResponse OpenAIStandard::request_chat(const ChatModel &model, const std::string &model_name, const ChatRequest &request)
@@ -46,9 +74,8 @@ ChatResponse OpenAIStandard::request_chat(const ChatModel &model, const std::str
 
     ChatResponse deserialize_result; // 反序列化response
 
-    nlohmann::json payload_json = ChatPayloadBuilder::openAI(model_name, request);
     const bool multimodalRequest = ChatPayloadBuilder::imageCount(request) > 0;
-    std::string payload = request_body::serialize(payload_json);
+    std::string payload = chatPayload(model_name, request, true);
     LOG_DEBUG("发送模型请求：消息数 " + std::to_string(request.history.size()) +
               "，图片数 " + std::to_string(ChatPayloadBuilder::imageCount(request)));
 
@@ -72,10 +99,7 @@ ChatResponse OpenAIStandard::request_chat(const ChatModel &model, const std::str
     {
         // 可能是有不支持的参数，改为不带参数的请求方式
         LOG_WARNING("400错误，改为不带参数的请求且重新请求");
-        payload_json.erase("temperature");
-        payload_json.erase("frequency_penalty");
-        payload_json.erase("presence_penalty");
-        payload = request_body::serialize(payload_json);
+        payload = chatPayload(model_name, request, false);
         reply = model_http::postJson(model, authHeaders, payload, networkOptions->proxy,
                                      running, request.timeout_ms);
         if (CurlRequestControl::cancellationRequested(running))
@@ -102,18 +126,7 @@ VisionResponse OpenAIStandard::request_vision(const ChatModel &model, const std:
         response.cancelled = true;
         return response;
     }
-    nlohmann::json content = nlohmann::json::array();
-    content.push_back({{"type", "text"}, {"text", prompt}});
-    const std::string imageUrl = "data:" + image_mime::fromBase64(base64) + ";base64," + base64;
-    content.push_back({{"type", "image_url"}, {"image_url", {{"url", imageUrl}}}});
-
-    nlohmann::json messages = nlohmann::json::array();
-    messages.push_back({{"role", "user"}, {"content", content}});
-
-    nlohmann::json payload_json;
-    payload_json["model"] = model_name;
-    payload_json["messages"] = messages;
-    std::string payload = request_body::serialize(payload_json);
+    const std::string payload = visionPayload(model_name, prompt, base64);
 
     // 发送请求
     const model_http::Reply reply =

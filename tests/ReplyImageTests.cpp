@@ -50,7 +50,7 @@ Lines groupImages(ReplyWorld &world)
 void expectPictureAttached(const ChatRequest &request)
 {
     ASSERT_EQ(request.history.back().images.size(), 1U);
-    EXPECT_EQ(request.history.back().images[0].base64_data, kPictureBase64);
+    EXPECT_EQ(*request.history.back().images[0].base64_data, kPictureBase64);
     EXPECT_EQ(request.history.back().images[0].mime_type, "image/png");
 }
 } // namespace

@@ -9,7 +9,8 @@ CurrentImageRoute routeCurrentImage(ChatRequest &request, const ChatModel &model
 {
     if (!image.has_value())
         return CurrentImageRoute::None;
-    if (!model.hasVision(modelName) || image->base64_data.empty())
+    const bool unreadable = image->base64_data == nullptr || image->base64_data->empty();
+    if (!model.hasVision(modelName) || unreadable)
         return CurrentImageRoute::ToolFallback;
 
     for (auto iterator = request.history.rbegin(); iterator != request.history.rend(); ++iterator)
