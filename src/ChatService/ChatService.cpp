@@ -242,7 +242,7 @@ std::optional<ChatService::PreparedRequest> ChatService::prepare(const Conversat
 
     appendTurnNotes(request, prepared.imageRoute, extras.tailNote, constraints);
     prepared.recalled = attachMemory(request, scope, text, question, historyIsReady);
-    // 早前对话摘要与召回证据同一注入点，后注入以位于召回块之前；只改请求副本
+    // 早前对话摘要挂在窗口的第一句上；只剩一句时和召回块同在一条，后注入才能排在它前面。只改请求副本
     if (!digest.empty() && !attachDigestContext(request, digest))
         LOG_WARNING("早前对话摘要注入失败：请求中没有 user 消息");
     // 没有只这一次用的东西，就不留空的一条：现成的历史原样发出，下一次才能接着用它的缓存

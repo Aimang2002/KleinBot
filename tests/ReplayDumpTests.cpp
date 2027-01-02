@@ -686,7 +686,8 @@ TEST(AtReplyDumpTest, CurrentBaselineRollingDigestMixesPrivateAndGroupLines)
     const std::string material = request.at("digest_requests")[0].at("user").get<std::string>();
     EXPECT_NE(material.find("用户: 我把小说草稿发你，帮我看看"), std::string::npos) << "私聊";
     EXPECT_NE(material.find("用户: 小说里那个灯塔叫什么好"), std::string::npos) << "本群";
-    EXPECT_NE(questionText(request).find(scene.at("context_digest").get<std::string>()), std::string::npos);
+    EXPECT_NE(request.at("messages").front().dump().find(scene.at("context_digest").get<std::string>()),
+              std::string::npos) << "摘要挂在窗口的第一句上";
     EXPECT_LT(historyContents(request).size(), scene.at("history").size()) << "较早的原文移出了窗口";
 }
 
@@ -894,10 +895,13 @@ json privateScene(const std::string &name)
     return json::parse(input, nullptr, false);
 }
 
-const std::string kPrivateKnowledgeTitle = "\n[系统注] [你的认识]\n";
+const std::string kPrivateKnowledgeTitle = "\n\n[你的认识]\n";
+
+std::string systemText(const json &request) { return request.at("system").get<std::string>(); }
 } // namespace
 
-// 每道题拆分开着、关着都导得出，再导一遍一字不差；不带认识的那份，差的只有这句话尾部的一段
+// 每道题拆分开着、关着都导得出，再导一遍一字不差；不带认识的那份，差的只有 system 里的一段，
+// 和偶尔挂在这句话后面的说话方式
 TEST(PrivateReplyDumpTest, EveryBundledSceneDiffersOnlyByTheKnowledgeSection)
 {
     constexpr std::size_t kSceneCount = 6;
@@ -915,11 +919,18 @@ TEST(PrivateReplyDumpTest, EveryBundledSceneDiffersOnlyByTheKnowledgeSection)
             ASSERT_NO_THROW(with = dumpPrivate(scene, {split, true}));
             EXPECT_EQ(with.dump(), dumpPrivate(scene, {split, true}).dump());
             json without = dumpPrivate(scene, {split, false});
+            const std::string system = systemText(with);
+            const std::string plain = systemText(without);
+            const std::size_t section = system.find(kPrivateKnowledgeTitle);
+            ASSERT_NE(section, std::string::npos) << system;
+            EXPECT_EQ(system.substr(0, section), plain.substr(0, section));
+            const std::string rest = plain.substr(section);
+            EXPECT_EQ(system.substr(system.size() - rest.size()), rest) << "后面的工具规则一字不差";
             const std::string asked = questionText(with);
-            const std::size_t section = asked.find(kPrivateKnowledgeTitle);
-            ASSERT_NE(section, std::string::npos) << asked;
-            EXPECT_LT(asked.find(scene.at("say").at("text").get<std::string>()), section) << "认识在他那句后面";
-            EXPECT_EQ(asked.substr(0, section), questionText(without));
+            const std::string bare = questionText(without);
+            EXPECT_EQ(asked.substr(0, bare.size()), bare);
+            EXPECT_TRUE(asked == bare || asked.find("\n[系统注] [你的认识]\n") == bare.size()) << asked;
+            without["system"] = system;
             without["messages"].back()["content"] = asked;
             EXPECT_EQ(without.dump(), with.dump());
         }
@@ -933,7 +944,7 @@ TEST(PrivateReplyDumpTest, EverythingInTheSceneReachesTheRequest)
     EXPECT_EQ(talk.at("kind"), "private_reply");
     EXPECT_EQ(historyContents(talk).size(), 4U);
     EXPECT_NE(talk.at("system").get<std::string>().find("在学做饭"), std::string::npos);
-    EXPECT_NE(questionText(talk).find("当别人说累、说烦时"), std::string::npos);
+    EXPECT_NE(systemText(talk).find("当别人说累、说烦时"), std::string::npos);
 
     const json asking = dumpPrivate(privateScene("private-02-asking"));
     EXPECT_NE(asking.at("messages").dump().find("内存四个G"), std::string::npos) << "过了存活时间的经召回进来";
@@ -946,11 +957,11 @@ TEST(PrivateReplyDumpTest, StyleAndScopeFollowTheLedger)
     const std::string styled = questionText(dumpPrivate(privateScene("private-05-catchphrase")));
     EXPECT_NE(styled.find("我在句尾带个“捏”"), std::string::npos) << styled;
 
-    const std::string asked = questionText(dumpPrivate(privateScene("private-06-group-knowledge-in-ledger")));
+    const json request = dumpPrivate(privateScene("private-06-group-knowledge-in-ledger"));
     for (const char *carried : {"阿青喜欢被顺着话头往下聊", "当我不确定时，我直说不确定"})
-        EXPECT_NE(asked.find(carried), std::string::npos) << carried;
+        EXPECT_NE(systemText(request).find(carried), std::string::npos) << carried;
     for (const char *outOfReach : {"这个群晚上才热闹", "当这个群里聊钓鱼时", "阿青在这个群里话多", "老余说话爱绕弯"})
-        EXPECT_EQ(asked.find(outOfReach), std::string::npos) << outOfReach;
+        EXPECT_EQ(request.dump().find(outOfReach), std::string::npos) << outOfReach;
 }
 
 TEST(PrivateReplyDumpTest, BadPrivateScenesAreRefusedWithAReason)

@@ -77,6 +77,10 @@ struct KnowledgeCard
     std::vector<std::int64_t> judgeIds;
     std::string replySection;
     std::vector<std::int64_t> replyIds;
+    // 表达那一份拆成两段，给放在不同位置的私聊用：steadySection 只有账本变了才变，
+    // styleSection 是这一轮才带的说话方式。各带标题，没有就是空串
+    std::string steadySection;
+    std::string styleSection;
 };
 
 // 群聊两条路径与私聊共用的装配点：affectEnabled 为假或 ledger 为空（未接线）时全空、不碰账本；

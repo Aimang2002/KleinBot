@@ -151,8 +151,10 @@ KnowledgeCard knowledgeCardFor(bool affectEnabled, KnowledgeLedger *ledger,
     const std::vector<KnowledgeEntry> judge = selectKnowledge(pool, scope, kJudgeKnowledgeMax);
     std::vector<KnowledgeEntry> reply = selectKnowledge(pool, scope, kReplyKnowledgeMax);
     std::vector<std::int64_t> replyIds = idsOf(reply);
+    card.steadySection = knowledgeSection(reply);
     if (const std::optional<KnowledgeEntry> style = selectStyle(pool, scope.peerTexts, scope.turnKey))
     {
+        card.styleSection = knowledgeSection({*style});
         reply.push_back(*style);
         replyIds.push_back(style->id);
     }

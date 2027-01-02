@@ -462,12 +462,15 @@ Message::Gathered Message::gatherInPrivate(const Turn &turn) const
 		if (!card.empty())
 			gathered.material.given.personCards.push_back(data.user_id);
 	}
-	// 下面几段只进这一次的请求，每段占一行起；不进 system：账本一改，整段前缀缓存就作废
+	// 她的认识每轮都带，同样进 system：每轮挂在这句话后面、发完就丢，下一轮的请求就不以这一轮的开头，缓存接不上
+	const affect::KnowledgeCard knowledge = knowledgeInPrivate(turn);
+	if (!knowledge.steadySection.empty())
+		gathered.systemNote += "\n\n" + knowledge.steadySection;
+	gathered.material.given.knowledge = knowledge.replyIds;
+	// 下面几段偶尔才有，只进这一次的请求，每段占一行起
 	std::string &tailNote = gathered.material.tailNote;
 	appendSection(tailNote, turn.burstNote);
-	const affect::KnowledgeCard knowledge = knowledgeInPrivate(turn);
-	appendSection(tailNote, knowledge.replySection);
-	gathered.material.given.knowledge = knowledge.replyIds;
+	appendSection(tailNote, knowledge.styleSection);
 	return gathered;
 }
 

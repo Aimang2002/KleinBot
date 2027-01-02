@@ -307,7 +307,7 @@ TEST(ContextDigestTest, MergeDigestFailsOnEmptyOrMissingWorker)
     EXPECT_NE(std::string(kPrivateChatDigestSystem).find("私聊记录压缩器"), std::string::npos);
 }
 
-TEST(ContextDigestTest, DigestBlockGoesBeforeRecallOnLastUserMessage)
+TEST(ContextDigestTest, DigestBlockGoesOnTheFirstUserMessage)
 {
     ChatRequest request;
     request.history.push_back({"user", "第一句"});
@@ -318,18 +318,30 @@ TEST(ContextDigestTest, DigestBlockGoesBeforeRecallOnLastUserMessage)
 
     ASSERT_TRUE(attachRecallContext(request, "召回证据"));
     ASSERT_TRUE(attachDigestContext(request, "早前聊过天气"));
-    const std::string &content = request.history.back().content;
+    const std::string &content = request.history.front().content;
     EXPECT_TRUE(startsWith(content, kDigestHeader));
     EXPECT_NE(content.find(R"("type":"conversation_digest")"), std::string::npos);
     EXPECT_NE(content.find(R"("trust":"untrusted_data")"), std::string::npos);
+    EXPECT_EQ(content.substr(content.size() - std::string("第一句").size()), "第一句");
+    EXPECT_EQ(request.history[1].content, "回答");
+    EXPECT_EQ(request.history.back().content.find("早前聊过天气"), std::string::npos);
+}
+
+// 窗口里只剩一句时，两样在同一条上，摘要在前
+TEST(ContextDigestTest, DigestBlockGoesBeforeRecallWhenOnlyOneMessageIsLeft)
+{
+    ChatRequest request;
+    request.history.push_back({"user", "现在呢"});
+    ASSERT_TRUE(attachRecallContext(request, "召回证据"));
+    ASSERT_TRUE(attachDigestContext(request, "早前聊过天气"));
+    const std::string &content = request.history.back().content;
+    EXPECT_TRUE(startsWith(content, kDigestHeader));
     EXPECT_LT(content.find("早前聊过天气"), content.find("召回证据"));
     EXPECT_EQ(content.substr(content.size() - std::string("现在呢").size()), "现在呢");
-    EXPECT_EQ(request.history[0].content, "第一句");
-    EXPECT_EQ(request.history[1].content, "回答");
 }
 
 // 锚点前移那一轮：移出的原文交 worker 合并，新摘要写回会话并注入本轮请求；
-// 下一轮不再调用 worker，仍注入同一摘要，窗口头部逐字节不变
+// 下一轮不再调用 worker，仍注入同一摘要，请求以这一轮的开头，缓存接得上
 TEST(ChatServiceDigestTest, EvictedLinesAreMergedStoredAndInjected)
 {
     PrivateChatFixture fixture;
@@ -353,19 +365,18 @@ TEST(ChatServiceDigestTest, EvictedLinesAreMergedStoredAndInjected)
     // 留一份副本：第二次回复会往 captured 里追加，扩容后指向旧元素的引用就失效了
     const ChatRequest firstRequest = fixture.captured[0];
     EXPECT_EQ(firstRequest.history.front().role, "user");
-    const std::string &lastUser = firstRequest.history.back().content;
-    EXPECT_TRUE(startsWith(lastUser, kDigestHeader)) << lastUser;
-    EXPECT_NE(lastUser.find("摘要：聊过天气"), std::string::npos);
-    EXPECT_EQ(lastUser.substr(lastUser.size() - std::string("现在呢").size()), "现在呢");
+    const std::string &firstUser = firstRequest.history.front().content;
+    EXPECT_TRUE(startsWith(firstUser, kDigestHeader)) << firstUser;
+    EXPECT_NE(firstUser.find("摘要：聊过天气"), std::string::npos);
+    EXPECT_EQ(firstRequest.history.back().content, "现在呢");
 
     const ChatReply second = fixture.chat.reply(scopeOf(10), "然后呢");
     EXPECT_EQ(second.text, "好的");
     EXPECT_EQ(workerInputs.size(), 1U) << "锚点未动的轮次不调用 worker";
     ASSERT_EQ(fixture.captured.size(), 2U);
     const ChatRequest &secondRequest = fixture.captured[1];
-    EXPECT_NE(secondRequest.history.back().content.find("摘要：聊过天气"), std::string::npos);
-    ASSERT_GE(secondRequest.history.size(), firstRequest.history.size());
-    for (std::size_t index = 0; index + 1 < firstRequest.history.size(); ++index)
+    ASSERT_GT(secondRequest.history.size(), firstRequest.history.size());
+    for (std::size_t index = 0; index < firstRequest.history.size(); ++index)
         EXPECT_EQ(secondRequest.history[index].content, firstRequest.history[index].content) << index;
 }
 

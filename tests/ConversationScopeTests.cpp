@@ -166,7 +166,7 @@ TEST(ConversationScopeTest, RollingDigestBelongsToTheHistoryOwner)
     EXPECT_EQ(fixture.session.getContextDigest(kPersonaOwner), "人格那个人的旧摘要");
     EXPECT_EQ(fixture.session.getContextDigest(kSpeaker), "");
     ASSERT_EQ(fixture.captured.size(), 1U);
-    EXPECT_TRUE(contains(fixture.captured[0].history.back().content, "新摘要"));
+    EXPECT_TRUE(contains(fixture.captured[0].history.front().content, "新摘要"));
 }
 
 // 所选模型跟着人格走；它从注册表里删掉时，清空的也是人格那个人的选择，历史那个人的不动

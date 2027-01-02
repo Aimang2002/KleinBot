@@ -489,7 +489,7 @@ $DUMP --private $SCENE /tmp/with.json
 $DUMP --private --no-knowledge $SCENE /tmp/without.json
 ```
 
-两份只差最后一条 user 消息尾部的 `[你的认识]` 一段，别的逐字相同，拿去各采样几次就能比带不带认识的差别。加 `--split` 按会话拆分打开后的样子装配，两份都要加。`--private` 不能和 `--at-reply`、`--reflection`、`--web-tools`、`--continuous` 同时使用。
+两份只差 system 里人物卡之后的 `[你的认识]` 一段（带了说话方式时，最后一条 user 消息尾部也多一段），别的逐字相同，拿去各采样几次就能比带不带认识的差别。加 `--split` 按会话拆分打开后的样子装配，两份都要加。`--private` 不能和 `--at-reply`、`--reflection`、`--web-tools`、`--continuous` 同时使用。
 
 | 题 | 看什么 |
 | --- | --- |

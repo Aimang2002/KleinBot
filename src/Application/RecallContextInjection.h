@@ -9,9 +9,10 @@ bool attachRecallContext(ChatRequest &request, const std::string &evidence);
 // 同上，但最后一条 user 消息不是提问（提问在更前面）时用：只放证据，不标
 bool attachRecallAsBackground(ChatRequest &request, const std::string &evidence);
 
-// 私聊滚动摘要（2026-11-08）：与召回证据同一注入点与格式约定——前插到最后一条 user 消息，
-// 只改请求副本、不落库。须在 attachRecallContext 之后调用，摘要块位于召回块之前。
-// 摘要为空时不改动
+// 私聊滚动摘要（2026-11-08）：前插到窗口里最早的一条 user 消息，只改请求副本、不落库。
+// 摘要只在窗口前移时才变，放在开头，两次前移之间每轮的请求都以上一轮的开头，缓存接得上；
+// 每轮挂在最后一句上，发完就丢，下一轮就接不上。
+// 只剩一条消息时和召回证据在同一条上：须在 attachRecallContext 之后调用，摘要块在前。摘要为空时不改动
 bool attachDigestContext(ChatRequest &request, const std::string &digest);
 
 // 在最后一条 user 消息尾部追加当轮临时注记（不落库）。

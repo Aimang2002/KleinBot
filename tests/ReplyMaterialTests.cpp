@@ -319,7 +319,8 @@ Wiring withAffect(Mode mode)
 }
 } // namespace
 
-// 只取得到全局的做法与关于对方本人的；放在这句话的尾部，不进 system，不留在历史里
+// 只取得到全局的做法与关于对方本人的；接在 system 最前那几段后面，不挂在这句话上：
+// 后一轮以前一轮开头，缓存才接得上
 TEST(ReplyMaterialTest, PrivateTurnCarriesOnlyWhatHoldsOutsideGroupsAndAboutThisPerson)
 {
     for (const Mode mode : kAllModes)
@@ -335,16 +336,53 @@ TEST(ReplyMaterialTest, PrivateTurnCarriesOnlyWhatHoldsOutsideGroupsAndAboutThis
         }
 
         ASSERT_EQ(world.seen.chats.size(), 2U);
-        EXPECT_EQ(world.seen.chats[0].history.back().content, "在吗\n[系统注] 后面还有一条\n" + kPrivateKnowledge);
-        EXPECT_EQ(world.seen.chats[1].history.back().content, "睡了没\n[系统注] " + kPrivateKnowledge);
-        EXPECT_EQ(world.seen.chats[1].history.front().content, "在吗") << "上一轮带的不留在历史里";
+        EXPECT_EQ(world.seen.chats[0].history.back().content, "在吗\n[系统注] 后面还有一条");
+        EXPECT_EQ(world.seen.chats[1].history.back().content, "睡了没");
         for (std::size_t turn = 0; turn < 2; ++turn)
         {
-            EXPECT_EQ(world.seen.chats[turn].system_prompt, plain.seen.chats[turn].system_prompt);
+            std::string system = world.seen.chats[turn].system_prompt;
+            const std::size_t at = system.find("\n\n" + kPrivateKnowledge);
+            ASSERT_NE(at, std::string::npos);
+            EXPECT_EQ(system.erase(at, kPrivateKnowledge.size() + 2), plain.seen.chats[turn].system_prompt);
             EXPECT_EQ(world.seen.chats[turn].tools, plain.seen.chats[turn].tools);
         }
         EXPECT_EQ(runSql(world.dbPath(), "SELECT content FROM conversations WHERE role='user' ORDER BY id;"),
                   (Lines{"在吗", "睡了没"}));
+    }
+}
+
+// 账本没变，接着聊的每一轮都以上一轮的请求开头；新教了一条，只有接下来那一轮重新来过
+TEST(ReplyMaterialTest, PrivateTurnsContinueTheLastRequestUntilTheLedgerChanges)
+{
+    for (const Mode mode : kAllModes)
+    {
+        SCOPED_TRACE(nameOf(mode));
+        ReplyWorld world(withAffect(mode));
+        fillLedger(world);
+        const auto continuesLast = [&world]
+        {
+            const ChatRequest &before = world.seen.chats[world.seen.chats.size() - 2];
+            const ChatRequest &now = world.seen.chats.back();
+            if (now.system_prompt != before.system_prompt || now.tools != before.tools ||
+                now.history.size() <= before.history.size())
+                return false;
+            return std::equal(before.history.begin(), before.history.end(), now.history.begin(),
+                              [](const ChatMessage &left, const ChatMessage &right)
+                              { return left.role == right.role && left.content == right.content; });
+        };
+        world.message.handleMessage(privateText(kAsker, "早"));
+        world.message.handleMessage(privateText(kAsker, "在吗")); // 第一句带着“第一次聊”，从第二句起才固定
+        for (const char *words : {"睡了没", "明天几点起", "好"})
+        {
+            world.message.handleMessage(privateText(kAsker, words));
+            EXPECT_TRUE(continuesLast()) << words;
+        }
+        world.teach("说好的事就去做");
+        world.message.handleMessage(privateText(kAsker, "出门了"));
+        EXPECT_FALSE(continuesLast());
+        EXPECT_TRUE(contains(world.seen.chats.back().system_prompt, "说好的事就去做"));
+        world.message.handleMessage(privateText(kAsker, "到了"));
+        EXPECT_TRUE(continuesLast());
     }
 }
 
